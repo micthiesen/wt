@@ -128,7 +128,6 @@ mod tests {
             then: WatchActions::default(),
             met_at_ms: None,
             last_error: Some(probe_failing_problem(VerifyStage::Production, "exit 1")),
-            owner_gone: false,
             extra: Default::default(),
         };
         watch.extra.insert("evaluatedAtMs".into(), NOON.into());

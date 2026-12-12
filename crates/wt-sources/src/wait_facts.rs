@@ -1200,7 +1200,6 @@ mod tests {
             then: WatchActions::default(),
             met_at_ms: None,
             last_error: None,
-            owner_gone: false,
             extra: serde_json::Map::new(),
         }
     }
@@ -1307,7 +1306,7 @@ mod tests {
                 "baseRefName": "main", "mergeCommitOid": null,
                 "title": "T", "isDraft": false, "state": state,
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
             }))
             .unwrap()
@@ -1485,7 +1484,7 @@ mod tests {
                 "headRefName": branch, "baseRefName": "main", "title": "T",
                 "isDraft": false, "state": "OPEN", "checks": checks, "failedChecks": [],
                 "review": "none", "reviewRequests": 0, "requestedReviewers": [],
-                "suggestedReviewers": [], "autoMerge": null, "comments": [],
+                "autoMerge": null, "comments": [],
                 "unresolvedThreads": 0, "unresolvedThreadsTotal": 0,
                 "mergedAt": null, "closedAt": null
             })
@@ -1620,7 +1619,7 @@ mod tests {
                 "baseRefName": "main", "mergeCommitOid": null,
                 "title": "T", "isDraft": false, "state": "OPEN",
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0,
                 "queueRemoval": removal,
             }))

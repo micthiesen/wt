@@ -141,11 +141,9 @@ pub async fn execute_with_shutdown(
         // service refuses them before dispatch.
         UiAction::PrepareStatus { .. }
         | UiAction::PrepareBase { .. }
-        | UiAction::PrepareNotify { .. }
         | UiAction::PrepareSection { .. }
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::PrepareHardRefresh
-        | UiAction::PrepareReviewCheckout { .. }
         | UiAction::PrepareRestoreRemoved { .. }
         | UiAction::PrepareHarnesses { .. }
         | UiAction::PrepareCreate { .. }
@@ -155,7 +153,6 @@ pub async fn execute_with_shutdown(
         | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::PrepareRestackIdle { .. }
         | UiAction::PrepareRestackIdleConfirm { .. }
-        | UiAction::PrepareReviewers { .. }
         | UiAction::PrepareGithub { .. } => {
             bail!("this menu is built from the board and never asks the host")
         }
@@ -167,9 +164,6 @@ pub async fn execute_with_shutdown(
             bail!("session discovery is queued by the host service")
         }
         UiAction::HardRefresh
-        | UiAction::ReviewCheckout { .. }
-        | UiAction::DismissReviewRequest { .. }
-        | UiAction::SubmitReviewers { .. }
         | UiAction::SetPerf { .. }
         | UiAction::SetHistoryActive { .. }
         | UiAction::SetAttentionSeen { .. }
@@ -590,9 +584,6 @@ pub async fn execute_with_shutdown(
             set_status(ctx, board, &key, status).await
         }
         UiAction::SetBase { key, base, seen } => set_base(ctx, &key, base, seen).await,
-        UiAction::SetNotify { key, change, seen } => {
-            crate::watch_actions::set_notify(ctx, &key, change, seen.0).await
-        }
         UiAction::SetIssueOverride { key, issue_id } => {
             let value = issue_id.unwrap_or_default().trim().to_ascii_uppercase();
             if !value.is_empty()

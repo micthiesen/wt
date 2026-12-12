@@ -25,7 +25,6 @@ pub fn pr(branch: &str) -> PullRequest {
         review: wt_github::PrReview::None,
         review_requests: 0,
         requested_reviewers: vec![],
-        suggested_reviewers: vec![],
         review_bot: None,
         auto_merge: None,
         comments: vec![],

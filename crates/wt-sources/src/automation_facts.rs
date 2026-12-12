@@ -103,8 +103,6 @@ pub struct AutomationInputs<'a> {
 #[derive(Default)]
 pub struct PreparedLifecycleFacts {
     pub rows: BTreeMap<String, LifecycleFacts>,
-    /// Landing commits of the landed rows a watch belongs to.
-    pub landing_commits: BTreeMap<String, String>,
     pub errors: BTreeMap<String, String>,
     /// A live lifecycle operation owns some evidence; retry once it settles.
     pub deferred: bool,
@@ -202,7 +200,6 @@ pub async fn lifecycle_facts(
         result.errors.insert(slug, error);
     }
     result.rows = plans.rows;
-    result.landing_commits = plans.landing_commits;
     Ok(result)
 }
 
@@ -1170,7 +1167,7 @@ mod tests {
                 "headRefName": "feature/one", "baseRefName": "main", "title": "A PR",
                 "isDraft": false, "state": state, "checks": checks, "failedChecks": [],
                 "review": "pending", "reviewRequests": 0, "requestedReviewers": [],
-                "suggestedReviewers": [], "comments": [], "unresolvedThreads": 0,
+                "comments": [], "unresolvedThreads": 0,
                 "unresolvedThreadsTotal": 0, "reviewBot": bot,
                 "autoMerge": if auto_merge {
                     serde_json::json!({"enabledAt": "2026-11-01T00:00:00Z", "mergeMethod": "SQUASH"})
@@ -1854,7 +1851,7 @@ mod tests {
                 "headRefName": branch, "baseRefName": "main", "title": "A PR",
                 "isDraft": false, "state": state, "checks": checks, "failedChecks": [],
                 "review": "pending", "reviewRequests": 0, "requestedReviewers": [],
-                "suggestedReviewers": [], "comments": [], "unresolvedThreads": 0,
+                "comments": [], "unresolvedThreads": 0,
                 "unresolvedThreadsTotal": 0, "reviewBot": null, "autoMerge": null,
             }))
             .unwrap();

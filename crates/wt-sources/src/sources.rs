@@ -24,7 +24,6 @@ pub struct BoardSources {
     pub github: LeafHandle<GithubData>,
     pub github_refresh: crate::github_source::GithubRefresh,
     pub github_actions: crate::github_actions::GithubActions,
-    pub github_pickers: Arc<crate::github_pickers::GithubPickers>,
     pub sessions: crate::session_source::SessionSources,
     /// Harness transcripts and the persisted primary harness.
     pub session_activity: SourceHandle<crate::session_activity::SessionActivitySnapshot>,
@@ -33,7 +32,6 @@ pub struct BoardSources {
     pub history: crate::history_source::HistoryCommands,
     pub perf: crate::perf_source::PerfCommands,
     pub hard_refresh: crate::hard_refresh::HardRefreshCommands,
-    pub review_requests: crate::review_requests::ReviewRequests,
     /// What an action's own effect rereads.
     pub actions: crate::action_source::ActionLeaves,
 }
@@ -136,7 +134,6 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
     );
     let github_actions =
         crate::github_actions::GithubActions::start(scope, context, github_refresh.clone());
-    let github_pickers = Arc::new(crate::github_pickers::GithubPickers::start(scope, context));
     let activity = crate::activity_source::start(
         scope,
         context.config.paths.cache_root.clone(),
@@ -212,19 +209,11 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         wt_app_core::harness::AppHarness::new(context),
     );
     let board = crate::history_source::overlay(scope, board, history.snapshot);
-    let (review_requests, review_snapshot) =
-        crate::review_requests::ReviewRequests::start(scope, context);
-    let board = crate::review_requests::overlay(scope, board, review_snapshot);
     let board = crate::attention_source::overlay(scope, context, board, attention_sources);
     let board =
         crate::work_presentation::overlay(scope, context.config.clone(), board, github.view());
-    let board = crate::pr_facts::overlay(
-        scope,
-        board,
-        github.view(),
-        local_sources.metadata.view(),
-        github_pickers.reviewers(),
-    );
+    let board =
+        crate::pr_facts::overlay(scope, board, github.view(), local_sources.metadata.view());
     let board = crate::watch_board::overlay(
         scope,
         board,
@@ -270,7 +259,6 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         perf.board.clone(),
         github_refresh.clone(),
         origin.origin.as_ref().map(|origin| origin.view()),
-        github_pickers.clone(),
     );
     BoardSources {
         board: perf.board,
@@ -281,7 +269,6 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         github,
         github_refresh,
         github_actions,
-        github_pickers,
         sessions,
         session_activity,
         automations: automations.commands,
@@ -289,7 +276,6 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         history: history.commands,
         perf: perf.commands,
         hard_refresh,
-        review_requests,
         actions: action_leaves,
     }
 }
@@ -397,22 +383,11 @@ fn compose(
     };
     let mut board = board.as_ref().clone();
     if let Some(feed) = activity.data() {
-        board.activity.extend(feed.activity.iter().cloned());
         board.attention.extend(feed.attention.iter().cloned());
     }
     if let SourceState::Failed(error) = activity.state() {
         let text = wt_core::sanitize_terminal_text(error);
         let at_ms = failures.at("attention", "activity feed", &text);
-        board.activity.push(wt_board::ActivityLine {
-            id: None,
-            at_ms,
-            level: "ERROR".into(),
-            channel: "activity".into(),
-            source: "activity feed".into(),
-            text: text.clone(),
-            event: None,
-            folded: 0,
-        });
         board.attention.push(wt_board::AttentionLine::from_text(
             at_ms,
             "activity feed",
@@ -555,21 +530,14 @@ mod tests {
     const PERSISTED_WITH_CONFORMANCE: &[&str] = &[
         "git",
         "github",
-        "review-requests",
         "issue-statuses",
         "dev-status",
         "session-discoveries",
         "git-presentation",
-        "reviewer-pool",
     ];
 
     /// Sources that read durable SQLite; it is authoritative and never cached.
-    const SQLITE_READERS: &[&str] = &[
-        "metadata",
-        "review-dismissals",
-        "removed-history",
-        "row-history",
-    ];
+    const SQLITE_READERS: &[&str] = &["metadata", "removed-history", "row-history"];
 
     #[tokio::test]
     async fn every_source_declares_and_is_covered() {
@@ -742,7 +710,7 @@ mod tests {
             "number": 42, "url": "https://github.com/o/r/pull/42", "headRefName": "feature",
             "baseRefName": "main", "title": "A PR", "isDraft": false, "state": "OPEN",
             "checks": "fail", "failedChecks": ["tests"], "review": "pending", "reviewRequests": 0,
-            "requestedReviewers": [], "suggestedReviewers": [], "comments": [],
+            "requestedReviewers": [], "comments": [],
             "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
         }))
         .unwrap();
@@ -775,16 +743,6 @@ mod tests {
         assert!(row.needs_attention);
         inputs.activity.publish_live(
             crate::activity_source::ActivitySnapshot {
-                activity: vec![wt_board::ActivityLine {
-                    id: None,
-                    at_ms: 1,
-                    level: "INFO".into(),
-                    channel: "attention".into(),
-                    source: "manager".into(),
-                    text: "manager report".into(),
-                    event: None,
-                    folded: 0,
-                }],
                 attention: vec![wt_board::AttentionLine::from_text(
                     1,
                     "manager",
@@ -796,7 +754,7 @@ mod tests {
         );
         wait_for(&inputs.board, |s| {
             s.data()
-                .is_some_and(|b| b.activity.iter().any(|line| line.text == "manager report"))
+                .is_some_and(|b| b.attention.iter().any(|line| line.text == "manager report"))
         })
         .await;
         // Data changes never request fetches.

@@ -7,7 +7,7 @@ use wt_runtime::{SourceSnapshot, SourceState};
 
 use super::render;
 use crate::model::InputResult;
-use crate::{Board, BoardRow, BoardSection, Model, ReviewRequestRow, theme};
+use crate::{Board, BoardRow, BoardSection, Model, theme};
 
 const INBOX: &str = "\0inbox";
 
@@ -21,7 +21,7 @@ fn row(key: &str) -> BoardRow {
 }
 
 /// (section key, folded, row keys)
-fn board(spec: &[(&str, bool, Vec<String>)], reviews: usize) -> Board {
+fn board(spec: &[(&str, bool, Vec<String>)]) -> Board {
     let mut rows = Vec::new();
     let mut sections = Vec::new();
     for (key, folded, keys) in spec {
@@ -44,14 +44,6 @@ fn board(spec: &[(&str, bool, Vec<String>)], reviews: usize) -> Board {
     Board {
         rows,
         sections,
-        review_requests: (0..reviews)
-            .map(|i| ReviewRequestRow {
-                url: format!("https://x/pr/{i}"),
-                title: format!("review{i}"),
-                number: i as u64,
-                ..Default::default()
-            })
-            .collect(),
         ..Default::default()
     }
 }
@@ -159,7 +151,7 @@ fn cursor_row(model: &mut Model, height: u16) -> Option<usize> {
 #[test]
 fn a_key_held_past_the_last_row_does_not_stop_the_viewport_following() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     ch(&mut m, 'G');
     screen(&mut m, 12);
     ch(&mut m, 'j');
@@ -182,21 +174,21 @@ fn a_key_held_past_the_last_row_does_not_stop_the_viewport_following() {
     );
 
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     ch(&mut m, 'G');
     screen(&mut m, 12);
     ch(&mut m, 'j');
     screen(&mut m, 12);
     let mut spec = big();
     spec[0].2.push("a-new".into());
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     assert!(cursor_visible(&mut m, 12));
 }
 
 #[test]
 fn a_requested_selection_is_shown_after_the_wheel() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     screen(&mut m, 12);
     wheel(&mut m, true);
     m.reply(crate::UiReply {
@@ -205,7 +197,7 @@ fn a_requested_selection_is_shown_after_the_wheel() {
     });
     let mut spec = big();
     spec[3].2.push("i-new".into());
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     assert_eq!(sel(&m), "i-new");
     assert!(cursor_visible(&mut m, 12));
 }
@@ -213,7 +205,7 @@ fn a_requested_selection_is_shown_after_the_wheel() {
 #[test]
 fn unfolding_brings_the_section_into_view() {
     let mut m = Model::default();
-    m.apply(snap(board(&land_spec(true), 0)));
+    m.apply(snap(board(&land_spec(true))));
     ch(&mut m, 'G');
     screen(&mut m, 12);
     let InputResult::Action(a) = key(&mut m, KeyCode::Tab) else {
@@ -229,13 +221,13 @@ fn unfolding_brings_the_section_into_view() {
     // Neither a redraw nor the confirming board scrolls it back.
     let mut open = land_spec(true);
     open[3].1 = false;
-    m.apply(snap(board(&open, 0)));
+    m.apply(snap(board(&open)));
     assert_eq!(screen(&mut m, 12), drawn);
     // A section taller than the pane starts under the cursor's usual context.
     let mut spec = land_spec(true);
     spec[3].2 = keys("l", 30);
     let mut m = Model::default();
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     ch(&mut m, 'G');
     screen(&mut m, 12);
     let InputResult::Action(a) = key(&mut m, KeyCode::Tab) else {
@@ -251,7 +243,7 @@ fn unfolding_brings_the_section_into_view() {
 #[test]
 fn a_refresh_holds_the_cursor_line_and_a_scrolled_viewport() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "b4");
     ch(&mut m, 'k');
     ch(&mut m, 'k');
@@ -260,10 +252,10 @@ fn a_refresh_holds_the_cursor_line_and_a_scrolled_viewport() {
     let mut spec = big();
     spec[0].2.insert(0, "a-new".into());
     spec[0].2.insert(0, "a-new2".into());
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     assert_eq!(cursor_row(&mut m, 12), before);
     spec[0].2.drain(0..4);
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     assert_eq!(cursor_row(&mut m, 12), before);
     // Scrolled away with the wheel: the rows being read stay where they are.
     wheel(&mut m, true);
@@ -271,7 +263,7 @@ fn a_refresh_holds_the_cursor_line_and_a_scrolled_viewport() {
     let reading = screen(&mut m, 12);
     spec[0].2.insert(0, "a-x".into());
     spec[0].2.insert(0, "a-y".into());
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     let after = screen(&mut m, 12);
     assert_eq!(
         reading.lines().take(12).collect::<Vec<_>>(),
@@ -279,29 +271,29 @@ fn a_refresh_holds_the_cursor_line_and_a_scrolled_viewport() {
     );
     // A key between the refresh and the draw wins: the cursor moves on screen.
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "a3");
     let before = cursor_row(&mut m, 12).unwrap();
     ch(&mut m, 'j');
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     assert_eq!(cursor_row(&mut m, 12), Some(before + 1));
     // Folding from inside leaves the rows above the fold where they were.
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "b4");
     let top = screen(&mut m, 12).lines().next().unwrap().to_owned();
     let InputResult::Action(a) = key(&mut m, KeyCode::Tab) else {
         panic!()
     };
     m.begin_action(1, &a);
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     assert_eq!(screen(&mut m, 12).lines().next().unwrap(), top);
 }
 
 #[test]
 fn an_acting_key_returns_a_scrolled_viewport_to_the_cursor() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "a2");
     screen(&mut m, 12);
     for _ in 0..5 {
@@ -318,19 +310,19 @@ fn an_acting_key_returns_a_scrolled_viewport_to_the_cursor() {
 #[test]
 fn a_renamed_section_keeps_the_cursor_on_its_row() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "b4");
     let mut spec = big();
     spec[1].0 = "Renamed";
     spec[0].2.push("a-new".into());
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     assert_eq!(sel(&m), "b4");
 }
 
 #[test]
 fn tiny_panes_keep_the_cursor() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     ch(&mut m, 'k');
     for h in [1u16, 2, 3] {
         assert!(cursor_visible(&mut m, h), "{h}");
@@ -339,12 +331,12 @@ fn tiny_panes_keep_the_cursor() {
 }
 
 #[test]
-fn section_jumps_visit_the_reviews_and_stop_at_the_start_of_the_current_block() {
+fn section_jumps_stop_at_the_last_section_and_the_start_of_the_current_block() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 2)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "a4");
     let mut trail = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..6 {
         ctrl(&mut m, 'd');
         trail.push(sel(&m));
     }
@@ -352,14 +344,7 @@ fn section_jumps_visit_the_reviews_and_stop_at_the_start_of_the_current_block() 
     assert_eq!(trail[2], "i0");
     assert!(trail[3].contains("Landed"), "{trail:?}");
     assert!(trail[4].contains("Zed"), "{trail:?}");
-    assert!(trail[5].contains("ReviewRequest(0)"), "{trail:?}");
-    assert_eq!(trail[6], trail[5]);
-    ctrl(&mut m, 'u');
-    assert!(sel(&m).contains("Zed"), "{}", sel(&m));
-    ctrl(&mut m, 'd');
-    ch(&mut m, 'j');
-    ctrl(&mut m, 'u');
-    assert!(sel(&m).contains("ReviewRequest(0)"));
+    assert_eq!(trail[5], trail[4]);
     goto(&mut m, "b5");
     ctrl(&mut m, 'u');
     assert_eq!(sel(&m), "b0");
@@ -371,7 +356,7 @@ fn section_jumps_visit_the_reviews_and_stop_at_the_start_of_the_current_block() 
 #[test]
 fn a_page_is_half_of_the_list_as_drawn() {
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     // The terminal is tall, the list pane is not.
     screen(&mut m, 6);
     m.input(KeyEvent::from(KeyCode::PageDown), 40);
@@ -386,30 +371,30 @@ fn keys_and_a_refresh_in_one_frame_leave_the_cursor_where_the_keys_put_it() {
     spec[0].2.insert(0, "a-new".into());
     // Refresh first, then keys, then one draw.
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "a3");
     let before = cursor_row(&mut m, 12).unwrap();
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     ch(&mut m, 'j');
     ch(&mut m, 'j');
     assert_eq!(sel(&m), "a5");
     assert_eq!(cursor_row(&mut m, 12), Some(before + 3));
     // Keys first, then the refresh.
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     goto(&mut m, "a3");
     let before = cursor_row(&mut m, 12).unwrap();
     ch(&mut m, 'j');
     ch(&mut m, 'j');
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     assert_eq!(cursor_row(&mut m, 12), Some(before + 3));
     // A wheel flick and a refresh in one frame: the wheel's offset stands.
     let mut m = Model::default();
-    m.apply(snap(board(&big(), 0)));
+    m.apply(snap(board(&big())));
     screen(&mut m, 12);
     wheel(&mut m, true);
     screen(&mut m, 12);
-    m.apply(snap(board(&spec, 0)));
+    m.apply(snap(board(&spec)));
     wheel(&mut m, true);
     screen(&mut m, 12);
     assert_eq!(m.offset, 6);

@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn terminal_prs_from_an_older_worktree_era_are_hidden_but_missing_paths_keep_them() {
         let pr:PullRequest=serde_json::from_value(serde_json::json!({
-            "number":1,"url":"https://github.com/o/r/pull/1","headRefName":"old","baseRefName":"main","title":"old","isDraft":false,"state":"MERGED","checks":"pass","failedChecks":[],"review":"none","reviewRequests":0,"requestedReviewers":[],"suggestedReviewers":[],"autoMerge":null,"comments":[],"unresolvedThreads":0,"unresolvedThreadsTotal":0,"mergedAt":"2000-01-01T00:00:00Z","closedAt":null
+            "number":1,"url":"https://github.com/o/r/pull/1","headRefName":"old","baseRefName":"main","title":"old","isDraft":false,"state":"MERGED","checks":"pass","failedChecks":[],"review":"none","reviewRequests":0,"requestedReviewers":[],"autoMerge":null,"comments":[],"unresolvedThreads":0,"unresolvedThreadsTotal":0,"mergedAt":"2000-01-01T00:00:00Z","closedAt":null
         })).unwrap();
         let prs = std::collections::BTreeMap::from([("old".into(), pr)]);
         let dir = tempfile::tempdir().unwrap();

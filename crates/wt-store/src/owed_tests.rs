@@ -932,7 +932,7 @@ fn a_wake_delivered_after_landing_becomes_a_due_step_until_it_is_closed() {
 }
 
 #[test]
-fn a_wake_with_more_to_do_keeps_its_watch_and_the_existing_calls_still_close_on_delivery() {
+fn a_landed_wake_becomes_due_and_the_existing_calls_still_close_on_delivery() {
     let (_temp, mut store) = store();
     let clock = LocalClock {
         now_ms: NOON,
@@ -944,7 +944,6 @@ fn a_wake_with_more_to_do_keeps_its_watch_and_the_existing_calls_still_close_on_
         utc_offset_minutes: 0,
         when: vec![parse("staging", clock).unwrap()],
         then: WatchActions {
-            notify: Some(String::new()),
             wake: Some("check it".into()),
             ..WatchActions::default()
         },
@@ -957,9 +956,7 @@ fn a_wake_with_more_to_do_keeps_its_watch_and_the_existing_calls_still_close_on_
             .unwrap(),
         WakeCompletion::Due(_)
     ));
-    let left = store.list_watches(None).unwrap();
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].then.wake, None);
+    assert_eq!(store.list_watches(None).unwrap(), []);
     let plain = wake(&mut store, &["staging"], "old path", false);
     assert!(
         store
@@ -1103,7 +1100,7 @@ fn a_due_step_whose_worktree_is_gone_follows_its_removal_record_or_is_dropped() 
     let kept = due(&mut store, "kept with the live row", NOON);
     let live: BTreeMap<String, Option<String>> =
         [("one".to_owned(), Some(CREATED.to_owned()))].into();
-    store.drop_orphans(&live, &BTreeMap::new(), NOON).unwrap();
+    store.drop_orphans(&live).unwrap();
     assert_eq!(store.list_owed(None).unwrap(), std::slice::from_ref(&kept));
 
     // An older build removed the row: it recorded the removal and left the
@@ -1113,9 +1110,7 @@ fn a_due_step_whose_worktree_is_gone_follows_its_removal_record_or_is_dropped() 
             {"slug": "one", "branch": "b", "removedAt": "2026-11-24T12:00:01Z"},
         ]);
     });
-    store
-        .drop_orphans(&BTreeMap::new(), &BTreeMap::new(), NOON + 5_000)
-        .unwrap();
+    store.drop_orphans(&BTreeMap::new()).unwrap();
     assert!(store.list_owed(None).unwrap().is_empty());
     assert_eq!(removed(&mut store).owed(), std::slice::from_ref(&kept));
     assert!(
@@ -1130,9 +1125,7 @@ fn a_due_step_whose_worktree_is_gone_follows_its_removal_record_or_is_dropped() 
     let lost = due(&mut store, "nobody left to do it", NOON);
     let reborn: BTreeMap<String, Option<String>> =
         [("one".to_owned(), Some("2026-11-25T00:00:00Z".to_owned()))].into();
-    store
-        .drop_orphans(&reborn, &BTreeMap::new(), NOON + 5_000)
-        .unwrap();
+    store.drop_orphans(&reborn).unwrap();
     assert!(store.list_owed(None).unwrap().is_empty());
     assert!(store.read_removed_worktrees().unwrap().is_empty());
     // The slug's history belongs to the later worktree: nothing is added.
@@ -1143,9 +1136,7 @@ fn a_due_step_whose_worktree_is_gone_follows_its_removal_record_or_is_dropped() 
     );
     let (_temp, mut store) = self::store();
     due(&mut store, "nobody left to do it", NOON);
-    store
-        .drop_orphans(&BTreeMap::new(), &BTreeMap::new(), NOON + 5_000)
-        .unwrap();
+    store.drop_orphans(&BTreeMap::new()).unwrap();
     assert_eq!(
         owed_events(&store, "one").last().unwrap(),
         "dropped: nobody left to do it: its worktree was removed"
@@ -1178,9 +1169,7 @@ fn a_restore_attaches_the_removal_records_steps_to_the_new_worktree() {
     // It is the new worktree's own: the engine leaves it in place.
     let live: BTreeMap<String, Option<String>> =
         [("one".to_owned(), Some("2026-11-25T00:00:00Z".to_owned()))].into();
-    store
-        .drop_orphans(&live, &BTreeMap::new(), NOON + 9_000)
-        .unwrap();
+    store.drop_orphans(&live).unwrap();
     assert_eq!(store.list_owed(None).unwrap().len(), 1);
 }
 

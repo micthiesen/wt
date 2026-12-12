@@ -31,8 +31,8 @@ use wt_runtime::SourceState;
 use crate::UiAction;
 
 pub use interaction::{
-    ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, ReviewerPrompt, TextPrompt,
-    TimelinePrompt, TitlePrompt, WhatsNewView,
+    ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, TextPrompt, TimelinePrompt,
+    TitlePrompt, WhatsNewView,
 };
 pub(crate) use interaction::{digit_rows, overlay_scroll, picker_matches};
 pub use list_keys::ListSearch;
@@ -41,16 +41,15 @@ pub use section_picker::{PickerFilter, SectionChoice, section_choices, section_c
 pub(crate) use selection::{ListAnchor, VisualItem};
 pub(crate) use wt_board::board::INBOX_SECTION;
 pub use wt_board::board::{
-    ActivityLine, AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView,
-    AutomationsView, Board, BoardRow, BoardSection, BusyView, CheckState, ContributorView,
-    DiffStat, DisplayPolicy, GitPresentation, GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE,
-    LandingKind, LiveSlotView, LocalStamp, MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView,
-    OwedBlock, OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView,
-    PrPresentation, PreparedDetailGroup, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot,
-    ReviewBotView, ReviewRequestRow, ReviewState, ReviewerPool, SectionRollup, SessionMenuEntry,
-    SessionView, SuggestedReviewerView, TerminalSlotView, TitleSource, UsageItem, WatchActionKind,
-    WatchConditionView, WatchTruth, WatchView, WorkPresentation, WorkRiskCount, WorkStateCount,
-    owed_block_refusal,
+    AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView, AutomationsView,
+    Board, BoardRow, BoardSection, BusyView, CheckState, DiffStat, DisplayPolicy, GitPresentation,
+    GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE, LandingKind, LiveSlotView, LocalStamp,
+    MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView, PerfGroupView,
+    PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation, PreparedDetailGroup,
+    RemovalView, RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView, ReviewState,
+    SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView, TitleSource, UsageItem,
+    WatchActionKind, WatchConditionView, WatchTruth, WatchView, WorkPresentation, WorkRiskCount,
+    WorkStateCount, owed_block_refusal,
 };
 
 /// How a footer toast reads: plain feedback, a notice that the key had
@@ -236,7 +235,6 @@ pub struct Model {
     /// the renderer because the prepared sample's layout sets the length.
     pub(crate) perf_max_scroll: usize,
     pub(crate) history: crate::history::HistoryView,
-    pub(crate) reviews_folded: bool,
     pub frame_count: u64,
     /// Keys taken so far; see `SelectedRow::input`.
     pub(crate) inputs: u64,
@@ -354,7 +352,6 @@ impl Default for Model {
             perf_scroll: 0,
             perf_max_scroll: 0,
             history: Default::default(),
-            reviews_folded: false,
             frame_count: 0,
             inputs: 0,
             last_frame_micros: 0,

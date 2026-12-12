@@ -1129,7 +1129,7 @@ fn help_search_filters_rows_and_esc_clears_before_closing() {
 }
 
 #[test]
-fn attention_toggle_and_seen_mark_preserve_the_feed_contract() {
+fn attention_scroll_and_seen_mark_preserve_the_feed_contract() {
     let mut model = Model {
         board: Arc::new(Board {
             attention: (0..20)
@@ -1150,10 +1150,13 @@ fn attention_toggle_and_seen_mark_preserve_the_feed_contract() {
         InputResult::Action(UiAction::SetAttentionSeen { at_ms }) if at_ms > 0
     ));
     assert!(!model.output.is_scrolled());
-    assert_eq!(model.input(key('"'), 20), InputResult::Draw);
-    assert_eq!(model.output.feed, crate::output::Feed::Activity);
-    assert_eq!(model.input(key('\''), 20), InputResult::Draw);
-    assert_eq!(model.output.feed, crate::output::Feed::Attention);
+    model.output.scroll(true);
+    assert!(model.output.is_scrolled());
+    assert_eq!(
+        model.input(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 20),
+        InputResult::Draw
+    );
+    assert!(!model.output.is_scrolled());
 }
 
 #[test]

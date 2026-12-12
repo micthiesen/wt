@@ -3086,7 +3086,6 @@ mod tests {
             then: Default::default(),
             met_at_ms: None,
             last_error: None,
-            owner_gone: false,
             extra: Default::default(),
         };
         // A bare time checks nothing the text names.

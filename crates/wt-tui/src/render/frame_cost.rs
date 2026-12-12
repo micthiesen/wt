@@ -235,9 +235,7 @@ mod cost {
         }
         model.selected = Some(5);
         time(&mut model, "attention feed", 2);
-        model.output.feed = crate::output::Feed::Activity;
-        time(&mut model, "activity feed", 2);
-        time(&mut model, "whole frame with the activity feed", 3);
+        time(&mut model, "whole frame with the attention feed", 3);
     }
 
     /// Where the bytes of a board frame over the service socket go.

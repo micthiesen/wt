@@ -1147,7 +1147,7 @@ mod tests {
                 "baseRefName": "main", "mergeCommitOid": "f".repeat(40),
                 "title": "Feature", "isDraft": false, "state": state,
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
             }))
             .unwrap()

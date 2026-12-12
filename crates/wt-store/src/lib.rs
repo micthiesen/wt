@@ -48,8 +48,8 @@ pub use stamps::{stored_pending_stamp, stored_stamp};
 pub use store::{Store, StoreError};
 pub use titles::{TitleSource, TitleWrite, sentence_case, stored_title};
 pub use types::{
-    GuideRecord, MergeEdge, RemovedWorktree, RepositoryIdentity, ReviewRequestDismissal,
-    WorkStatusRecord, WorkStatusWrite, WtState,
+    GuideRecord, MergeEdge, RemovedWorktree, RepositoryIdentity, WorkStatusRecord, WorkStatusWrite,
+    WtState,
 };
 pub use watches::{
     MoveRefusal, NewWatch, UnblockDelivery, WatchRefusal, WatchSelector, cleared_gate,

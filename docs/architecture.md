@@ -23,7 +23,7 @@ tree; its behavior baseline is commit `d9cd2f4`.
 | `wt-runtime` | Scoped task lifetimes, the query layer (sources with provenance, per-source disk cache, confirmed-only safety inputs, optimistic-change engine) and source scheduling |
 | `wt-platform` | Bounded subprocess execution, locks and platform services |
 | `wt-vcs`, `wt-stack`, `wt-lifecycle` | Git inventory/ref operations, stack replay, and worktree creation/removal safety |
-| `wt-github` | GitHub reads and mutations, checks, review requests and merge behavior |
+| `wt-github` | GitHub reads and mutations, checks, reviews and merge behavior |
 | `wt-harness` | Claude and OpenCode discovery, lifecycle, output and messaging adapters, and the message they are sent (`message`) |
 | `wt-actions`, `wt-automations` | Tracked action execution and typed automation evaluation/ledger |
 | `wt-update`, `wt-launcher` | Verified release installation, activation, boot probe and rollback |
@@ -61,7 +61,7 @@ about 27% larger than the single crate was (38 MB against 30 MB, v0.1.35). See
 
 Each module logs under its crate's name (`wt_sources::freshness`,
 `wt_ops::events`), except explicit targets such as `wt::origin` and `wt::removal`.
-The activity feed accepts any `wt_*` target; anything that filters or matches on
+The attention feed reads any `wt_*` target; anything that filters or matches on
 a target must use the module's current crate.
 
 `crates/wt-cli/src/lib.rs` (`wt::main`) is the composition root; the binary
@@ -207,7 +207,7 @@ write. An action palette entry that needs a pull request waits on the board,
 in the open palette, for the shared leaf to confirm its branch: up to 12
 seconds, cancellable, with no second GitHub lookup. The host waits up to the same
 12 seconds before a commit that depends on a pull request (`RunAction` for
-such an action, a reviewer edit, mark ready, merge arming, ship, a
+such an action, mark ready, merge arming, ship, a
 failed-check fetch) when its confirmed read is older than 10 minutes or does
 not cover the branch. A row's pull request fact reads unknown once the GitHub read
 behind it is older than 10 minutes (`PR_EVIDENCE_AGE`), the bound the host
@@ -240,8 +240,7 @@ once. Remote rows carry the history their own host published.
 
 The `watch-board` stage puts what each local row waits for on the row
 (`BoardRow::watches`: every condition with whether it holds, and what wt does
-then), with the worktree's stored creation stamp that the notify menu's commit
-carries as its witness. It reads nothing itself: watches are part of the
+then), with the worktree's stored creation stamp. It reads nothing itself: watches are part of the
 repository state the metadata leaf already reads, so a watch set in another
 process arrives through that leaf's file watcher. While any row waits the
 stage prepares the board again every 30 seconds, and exactly when a
@@ -250,11 +249,11 @@ time. Remote rows carry what their own host prepared. A watch kept after its
 worktree was removed has no row and is not on the board.
 
 The activity source reads the newest of the seven rolling native JSON logs
-first, day by day, until it holds 500 entries (`feeds::MAX_ACTIVITY`) once
-consecutive origin fetches fold into one line (`ActivityLine.folded`), and
-adds manager reports. A day read only in part (over 8 MiB) is the last one
+first, day by day, until it holds 500 entries once consecutive origin
+fetches fold into one, and adds manager reports. It publishes the attention
+feed derived from them. A day read only in part (over 8 MiB) is the last one
 read, so the window never skips part of a day. Attention transitions are
-written to that same log with their event timestamp, so both feeds can recover them after restart
+written to that same log with their event timestamp, so the attention feed can recover them after restart
 without a second durable event database. A feed line's kind is a
 `wt_core::feed::FeedEvent`: producers record one through
 `wt_app_core::feeds::record`, which derives the log text from it, logs it as
@@ -389,7 +388,7 @@ The header's refresh wave counts prepared refreshing lanes and has a 10 Hz timer
 only while moving. Animation copies the last rendered screen and repaints its
 header, without rebuilding pane models or requesting source work. Resize falls
 back to a full render; modals and mouse selection suspend the animation timer.
-The activity pane switches between attention and all app activity. Mouse-wheel events scroll the pane beneath the pointer;
+Mouse-wheel events scroll the pane beneath the pointer;
 the terminal restores normal mouse handling when the UI suspends or exits.
 Worktree session keys use private tmux client exit codes for direct shell,
 diff and agent navigation. The terminal process runs each attach client on
@@ -453,7 +452,7 @@ All board data and all optimistic display go through one layer in
 tests rather than by convention.
 
 **Sources and provenance.** A *leaf* source observes one `Domain` (Git,
-metadata, GitHub, reviews, issues, sessions, and so on) and is built with a
+metadata, GitHub, issues, sessions, and so on) and is built with a
 required `SourceSpec { name, domain, persistence, policy }`. Only a leaf
 publisher can mark data live, and every live observation carries a `Stamp`:
 the moment its fetch *started*, on the host's own process clock. A *derived*
@@ -488,7 +487,7 @@ not board data says why with `#[expect(clippy::disallowed_methods)]`.
 
 **Persistence.** Each leaf declares `Persistence::Disk(DiskCache)` or
 `Persistence::Never(reason)`. Disk leaves (Git inventory, GitHub PR data,
-review requests, the reviewer pool, issue statuses, dev status, session
+issue statuses, dev status, session
 discoveries, Git presentation facts) restore their last live value at
 start, off the input path, as `Provenance::Restored` in the `Refreshing` state,
 unless a live publish arrived first. They save live, ready data at most every
@@ -517,19 +516,13 @@ that ref, and `wt_core::Landing` combines the answer with the Git landing.
 The leaf's snapshot only wakes those readers when a ref moves. A stage with
 a probe and no ref yet is not deployed.
 
-**Palette, reviewer and queue facts.** The `action-facts` leaf (`Never`: the
+**Palette and queue facts.** The `action-facts` leaf (`Never`: the
 checkout and history files are the source) reads what the palettes need
 beyond run records: recent argument values from the action history file
-and which special slots are unavailable. The `reviewer-pool` leaf (`Disk`, GitHub domain) holds the people
-the reviewer picker offers. It reads GitHub when the pool is missing or a day
-old, on hard refresh, and on a board refresh while there is no pool at all; a
-restart inside the day reads nothing, and a pool that never loaded reports on
-the attention feed. The derived `pr-facts` stage, after `work_presentation`,
-attaches `Board.reviewers` and `PrPresentation.queue_removal`, and marks a
+and which special slots are unavailable. The derived `pr-facts` stage, after `work_presentation`,
+attaches `PrPresentation.queue_removal`, and marks a
 row with a queue removal as needing attention for as long as the reason
-shows. The pool
-lends the board no provenance: it only offers names, and its commit is
-checked by the host. Queue removal is `wait_facts::queue_removal`, the
+shows. Queue removal is `wait_facts::queue_removal`, the
 predicate `wt wait` and `wt fleet` call, and is set only from a live GitHub
 read.
 
@@ -539,10 +532,10 @@ row says; session discovery and automation orphan settling use them.
 `LeafHandle::confirmed()` returns `Confirmed<T>` only for
 live data (for GitHub this includes an events-daemon snapshot, which is a fresh
 read by the daemon stamped with its own fetch start, not a restored cache); a derived handle has no such method, and `Confirmed` has no public
-constructor. Remove, cleanup, GitHub writes, reviewer edits, action
+constructor. Remove, cleanup, GitHub writes, action
 requirements, restack and automation facts take `Confirmed` inputs (or `None`,
 which behaves like "still loading" and fails closed). `Confirmed::fresh_within`
-replaces ad-hoc age checks; GitHub writes and reviewer edits also refuse
+replaces ad-hoc age checks; GitHub writes also refuse
 confirmed data older than 10 minutes, while landing evidence for cleanup stays
 valid at any age because a merged PR at the checked head never un-merges. An
 events-daemon snapshot is read only when it names this repository and
@@ -587,7 +580,7 @@ when the outcome is ambiguous. It is shown over confirmed data until a fetch of 
 (`Mutation::confirming`, by default its target; a change that names no row
 waits for a fetch of the whole domain)
 that started at or after the accept stamp shows the change, the write fails, or
-a bounded deadline passes (60 s in flight; 30 s accepted for GitHub, reviews and
+a bounded deadline passes (60 s in flight; 30 s accepted for GitHub and
 issues; 12 s for local domains; 30 s unconfirmed; creation, which can
 legitimately take minutes, 10 minutes, and removal 30 minutes). An accepted
 change stays past its deadline while no read that started after the write has
@@ -937,7 +930,7 @@ and performance view state is not a request: each terminal publishes it as a
 watch value, the terminal hub merges the attached terminals' values, and the
 controller applies the newest merge to every host. Attention
 acknowledgement returns its own accept stamp before refreshing metadata.
-Title, issue, status and notify writes share the one metadata slot of their
+Title, issue and status writes share the one metadata slot of their
 host. They conflict with removal
 of their own target, including a fleet cleanup that removes it, but not unrelated
 removals or cleanups, creation or long host actions such as compaction and GitHub requests. Transactional field

@@ -13,8 +13,7 @@
 //!
 //! A wake that is delivered after its worktree's own work landed does not
 //! vanish: it becomes a due step, kept as an [`OwedRecord`] until it is
-//! closed with evidence. Watches that only tell the person are not owed by
-//! the row and never appear here.
+//! closed with evidence.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -331,7 +330,7 @@ impl OwedItem {
 pub fn row_watches(watches: &[Watch], slug: &str, created_at: Option<&str>) -> Vec<Watch> {
     watches
         .iter()
-        .filter(|watch| watch.slug == slug && !watch.owner_gone && watch.owned_by(created_at))
+        .filter(|watch| watch.slug == slug && watch.owned_by(created_at))
         .cloned()
         .collect()
 }
@@ -360,8 +359,7 @@ fn own_stage(watch: &Watch) -> Option<VerifyStage> {
 }
 
 /// Everything one worktree owes. `watches` and `due` must be this
-/// worktree's own (see [`row_watches`] and [`row_due`]); watches that only
-/// tell the person are left out.
+/// worktree's own (see [`row_watches`] and [`row_due`]).
 ///
 /// Order: what is due first (checks by stage, then steps, oldest first),
 /// then the gate, then what waits: for staging, for production, for
@@ -454,9 +452,7 @@ pub fn owed_items(
         .filter(|record| !landing.base && !record.is_terminal())
         .and_then(|record| record.blocked_on.as_deref())
         .filter(|gate| !gate.is_empty());
-    let clears_gate = |watch: &Watch| {
-        gate.is_some() && watch.then.unblock.as_deref() == gate && !watch.owner_gone
-    };
+    let clears_gate = |watch: &Watch| gate.is_some() && watch.then.unblock.as_deref() == gate;
     if let Some(gate) = gate {
         let watch = watches.iter().find(|watch| clears_gate(watch));
         let mut owed = item(

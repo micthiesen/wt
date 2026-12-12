@@ -151,7 +151,7 @@ it expires on its own:
 | finished but must not merge yet | `wt status <slug> ready --risk <r> --blocked-on "X"` |
 | the gate waits on something wt can observe | add `--until <condition>` (`pr:3806:production`, `wt:<slug>:merged`, `release:production`), or `wt status <slug> --until <condition>` on a gate already set; it clears itself |
 | a worker must act when something happens | `wt wake --slug <slug> <condition> -m "<what to do then>"` |
-| the human asked to be told | `wt notify --slug <slug> <condition> [-m "<text>"]` |
+| the human asked to be told | the same wake, `-m "tell the human: <what>"`; the woken worker tells them |
 | looked, nothing to do | `wt status <slug> --examined "<verdict>"` (void once the branch moves) |
 | A merges before B | `wt edge A before B [--blocks] -m "<why>"` |
 | the human decided what ships together or is held | `wt section mv <slug>… <section>` |
@@ -159,9 +159,8 @@ it expires on its own:
 Record what the human decided; don't regroup sections on your own initiative.
 A section name like "Held: X" can't say what unholds it; a gate can, and
 with `--until` it clears without you. Never hold a "check back when X" in
-your head or on a timer: a wake or a notification outlives a compaction. A
-watch belongs to a worktree, so you cannot wake yourself: wake the owner or
-notify the human. Conditions and their meaning: `wt wake --help`,
+your head or on a timer: a wake outlives a compaction. A watch belongs to a
+worktree, so you cannot wake yourself: wake the owner. Conditions and their meaning: `wt wake --help`,
 `wt watch check <condition>`.
 
 ## Shared maintenance and holds
@@ -249,8 +248,8 @@ collect, triage or relay theirs.
 - a recurring action on a row condition (a timer or cron request) → propose an
   `[[automations]]` rule first (wt's docs/automations.md; `wt automations`
   shows what runs); a timer only for what it can't express
-- a one-off "when X, do Y" or "tell me when X" → `wt wake --slug` /
-  `wt notify --slug`, never a timer
+- a one-off "when X, do Y" or "tell me when X" → `wt wake --slug`, never a
+  timer
 - hold the fleet's automations for a while → `wt automations pause --until
   <time> [--except <id>...]`; `wt automations resume` ends it early
 - what every worktree waits for → `wt watch --all`; `wt watch cancel <id>`

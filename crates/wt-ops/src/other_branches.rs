@@ -630,7 +630,7 @@ mod tests {
                 "headRefName": branch, "headRefOid": "a".repeat(40),
                 "baseRefName": "main", "title": "Retire X", "isDraft": true, "state": "OPEN",
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
             }))
             .unwrap(),

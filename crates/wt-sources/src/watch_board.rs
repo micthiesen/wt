@@ -9,10 +9,6 @@
 //! shell arrives the way a status does. This stage only prepares that state
 //! for display, and prepares it again as time passes so countdowns and due
 //! times stay current.
-//!
-//! A watch that outlived its worktree (a notification about a landing, kept
-//! across the removal) has no row to sit on and is not shown; `wt watch
-//! --all` lists it.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -240,17 +236,15 @@ fn view(watch: &Watch, clock: LocalClock, idle: Option<&str>, ids: &Ids) -> Watc
         .remaining()
         .map(|action| match action {
             WatchAction::Unblock => WatchActionKind::Unblock,
-            WatchAction::Notify => WatchActionKind::Notify,
             WatchAction::Wake => WatchActionKind::Wake,
         })
         .collect();
     // What a reader wants beside the conditions: the prompt the session
-    // gets, else what the person is told. The gate's own text is on its line.
+    // gets. The gate's own text is on its line.
     let text = watch
         .then
         .wake
         .as_deref()
-        .or(watch.then.notify.as_deref())
         .map(|text| sanitize_terminal_text(&headline(text)))
         .filter(|text| !text.trim().is_empty());
     WatchView {
@@ -389,7 +383,6 @@ mod tests {
             then,
             met_at_ms: None,
             last_error: None,
-            owner_gone: false,
             extra: [("evaluatedAtMs".to_owned(), json!(NOON))]
                 .into_iter()
                 .collect(),
@@ -399,13 +392,6 @@ mod tests {
     fn wake(prompt: &str) -> WatchActions {
         WatchActions {
             wake: Some(prompt.into()),
-            ..Default::default()
-        }
-    }
-
-    fn notify() -> WatchActions {
-        WatchActions {
-            notify: Some(String::new()),
             ..Default::default()
         }
     }
@@ -523,7 +509,6 @@ mod tests {
             &["+130m"],
             wake("Run it\nthen say so"),
         );
-        let told = watch("tell44", "one", "human", &["merged"], notify());
         let state = json!({
             "slugs": { "one": {
                 "createdAt": CREATED,
@@ -536,7 +521,7 @@ mod tests {
                     },
                 },
             } },
-            "watches": [gate, timed, told],
+            "watches": [gate, timed],
         });
         let (board, next) = prepared_state(vec![row("one")], state, true);
         assert_eq!(next, Some(REFRESH));
@@ -573,14 +558,6 @@ mod tests {
         assert_eq!(step.headline, "Run it");
         assert_eq!(step.by.as_deref(), Some("manager"));
         assert_eq!(step.conditions[0].due_in.as_deref(), Some("2h10m"));
-        // What only tells the person is not owed; every watch stays listed
-        // for the menus that need it.
-        assert_eq!(one.watches.len(), 3);
-        assert!(
-            !one.owes
-                .iter()
-                .any(|item| item.id.as_deref() == Some("tell44"))
-        );
     }
 
     #[test]
@@ -864,7 +841,7 @@ mod tests {
             &["+130m"],
             wake("Run the smoke test \u{1b}[31mnow"),
         );
-        let others = watch("tell44", "two", "human", &["merged"], notify());
+        let others = watch("tell44", "two", "human", &["merged"], wake(""));
         let (board, next) = prepared(
             vec![row("one"), row("two"), row("three")],
             &[gate, timed, others],
@@ -908,7 +885,7 @@ mod tests {
 
         let two = &board.rows[1];
         assert_eq!(two.watches.len(), 1);
-        assert!(two.watches[0].is_human_notify());
+        assert_eq!(two.watches[0].actions, [WatchActionKind::Wake]);
         assert_eq!(two.watches[0].conditions[0].key, "merged");
         assert_eq!(two.watches[0].headline, None);
         // No recorded creation, no watches: still a row a menu can witness.
@@ -918,21 +895,15 @@ mod tests {
 
     #[test]
     fn only_a_rows_own_incarnation_and_only_local_worktrees_show_watches() {
-        let mut earlier = watch("old222", "one", "one", &["merged"], notify());
+        let mut earlier = watch("old222", "one", "one", &["merged"], wake(""));
         earlier.incarnation = Some("2026-01-01T00:00:00Z".into());
-        let mut outlived = watch("gone33", "one", "human", &["merged"], notify());
-        outlived.owner_gone = true;
-        let live = watch("live44", "one", "one", &["merged"], notify());
+        let live = watch("live44", "one", "one", &["merged"], wake(""));
         let mut remote = row("one");
         remote.key = wt_core::remote_worktree_ledger_key("builder", "one");
         remote.host = Some("builder".into());
         let mut main = row("one");
         main.is_main = true;
-        let (board, _) = prepared(
-            vec![row("one"), remote, main],
-            &[earlier, outlived, live],
-            None,
-        );
+        let (board, _) = prepared(vec![row("one"), remote, main], &[earlier, live], None);
         let ids = |row: &BoardRow| {
             row.watches
                 .iter()
@@ -974,7 +945,7 @@ mod tests {
 
     #[test]
     fn a_watch_on_a_paused_row_is_marked_held() {
-        let watches = [watch("tell44", "one", "human", &["merged"], notify())];
+        let watches = [watch("tell44", "one", "human", &["merged"], wake(""))];
         let (board, _) = prepared(vec![row("one")], &watches, None);
         assert!(!board.rows[0].watches[0].held);
         let mut paused = row("one");
@@ -986,8 +957,8 @@ mod tests {
     #[test]
     fn a_pause_until_a_time_holds_all_but_its_exceptions_and_ends_by_itself() {
         let watches = [
-            watch("tell44", "one", "human", &["merged"], notify()),
-            watch("tell55", "two", "human", &["merged"], notify()),
+            watch("tell44", "one", "human", &["merged"], wake("")),
+            watch("tell55", "two", "human", &["merged"], wake("")),
         ];
         let state = json!({
             "slugs": { "one": { "createdAt": CREATED }, "two": { "createdAt": CREATED } },
@@ -1030,7 +1001,7 @@ mod tests {
 
     #[test]
     fn nothing_recorded_reads_not_yet_under_an_engine_and_unknown_without_one() {
-        let mut fresh = watch("new222", "one", "one", &["green"], notify());
+        let mut fresh = watch("new222", "one", "one", &["green"], wake(""));
         fresh.extra.clear();
         let state = |idle| {
             let (board, _) = prepared(vec![row("one")], &[fresh.clone()], idle);

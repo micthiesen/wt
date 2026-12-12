@@ -445,14 +445,8 @@ fn named_worktrees(watches: &[Watch]) -> BTreeSet<String> {
 
 /// What to store for every pending watch: newly held conditions, baselines,
 /// "met", the reason a watch cannot progress when there is one, that it was
-/// judged (at first, then hourly), and its owner's landing commit once known.
-/// `landings` are the landing commits of live rows, by slug.
-pub fn stamps(
-    watches: &[Watch],
-    facts: &WatchFacts,
-    landings: &BTreeMap<String, String>,
-    now_ms: i64,
-) -> Vec<WatchStamps> {
+/// judged (at first, then hourly).
+pub fn stamps(watches: &[Watch], facts: &WatchFacts, now_ms: i64) -> Vec<WatchStamps> {
     watches
         .iter()
         .filter(|watch| !watch.is_met())
@@ -460,27 +454,9 @@ pub fn stamps(
             let mut stamps =
                 judge(watch, facts, now_ms).unwrap_or_else(|| WatchStamps::new(&watch.id));
             stamps.evaluated_at_ms = WatchStamps::evaluation_due(watch, now_ms);
-            stamps.landing_commit = landing_to_keep(watch, facts, landings);
             (!stamps.is_empty()).then_some(stamps)
         })
         .collect()
-}
-
-/// The landing commit to put on the watch's record: this process forgets
-/// it on exit, and the watch needs it once the worktree is removed.
-fn landing_to_keep(
-    watch: &Watch,
-    facts: &WatchFacts,
-    landings: &BTreeMap<String, String>,
-) -> Option<String> {
-    let oid = landings.get(&watch.slug)?;
-    let row = facts.rows.get(&watch.slug)?;
-    (!watch.owner_gone
-        && watch.follows_own_landing()
-        && row.exists
-        && watch.owned_by(row.incarnation.as_deref())
-        && watch.landing_commit() != Some(oid))
-    .then(|| oid.clone())
 }
 
 fn judge(watch: &Watch, facts: &WatchFacts, now_ms: i64) -> Option<WatchStamps> {
@@ -596,18 +572,16 @@ pub fn has_orphans(
 }
 
 /// Whether a watch's actions go to its owner: the worktree it was set on is
-/// live, or it outlived that worktree by design. One that is not is dropped
-/// or rewritten by `Store::drop_orphans`, never delivered as it stands.
+/// live. One that is not is dropped by `Store::drop_orphans`, never
+/// delivered.
 pub fn owned(watch: &Watch, live: &BTreeMap<String, Option<String>>) -> bool {
-    watch.owner_gone
-        || live
-            .get(&watch.slug)
-            .is_some_and(|created_at| watch.owned_by(created_at.as_deref()))
+    live.get(&watch.slug)
+        .is_some_and(|created_at| watch.owned_by(created_at.as_deref()))
 }
 
 /// The met watches whose actions may be delivered: the owner is the worktree
-/// the watch was set on, or the watch outlived it by design. A later
-/// worktree with the same slug never receives another one's wake-up.
+/// the watch was set on. A later worktree with the same slug never receives
+/// another one's wake-up.
 pub fn deliverable(
     watches: &[Watch],
     live: &BTreeMap<String, Option<String>>,
@@ -671,7 +645,6 @@ pub fn identity(state: &serde_json::Value) -> serde_json::Value {
             serde_json::json!([
                 watch.id,
                 watch.slug,
-                watch.owner_gone,
                 watch
                     .when
                     .iter()
@@ -711,7 +684,6 @@ mod tests {
             },
             met_at_ms: None,
             last_error: None,
-            owner_gone: false,
             extra: Default::default(),
         }
     }
@@ -746,56 +718,6 @@ mod tests {
         facts.releases.insert(VerifyStage::Production, "new".into());
         assert!(apply(&mut watch, &facts, NOON + 3));
         assert_eq!(watch.met_at_ms, Some(NOON + 3));
-    }
-
-    /// The loop learns a row's landing commit and that it judged a watch;
-    /// both go on the record, each written once rather than every pass.
-    #[test]
-    fn a_pass_records_the_landing_commit_and_that_it_judged_the_watch() {
-        let mut follows = watch("aaaaaa", "one", &["production"]);
-        follows.then = WatchActions {
-            notify: Some(String::new()),
-            ..WatchActions::default()
-        };
-        let other = watch("bbbbbb", "one", &["green"]);
-        let known = WatchFacts {
-            rows: BTreeMap::from([("one".to_owned(), row("first"))]),
-            ..WatchFacts::default()
-        };
-        let landings = BTreeMap::from([("one".to_owned(), "0123abcdef".to_owned())]);
-        let at = NOON + 90_000;
-        let both = [follows.clone(), other.clone()];
-        let first = stamps(&both, &known, &landings, at);
-        assert_eq!(first.len(), 2);
-        assert_eq!(first[0].landing_commit.as_deref(), Some("0123abcdef"));
-        assert_eq!(first[0].evaluated_at_ms, Some(NOON + 60_000));
-        // A watch that is not about its own landing has no use for it.
-        assert_eq!(first[1].landing_commit, None);
-        assert_eq!(first[1].evaluated_at_ms, Some(NOON + 60_000));
-        assert!(first[0].apply(&mut follows).changed);
-        assert!(first[1].apply(&mut other.clone()).changed);
-        assert_eq!(follows.landing_commit(), Some("0123abcdef"));
-
-        // Nothing more to write for the next hour.
-        assert_eq!(
-            stamps(&[follows.clone()], &known, &landings, at + 3_600_000),
-            []
-        );
-        let next = stamps(&[follows.clone()], &known, &landings, at + 3_630_000);
-        assert_eq!(next[0].evaluated_at_ms, Some(NOON + 3_720_000));
-        assert_eq!(next[0].landing_commit, None);
-
-        // Another worktree took the slug: its landing is not this watch's.
-        let reborn = WatchFacts {
-            rows: BTreeMap::from([("one".to_owned(), row("second"))]),
-            ..WatchFacts::default()
-        };
-        let mut fresh = watch("cccccc", "one", &["staging"]);
-        fresh.incarnation = Some("first".into());
-        assert_eq!(
-            stamps(&[fresh], &reborn, &landings, at)[0].landing_commit,
-            None
-        );
     }
 
     /// A watch waiting for a deploy says so while the stage's probe fails,
@@ -925,17 +847,9 @@ mod tests {
         assert!(!own.is_met());
 
         // An inventory read before the watch was set says nothing about its
-        // owner; a watch that outlived its owner needs none.
+        // owner.
         let live = live_owners(&BTreeMap::new(), &watches, &none, NOON - 1);
         assert!(!has_orphans(&watches, &[], &live));
-        met.owner_gone = true;
-        let live = live_owners(
-            &BTreeMap::new(),
-            std::slice::from_ref(&met),
-            &none,
-            read_later,
-        );
-        assert_eq!(deliverable(&[met], &live, NOON).len(), 1);
     }
 
     /// A due step has no watch left. One whose worktree is gone must still
@@ -1158,7 +1072,6 @@ mod tests {
         let stamps = stamps(
             std::slice::from_ref(&unlanded),
             &known(std::slice::from_ref(&unlanded), &live, true),
-            &BTreeMap::new(),
             NOON,
         );
         assert_eq!(stamps[0].met_at_ms, None);
@@ -1209,15 +1122,10 @@ mod tests {
             // What `wt wait` ends on and what the engine stores are the same.
             assert_eq!(
                 wt_core::watch::never_holds(&waiting.when[0], &known),
-                stamps(
-                    std::slice::from_ref(&waiting),
-                    &known,
-                    &BTreeMap::new(),
-                    NOON
-                )[0]
-                .last_error
-                .clone()
-                .flatten()
+                stamps(std::slice::from_ref(&waiting), &known, NOON)[0]
+                    .last_error
+                    .clone()
+                    .flatten()
             );
             wt_core::watch::never_holds(&waiting.when[0], &known).unwrap()
         };

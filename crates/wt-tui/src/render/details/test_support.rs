@@ -231,12 +231,5 @@ pub(super) fn owing_row() -> BoardRow {
         merged,
         timed,
     ];
-    row.watches = vec![WatchView {
-        id: "tell44".into(),
-        by: "human".into(),
-        conditions: vec![waits("production", "in production", WatchTruth::NotYet)],
-        actions: vec![WatchActionKind::Notify],
-        ..Default::default()
-    }];
     row
 }

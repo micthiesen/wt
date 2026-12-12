@@ -663,37 +663,6 @@ fn glyph_width_dump() {
         .chain([1_500])
         .map(|at| (at, "02:29PM".to_owned()))
         .collect();
-    let said =
-        |at_ms: u64, source: &str, id: Option<&str>, level: &str, text: &str| crate::ActivityLine {
-            at_ms,
-            level: level.into(),
-            channel: "activity".into(),
-            source: source.into(),
-            id: id.and_then(wt_core::WorktreeId::parse),
-            text: text.into(),
-            ..Default::default()
-        };
-    board.activity = vec![
-        said(100, "c3", Some("C3"), "INFO", "status working"),
-        said(
-            200,
-            "a1",
-            Some("A2"),
-            "INFO",
-            "status working: wiring the feed mark",
-        ),
-        said(300, "origin", None, "INFO", "fetched origin"),
-        said(400, "b6", Some("B6"), "WARN", "slow refresh"),
-        said(500, "a1", Some("A2"), "INFO", "action succeeded: restack"),
-        said(600, "d4", Some("D4"), "INFO", "status review"),
-        said(
-            700,
-            "a1",
-            Some("A2"),
-            "ERROR",
-            "action failed: the restack stopped on a conflict and handed it to the agent",
-        ),
-    ];
     let mut model = crate::Model::default();
     model.apply(wt_runtime::SourceSnapshot::test_live(
         Some(board),
@@ -708,13 +677,6 @@ fn glyph_width_dump() {
             ansi(&mut model, width, height),
         )
         .unwrap();
-        model.output.toggle_feed();
-        std::fs::write(
-            format!("{dir}/activity-{width}x{height}.ans"),
-            ansi(&mut model, width, height),
-        )
-        .unwrap();
-        model.output.toggle_feed();
         // `x` pending: the watermark is a stamp with no label yet.
         let settled = std::sync::Arc::clone(&model.board);
         std::sync::Arc::make_mut(&mut model.board).attention_seen_ms = 5_500;

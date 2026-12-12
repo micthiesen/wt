@@ -1,4 +1,4 @@
-//! `wt wake`, `wt notify` and `wt watch`: set, list and cancel watches. A
+//! `wt wake` and `wt watch`: set, list and cancel watches. A
 //! watch names conditions and what happens once they all hold; the engine
 //! in the TUI's host evaluates and delivers them. `wt wait` (wait.rs) reads
 //! the same conditions through [`read_conditions`] and judges them itself.
@@ -49,23 +49,6 @@ pub struct WakeArgs {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct NotifyArgs {
-    #[arg(value_name = "CONDITION", help = CONDITION_HELP)]
-    pub conditions: Vec<String>,
-    /// What to tell the person (default: what held).
-    #[arg(
-        short = 'm',
-        long = "message",
-        value_name = "TEXT",
-        allow_hyphen_values = true
-    )]
-    pub message: Option<String>,
-    /// The worktree the watch belongs to, by slug, branch or ID (default: the current one).
-    #[arg(long, value_name = "SLUG")]
-    pub slug: Option<String>,
-}
-
-#[derive(Debug, Clone, Args)]
 #[command(args_conflicts_with_subcommands = true)]
 pub struct WatchArgs {
     #[command(subcommand)]
@@ -75,7 +58,7 @@ pub struct WatchArgs {
     pub all: bool,
     /// Print an array: id, slug, by, created_at, when (arg, description,
     /// state: holds, not_yet, unknown or not_evaluated_yet, and reason),
-    /// then, met_at, last_error, evaluated_at, owner_gone, evaluating.
+    /// then, met_at, last_error, evaluated_at, evaluating.
     #[arg(long)]
     pub json: bool,
     /// The worktree whose watches to list, by slug, branch or ID (default: the current one).
@@ -439,7 +422,7 @@ pub(crate) async fn set(
             .any(|cond| matches!(&cond.cond, Condition::Gone { slug: gone } if gone == slug))
     {
         return Ok(Err(format!(
-            "{slug}'s session cannot be woken once {slug} is gone: there is nothing left to wake. To be told instead: wt notify wt:{slug}:gone"
+            "{slug}'s session cannot be woken once {slug} is gone: there is nothing left to wake. To wake another worktree's session when it goes: wt wake --slug <that worktree> wt:{slug}:gone"
         )));
     }
     let new = NewWatch {
@@ -543,11 +526,6 @@ fn set_text(watch: &Watch, does: &str, already: bool) -> String {
     )
 }
 
-fn clean(text: &str) -> Option<String> {
-    let text = wt_core::sanitize_work_note(text);
-    (!text.is_empty()).then_some(text)
-}
-
 /// A prompt keeps its line breaks: steps written as lines arrive as lines.
 pub(crate) fn clean_prompt(text: &str) -> Option<String> {
     let text = wt_core::sanitize_terminal_lines(text);
@@ -576,18 +554,6 @@ pub async fn run_wake(ctx: &AppContext, args: &WakeArgs) -> Result<i32> {
         args.before_release,
     )
     .await
-}
-
-pub async fn run_notify(ctx: &AppContext, args: &NotifyArgs) -> Result<i32> {
-    if no_conditions(&args.conditions) {
-        eprintln!("{NO_CONDITIONS}");
-        return Ok(2);
-    }
-    let then = WatchActions {
-        notify: Some(args.message.as_deref().and_then(clean).unwrap_or_default()),
-        ..WatchActions::default()
-    };
-    set_and_report(ctx, args.slug.as_deref(), &args.conditions, then, false).await
 }
 
 async fn set_and_report(
@@ -619,31 +585,23 @@ async fn set_and_report(
             return Ok(2);
         }
     };
-    let wakes = then.wake.is_some();
-    let does = if wakes {
-        format!("wakes {}", inventory.label(&slug))
-    } else {
-        "tells you".to_owned()
-    };
+    let does = format!("wakes {}", inventory.label(&slug));
     let when = read.when.clone();
     match set(ctx, &slug, when, then, before_release, clock).await? {
         Ok(set) => {
             report_set(ctx, &set, &does, &read).await;
-            // A wake is owed by the worktree; telling the person is not.
-            if wakes {
-                let state = ctx
-                    .database
-                    .call(|store| Ok(store.read_wt_state()?))
-                    .await?;
-                let record = wt_core::parse_work_status(&state["slugs"][slug.as_str()]["work"]);
-                if let Some(warning) = duplicates_check(record.as_ref(), &set.watch) {
-                    println!("  warning: {warning}");
-                }
-                // Only the note changes here, and no list is derived from it:
-                // the state read above still says what the worktree owes.
-                super::status::drop_ops_none(ctx, &slug).await?;
-                super::owed::print_list_from(ctx, &inventory, &slug, &state).await;
+            let state = ctx
+                .database
+                .call(|store| Ok(store.read_wt_state()?))
+                .await?;
+            let record = wt_core::parse_work_status(&state["slugs"][slug.as_str()]["work"]);
+            if let Some(warning) = duplicates_check(record.as_ref(), &set.watch) {
+                println!("  warning: {warning}");
             }
+            // Only the note changes here, and no list is derived from it:
+            // the state read above still says what the worktree owes.
+            super::status::drop_ops_none(ctx, &slug).await?;
+            super::owed::print_list_from(ctx, &inventory, &slug, &state).await;
             Ok(0)
         }
         Err(message) => {
@@ -712,7 +670,7 @@ async fn print_lists_after_cancel(
     let mut slugs = Vec::new();
     for watch in cancelled {
         let owed = watch.then.wake.is_some() || watch.then.unblock.is_some();
-        if owed && !watch.owner_gone && !slugs.contains(&watch.slug) {
+        if owed && !slugs.contains(&watch.slug) {
             slugs.push(watch.slug.clone());
         }
     }
@@ -761,7 +719,7 @@ fn then_json(then: &WatchActions) -> Value {
 pub(crate) fn watches_json(watches: &[Watch], slug: &str, clock: LocalClock) -> Value {
     watches
         .iter()
-        .filter(|watch| watch.slug == slug && !watch.owner_gone)
+        .filter(|watch| watch.slug == slug)
         .map(|watch| {
             json!({
                 "id": watch.id,
@@ -797,7 +755,6 @@ fn listing_json(watch: &Watch, ids: &WorktreeIds, clock: LocalClock, evaluating:
         "met_at": watch.met_at_ms.and_then(iso),
         "last_error": watch.last_error,
         "evaluated_at": watch.evaluated_at_ms().and_then(iso),
-        "owner_gone": watch.owner_gone,
         "evaluating": evaluating,
     })
 }
@@ -817,8 +774,6 @@ fn listing_text(watch: &Watch, ids: &WorktreeIds, clock: LocalClock, evaluating:
         label(&watch.by),
         if watch.is_met() {
             "  (met; delivering)"
-        } else if watch.owner_gone {
-            "  (its worktree is gone)"
         } else {
             ""
         }
@@ -840,8 +795,6 @@ fn listing_text(watch: &Watch, ids: &WorktreeIds, clock: LocalClock, evaluating:
         let text = watch.then.get(action).unwrap_or_default();
         out.push_str(&match action {
             WatchAction::Unblock => format!("\n  then: clear the gate \"{text}\""),
-            WatchAction::Notify if text.is_empty() => "\n  then: tell you".to_owned(),
-            WatchAction::Notify => format!("\n  then: tell you: {}", headline(text)),
             WatchAction::Wake => format!("\n  then: wake the session: {}", headline(text)),
         });
     }
@@ -1097,7 +1050,6 @@ mod tests {
             },
             met_at_ms: None,
             last_error: None,
-            owner_gone: false,
             extra: Default::default(),
         }
     }
@@ -1336,8 +1288,8 @@ mod tests {
             "already set: watch aaaaaa: wakes one when check flag=go"
         );
         assert_eq!(
-            set_text(&stored(&["merged", "17:00"]), "tells you", false),
-            "✓ watch aaaaaa: tells you when merged and 05:00PM (04:00PM UTC)"
+            set_text(&stored(&["merged", "17:00"]), "wakes one", false),
+            "✓ watch aaaaaa: wakes one when merged and 05:00PM (04:00PM UTC)"
         );
     }
 
@@ -1450,12 +1402,6 @@ mod tests {
             clean_prompt("\n1. Deploy.\x1b[2J\n\n2. Verify.\n").as_deref(),
             Some("1. Deploy.\n\n2. Verify.")
         );
-        let lost = NotifyArgs {
-            conditions: Vec::new(),
-            message: None,
-            slug: None,
-        };
-        assert_eq!(run_notify(ctx, &lost).await.unwrap(), 2);
         for lost in [&[][..], &[String::new()][..]] {
             assert!(
                 read_conditions(ctx, &listed, lost, clock())
@@ -1477,16 +1423,11 @@ mod tests {
                 .unwrap(),
             1
         );
-        let notify = NotifyArgs {
-            conditions: vec!["merged".into()],
-            message: None,
-            slug: Some("one".into()),
-        };
-        assert_eq!(run_notify(ctx, &notify).await.unwrap(), 0);
+        let merged = wake(&["merged"], Some("one"));
+        assert_eq!(run_wake(ctx, &merged).await.unwrap(), 0);
         // The same command again (agents retry) sets nothing new.
-        assert_eq!(run_notify(ctx, &notify).await.unwrap(), 0);
-        // A session cannot be woken once its own worktree is gone; being
-        // told about it is fine.
+        assert_eq!(run_wake(ctx, &merged).await.unwrap(), 0);
+        // A session cannot be woken once its own worktree is gone.
         assert_eq!(
             run_wake(ctx, &wake(&["one:gone"], Some("one")))
                 .await
@@ -1576,7 +1517,7 @@ mod tests {
         assert_eq!(watches[0].then.wake.as_deref(), Some("Run the smoke test"));
         assert_eq!(watches[0].by, author());
         assert_eq!(watches[0].when.len(), 2);
-        assert_eq!(watches[1].then.notify.as_deref(), Some(""));
+        assert_eq!(watches[1].when.len(), 1);
 
         let cancel_ids = |ids: &[&str]| WatchArgs {
             command: Some(WatchCommand::Cancel {

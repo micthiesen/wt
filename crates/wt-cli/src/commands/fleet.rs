@@ -1039,7 +1039,7 @@ mod tests {
                 "headRefName": "b", "baseRefName": "main", "mergeCommitOid": null,
                 "title": "T", "isDraft": false, "state": "OPEN",
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0,
                 "autoMerge": auto_merge,
                 "queueRemoval": {"reason": "merge_conflict", "atMs": 2_000},
@@ -1168,7 +1168,7 @@ mod tests {
                     "headRefName": "feature/a", "baseRefName": "main", "title": "A",
                     "isDraft": false, "state": "OPEN", "checks": "pass", "failedChecks": [],
                     "review": "none", "reviewRequests": 0, "requestedReviewers": [],
-                    "suggestedReviewers": [], "autoMerge": null, "comments": [],
+                    "autoMerge": null, "comments": [],
                     "unresolvedThreads": 0, "unresolvedThreadsTotal": 0,
                     "mergedAt": null, "closedAt": null
                 }},

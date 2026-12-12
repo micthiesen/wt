@@ -1,8 +1,6 @@
 //! How a host reply updates the model: its toast, modal and selection.
 
-use super::{
-    ConfirmPrompt, Interaction, Model, PickerPrompt, ReviewerPrompt, TextPrompt, ToastTone,
-};
+use super::{ConfirmPrompt, Interaction, Model, PickerPrompt, TextPrompt, ToastTone};
 use crate::{PickerAction, TextAction, UiModal, UiReply};
 
 /// How long a confirmation the user did not ask for ignores the keys that
@@ -374,18 +372,6 @@ impl Model {
             };
         }
         self.interaction = match reply.modal.filter(|_| presentation_current) {
-            Some(UiModal::Reviewers {
-                key,
-                pr_number,
-                original,
-                candidates,
-            }) => Interaction::Reviewers(ReviewerPrompt {
-                key,
-                pr_number,
-                original,
-                candidates,
-                selected: 0,
-            }),
             Some(UiModal::Log {
                 title,
                 lines,

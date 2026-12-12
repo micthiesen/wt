@@ -13,9 +13,6 @@ mod mouse;
 mod output;
 mod refresh_wave;
 mod render;
-mod reviews;
-#[cfg(test)]
-mod session_renders;
 pub use session_state::{with_input_word, words as session_words};
 mod terminal;
 mod terminal_probe;
@@ -27,11 +24,11 @@ pub use actions::{
     ActionController, ActionSurface, CleanupTarget, ConfirmAction, ControllerClock,
     CreatePlacement, CreatePlan, CreationPlacementAccepted, CreationPrepared, CreationTitle,
     FailedRemovalSeen, HandoffCommand, HandoffExit, HandoffStep, IdleKind, IdleScope, IdleSession,
-    LiveSessionIdentity, NotifyChange, PickerAction, PickerOption, PrPin, RemovalRevision,
-    RemovalSeen, ReplyOutcome, RestackHandoff, RestackMember, RestackUnit, ReviewerOption, Seen,
-    SelectedRow, SessionMode, SessionSelection, SessionTarget, StatusClaim, TextAction, UiAction,
-    UiActions, UiEvent, UiEventKind, UiModal, UiReply, UiRequest, UrlKind, ViewState,
-    action_channel, action_channel_with_replies,
+    LiveSessionIdentity, PickerAction, PickerOption, PrPin, RemovalRevision, RemovalSeen,
+    ReplyOutcome, RestackHandoff, RestackMember, RestackUnit, Seen, SelectedRow, SessionMode,
+    SessionSelection, SessionTarget, StatusClaim, TextAction, UiAction, UiActions, UiEvent,
+    UiEventKind, UiModal, UiReply, UiRequest, UrlKind, ViewState, action_channel,
+    action_channel_with_replies,
 };
 pub use badges::harness_glyph;
 pub use editor::LineEditor;
@@ -45,16 +42,15 @@ pub use menus::palette::{
 pub use menus::sessions::{harness_label, offers_full_permissions, session_value, terminal_label};
 pub use menus::{LoadingOverlay, LocalMenu, Menu, session_menu_key};
 pub use model::{
-    ActivityLine, AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView,
-    AutomationsView, Board, BoardRow, BoardSection, BusyView, CheckState, ContributorView,
-    DiffStat, DisplayPolicy, GitPresentation, GuideView, HostChoice, Interaction, LANDED_SECTION,
-    LANDED_TITLE, LandingKind, LiveSlotView, LocalStamp, MergeQueueView, Model, OWED_BLOCK_PREFIX,
-    OtherPrView, OwedBlock, OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView,
-    PrCommentView, PrPresentation, PreparedDetailGroup, RemovalView, RemovedHistoryRow,
-    RemovedHistorySnapshot, ReviewBotView, ReviewRequestRow, ReviewState, ReviewerPool,
-    SectionRollup, SessionMenuEntry, SessionView, SuggestedReviewerView, TerminalSlotView,
-    TitleSource, UsageItem, WatchActionKind, WatchConditionView, WatchTruth, WatchView,
-    WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
+    AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView, AutomationsView,
+    Board, BoardRow, BoardSection, BusyView, CheckState, DiffStat, DisplayPolicy, GitPresentation,
+    GuideView, HostChoice, Interaction, LANDED_SECTION, LANDED_TITLE, LandingKind, LiveSlotView,
+    LocalStamp, MergeQueueView, Model, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView,
+    PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
+    PreparedDetailGroup, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView,
+    ReviewState, SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView, TitleSource,
+    UsageItem, WatchActionKind, WatchConditionView, WatchTruth, WatchView, WorkPresentation,
+    WorkRiskCount, WorkStateCount, owed_block_refusal,
 };
 pub use mutations::{
     AUTO_MERGE_ACTION_ID, Burst, Effect, GithubChange, LayoutChange, LifecycleChange, MutationKind,

@@ -186,8 +186,7 @@ pub struct WatchFire {
     pub by: String,
     /// The conditions that held, in words.
     pub held: String,
-    /// The action's own text: the gate to clear, what to tell the person,
-    /// or the note for the session.
+    /// The action's own text: the gate to clear or the note for the session.
     pub text: String,
     /// The gate this watch cleared before waking the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]

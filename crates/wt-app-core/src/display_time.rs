@@ -118,28 +118,13 @@ fn visible_timestamps(board: &Board) -> BTreeSet<u64> {
         .filter(|timestamp| *timestamp > 0)
         .collect();
 
-    // Preserve every visible attention timestamp and the watermark first.
-    // If an unusually large attention feed exceeds the cap, keep its newest
-    // entries. Then fill remaining capacity with the latest activity entries.
+    // An unusually large attention feed keeps its newest entries.
     if timestamps.len() > MAX_LABELLED_TIMESTAMPS {
         timestamps = timestamps
             .into_iter()
             .rev()
             .take(MAX_LABELLED_TIMESTAMPS)
             .collect();
-    }
-    for timestamp in board
-        .activity
-        .iter()
-        .rev()
-        .take(MAX_LABELLED_TIMESTAMPS)
-        .map(|line| line.at_ms)
-        .filter(|timestamp| *timestamp > 0)
-    {
-        if timestamps.len() == MAX_LABELLED_TIMESTAMPS {
-            break;
-        }
-        timestamps.insert(timestamp);
     }
     timestamps
 }
@@ -311,7 +296,7 @@ pub fn local_utc_offset_minutes(_timestamp_ms: u64) -> Option<i32> {
 mod tests {
     use std::time::Duration;
 
-    use wt_board::{ActivityLine, AttentionLine, Board};
+    use wt_board::{AttentionLine, Board};
     use wt_core::Domain;
     use wt_runtime::{SourceSnapshot, SourceState, TaskScope, derived_channel};
 
@@ -494,12 +479,6 @@ mod tests {
     #[test]
     fn timestamps_are_limited_to_the_current_visible_feed() {
         let board = Board {
-            activity: (1..=500)
-                .map(|at_ms| ActivityLine {
-                    at_ms,
-                    ..ActivityLine::default()
-                })
-                .collect(),
             attention: (501..=700)
                 .map(|at_ms| AttentionLine {
                     at_ms,
@@ -510,8 +489,8 @@ mod tests {
             ..Board::default()
         };
         let timestamps = visible_timestamps(&board);
-        assert_eq!(timestamps.len(), 701);
-        assert!(timestamps.contains(&1));
+        assert_eq!(timestamps.len(), 201);
+        assert!(timestamps.contains(&501));
         assert!(timestamps.contains(&700));
         assert!(timestamps.contains(&701));
     }
@@ -523,10 +502,6 @@ mod tests {
         let output = overlay(&scope, input.clone());
         let mut updates = output.subscribe();
         let board = Board {
-            activity: vec![ActivityLine {
-                at_ms: 1_700_000_000_000,
-                ..ActivityLine::default()
-            }],
             attention: vec![AttentionLine {
                 at_ms: 1_700_000_001_000,
                 ..AttentionLine::default()
@@ -544,7 +519,7 @@ mod tests {
             updates.wait_for(|snapshot| {
                 snapshot
                     .data()
-                    .is_some_and(|board| board.local_times.len() == 3)
+                    .is_some_and(|board| board.local_times.len() == 2)
             }),
         )
         .await
@@ -555,7 +530,7 @@ mod tests {
             updates.borrow().domains()[&Domain::Activity].is_live(),
             "labels keep the board's provenance"
         );
-        assert_eq!(labels.len(), 3);
+        assert_eq!(labels.len(), 2);
         assert!(labels.values().all(|label| label.len() == 7));
 
         output.refresh();

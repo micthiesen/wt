@@ -274,10 +274,6 @@ pub struct RemovalPlans {
 pub struct AutomationLifecycleEvidence {
     pub rows: BTreeMap<String, LifecycleFacts>,
     pub row_errors: BTreeMap<String, String>,
-    /// The commit that carried each landed row's work onto the base branch,
-    /// for the rows a watch belongs to: what the watch follows once the
-    /// worktree is removed.
-    pub landing_commits: BTreeMap<String, String>,
 }
 
 /// What pending watches need known about one worktree's landing.
@@ -307,9 +303,6 @@ pub fn wants_of(watches: &[wt_core::watch::Watch]) -> BTreeMap<String, WatchWant
     use wt_core::watch::{Condition, RowState};
     let mut wants: BTreeMap<String, WatchWants> = BTreeMap::new();
     for watch in watches {
-        if watch.owner_gone {
-            continue;
-        }
         wants.entry(watch.slug.clone()).or_default();
         if watch.is_met() {
             continue;
@@ -511,24 +504,7 @@ pub async fn landing_facts(
         let StageReach {
             in_production,
             deploys,
-            commits,
-        } = stage_reach(
-            ctx,
-            &row,
-            github,
-            landing.copy_of_merged_head,
-            asked,
-            watched.is_some(),
-        )
-        .await;
-        // The merge commit when the PR merged at HEAD, else HEAD itself.
-        if watched.is_some()
-            && let Some(commit) = commits.as_ref().and_then(|commits| commits.last())
-        {
-            evidence
-                .landing_commits
-                .insert(slug.clone(), commit.clone());
-        }
+        } = stage_reach(ctx, &row, github, landing.copy_of_merged_head, asked).await;
         evidence.rows.insert(
             slug,
             LifecycleFacts {
@@ -549,8 +525,6 @@ pub async fn landing_facts(
 struct StageReach {
     in_production: bool,
     deploys: wt_core::StageDeploys,
-    /// The row's landing commits, read only when something needed them.
-    commits: Option<Vec<String>>,
 }
 
 /// Production and deploy proof for the stages `asked` about. The probes
@@ -562,7 +536,6 @@ async fn stage_reach(
     github: &GithubData,
     copy_of_merged_head: bool,
     asked: impl Fn(wt_core::VerifyStage) -> bool,
-    want_commits: bool,
 ) -> StageReach {
     let separate_production = ctx.config.branch.separate_production();
     let in_production = separate_production
@@ -572,7 +545,7 @@ async fn stage_reach(
         .into_iter()
         .filter(|stage| asked(*stage) && ctx.config.environments.get(*stage).is_some())
         .collect::<Vec<_>>();
-    let commits = if want_commits || !probed.is_empty() {
+    let commits = if !probed.is_empty() {
         landing_commits(ctx, row, github, copy_of_merged_head).await
     } else {
         None
@@ -599,7 +572,6 @@ async fn stage_reach(
     StageReach {
         in_production,
         deploys,
-        commits,
     }
 }
 
@@ -661,7 +633,7 @@ pub async fn row_landings(
                 };
             let owed = landed.then(|| owed_check_stages(stored));
             let asked = |stage| owed.is_some_and(|owed| owed.stage(stage));
-            let reach = stage_reach(ctx, row, github, copy_of_merged_head, asked, false).await;
+            let reach = stage_reach(ctx, row, github, copy_of_merged_head, asked).await;
             (
                 slug.to_owned(),
                 wt_core::Landing::new(
@@ -1919,7 +1891,7 @@ mod tests {
                 "baseRefName": "main", "mergeCommitOid": "f".repeat(40),
                 "title": "Feature", "isDraft": false, "state": "MERGED",
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
             }))
             .unwrap(),
@@ -2526,7 +2498,7 @@ mod tests {
                 "baseRefName": "main", "mergeCommitOid": base,
                 "title": "Previous work", "isDraft": false, "state": "MERGED",
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
             }))
             .unwrap(),

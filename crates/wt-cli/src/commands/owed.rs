@@ -28,8 +28,6 @@ pub(crate) struct RowOwed {
     /// None while the row's own work has not landed or ended with nothing
     /// to land.
     pub phase: Option<OwedPhase>,
-    /// Watches that only tell the person: not owed by the row.
-    pub tells: usize,
     /// The landing the list was derived under.
     pub landing: RowLanding,
     /// Each worktree's ID, a removed one's while held: the list names
@@ -55,14 +53,6 @@ pub(crate) fn derive(state: &Value, slug: &str, read: RowLanding, now_ms: i64) -
         phase: wt_core::owed_phase(&items, landing.base || read.ended())
             .filter(|_| read.ended() || !read.is_unknown()),
         landing: read,
-        tells: watches
-            .iter()
-            .filter(|watch| {
-                watch.then.notify.is_some()
-                    && watch.then.wake.is_none()
-                    && watch.then.unblock.is_none()
-            })
-            .count(),
         items,
         names: wt_store::last_worktree_ids(state),
     }
@@ -80,7 +70,6 @@ pub(crate) fn derive_removed(
     let (items, landing) = wt_store::removed_owed_items(entry, separate_production, now_ms);
     RowOwed {
         phase: wt_core::owed_phase(&items, landing.base),
-        tells: 0,
         landing: RowLanding::known(landing),
         items,
         names: WorktreeIds::new(),
@@ -473,15 +462,6 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         let owed = read(ctx, &record).await?;
         let who = who(&inventory?, &record);
         println!("{}", owed_text(&who, slug, &owed, clock));
-        if owed.tells > 0 {
-            println!(
-                "  {} watch{} only tell{} you and {} not owed (wt watch lists them)",
-                owed.tells,
-                if owed.tells == 1 { "" } else { "es" },
-                if owed.tells == 1 { "s" } else { "" },
-                if owed.tells == 1 { "is" } else { "are" },
-            );
-        }
         return Ok(0);
     }
     let rows = inventory?.worktrees().cloned().collect::<Vec<_>>();
@@ -2129,7 +2109,6 @@ mod tests {
             },
             met_at_ms: None,
             last_error: None,
-            owner_gone: false,
             extra: Default::default(),
         };
         let state = json!({
@@ -2152,7 +2131,6 @@ mod tests {
         let owed = RowOwed {
             items: Vec::new(),
             phase: Some(OwedPhase::Done),
-            tells: 0,
             landing: RowLanding::known(Landing::new(true, false, true)),
             names: WorktreeIds::new(),
         };

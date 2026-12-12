@@ -1,5 +1,5 @@
-//! Cursor stops in render order and how the cursor follows its row, section
-//! or review across a new board.
+//! Cursor stops in render order and how the cursor follows its row or
+//! section across a new board.
 
 use std::sync::Arc;
 
@@ -9,8 +9,6 @@ use super::{Board, BoardRow, BoardSection, INBOX_SECTION, InputResult, Model};
 pub(crate) enum ItemId {
     Row(String),
     Section(String),
-    ReviewHeader,
-    Review(String),
 }
 
 /// Where one thing sat on screen in the last drawn frame, so a refreshed
@@ -26,13 +24,11 @@ pub(crate) struct ListAnchor {
 pub(crate) enum VisualItem {
     Section(usize),
     Row(usize),
-    ReviewHeader,
-    ReviewRequest(usize),
 }
 
 impl Model {
-    /// Show a new board, keeping the cursor on the row, section or review
-    /// the user was on, or its nearest surviving neighbor.
+    /// Show a new board, keeping the cursor on the row or section the user
+    /// was on, or its nearest surviving neighbor.
     pub(super) fn present(&mut self, mut board: Arc<Board>) {
         if let Some(key) = &self.pending_selection
             && let Some(row) = board.rows.iter().position(|row| &row.key == key)
@@ -48,14 +44,6 @@ impl Model {
         let defaulted = self.selection_defaulted && !requested_selection;
         let previous_key = self.selected_row().map(|row| row.key.clone());
         let previous_target = self.details_target();
-        let previous_review = self
-            .selected_review()
-            .map(|row| (row.host.clone(), row.url.clone()));
-        let previous_review_index = match self.selected_item() {
-            Some(VisualItem::ReviewRequest(index)) => Some(index),
-            _ => None,
-        };
-        let on_reviews_header = matches!(self.selected_item(), Some(VisualItem::ReviewHeader));
         let previous_section = self.selected_section().map(|section| section.key.clone());
         let previous_neighbors: Vec<_> = self
             .selected_section()
@@ -196,44 +184,10 @@ impl Model {
         if self.selected_row().map(|row| row.key.as_str()) != previous_key.as_deref() {
             self.details_scroll = 0;
         }
-        // `V` belongs to what the details pane showed: a row, a header or a
-        // review request. A refresh that lands elsewhere closes it.
+        // `V` belongs to what the details pane showed: a row or a header. A
+        // refresh that lands elsewhere closes it.
         if self.details_target() != previous_target {
             self.details_expanded = false;
-        }
-        if !requested_selection {
-            if let Some((host, url)) = previous_review {
-                let review_position = |model: &Self, wanted: &dyn Fn(usize) -> bool| {
-                    (0..model.item_count()).find(|&position| {
-                        matches!(model.item(position), Some(VisualItem::ReviewRequest(index)) if wanted(index))
-                    })
-                };
-                let same = review_position(self, &|index| {
-                    self.board.review_requests[index].host == host
-                        && self.board.review_requests[index].url == url
-                });
-                // A dismissed or checked-out review hands the cursor to
-                // the next surviving review, else the previous one, else
-                // whatever now occupies its slot.
-                let survivor = || {
-                    let last = self.board.review_requests.len().checked_sub(1)?;
-                    let wanted = previous_review_index.unwrap_or(0).min(last);
-                    review_position(self, &|index| index == wanted)
-                };
-                self.selected = same
-                    .or_else(survivor)
-                    .or_else(|| {
-                        (self.item_count() > 0).then(|| previous_index.min(self.item_count() - 1))
-                    })
-                    .or(self.selected);
-            } else if on_reviews_header && !self.board.review_requests.is_empty() {
-                self.selected = (0..self.item_count()).find(|&position| {
-                    matches!(
-                        self.item(position),
-                        Some(VisualItem::ReviewHeader | VisualItem::ReviewRequest(_))
-                    )
-                });
-            }
         }
     }
 
@@ -300,12 +254,11 @@ impl Model {
                 .sections
                 .iter()
                 .find(|section| section.rows.contains(&index)),
-            _ => None,
         }
     }
 
     pub(crate) fn item_count(&self) -> usize {
-        if self.board.sections.is_empty() && self.board.review_requests.is_empty() {
+        if self.board.sections.is_empty() {
             self.board.rows.len()
         } else {
             self.items.len()
@@ -313,7 +266,7 @@ impl Model {
     }
 
     pub(crate) fn item(&self, position: usize) -> Option<VisualItem> {
-        if self.board.sections.is_empty() && self.board.review_requests.is_empty() {
+        if self.board.sections.is_empty() {
             (position < self.board.rows.len()).then_some(VisualItem::Row(position))
         } else {
             self.items.get(position).copied()
@@ -327,7 +280,6 @@ impl Model {
     /// Cursor stops in render order. An expanded section is a divider, not a
     /// stop; a folded section collapses to one selectable header; a section
     /// with no row on screen (`BoardSection::drawn`) is not drawn at all.
-    /// Requested reviews follow the sections.
     pub(crate) fn rebuild_items(&mut self) {
         self.items.clear();
         if self.board.sections.is_empty() {
@@ -354,13 +306,6 @@ impl Model {
         let mut items = Vec::new();
         for entry in self.board.sections.iter().enumerate() {
             push_section(&mut items, entry);
-        }
-        if !self.board.review_requests.is_empty() {
-            if self.reviews_folded {
-                items.push(VisualItem::ReviewHeader);
-            } else {
-                items.extend((0..self.board.review_requests.len()).map(VisualItem::ReviewRequest));
-            }
         }
         self.items.extend(items);
     }
@@ -398,10 +343,6 @@ impl Model {
             VisualItem::Section(index) => {
                 ItemId::Section(self.board.sections.get(index)?.key.clone())
             }
-            VisualItem::ReviewHeader => ItemId::ReviewHeader,
-            VisualItem::ReviewRequest(index) => {
-                ItemId::Review(self.board.review_requests.get(index)?.url.clone())
-            }
         })
     }
 
@@ -424,16 +365,14 @@ impl Model {
         InputResult::Draw
     }
 
-    /// What the details pane shows: a row's key, a header's section key,
-    /// or a review request's URL.
-    pub(super) fn details_target(&self) -> (Option<String>, Option<String>, Option<String>) {
+    /// What the details pane shows: a row's key or a header's section key.
+    pub(super) fn details_target(&self) -> (Option<String>, Option<String>) {
         let row = self.selected_row().map(|row| row.key.clone());
         let header = row
             .is_none()
             .then(|| self.selected_section().map(|section| section.key.clone()))
             .flatten();
-        let review = self.selected_review().map(|review| review.url.clone());
-        (row, header, review)
+        (row, header)
     }
 
     /// Move the cursor one stop and stop at the edges. Following the cursor
@@ -454,8 +393,7 @@ impl Model {
         self.select(if forward { current + 1 } else { current - 1 })
     }
 
-    /// Jump between the list's blocks: each section and the requested
-    /// reviews. Backward stops at the first stop of the cursor's own block
+    /// Jump between the list's sections. Backward stops at the first stop of the cursor's own block
     /// before going to the block above.
     pub(super) fn jump_section(&mut self, forward: bool) -> InputResult {
         let Some(current) = self.selected else {
@@ -468,7 +406,7 @@ impl Model {
             .enumerate()
             .flat_map(|(index, section)| section.rows.iter().map(move |&row| (row, index)))
             .collect();
-        // `None` is the reviews block, or the whole of a board with no sections.
+        // `None` is the whole of a board with no sections.
         let block = |position: usize| match self.item(position) {
             Some(VisualItem::Section(index)) => Some(index),
             Some(VisualItem::Row(row)) => section_of_row.get(&row).copied(),

@@ -729,10 +729,7 @@ fn a_single_host_keeps_the_plain_create_prompt_and_tab_edits_nothing() {
 #[test]
 fn esc_returns_output_focus_and_o_opens_the_main_clone() {
     let mut model = model_with(&["one"]);
-    ch(&mut model, '"');
-    assert_ne!(model.output.feed, crate::output::Feed::Attention);
     assert_eq!(press(&mut model, KeyCode::Esc), InputResult::Draw);
-    assert_eq!(model.output.feed, crate::output::Feed::Attention);
     assert_eq!(
         ch(&mut model, 'O'),
         InputResult::Action(UiAction::OpenSlotEditor {
@@ -749,72 +746,17 @@ fn esc_returns_output_focus_and_o_opens_the_main_clone() {
 }
 
 #[test]
-fn history_shares_the_activity_feed_keys() {
+fn history_shares_the_attention_feed_keys() {
     let mut model = model_with(&["one"]);
     model.history.active = true;
-    assert_eq!(model.output.feed, crate::output::Feed::Attention);
     assert_eq!(ch(&mut model, 'x'), model.notify("attention feed is empty"));
     std::sync::Arc::make_mut(&mut model.board).attention = vec![Default::default()];
     assert!(matches!(
         ch(&mut model, 'x'),
         InputResult::Action(UiAction::SetAttentionSeen { .. })
     ));
-    assert_eq!(ch(&mut model, '"'), InputResult::Draw);
-    assert_ne!(model.output.feed, crate::output::Feed::Attention);
     // Still in history: its own keys keep working.
     assert!(model.history.active);
-}
-
-fn review_board() -> Board {
-    let mut value = board(&["a"]);
-    value.sections = vec![section("Inbox", vec![0], false)];
-    value.review_requests = (1..=3)
-        .map(|number| ReviewRequestRow {
-            url: format!("https://github.com/a/b/pull/{number}"),
-            number,
-            updated_at: "rev".into(),
-            branch: format!("review-{number}"),
-            ..Default::default()
-        })
-        .collect();
-    value
-}
-
-#[test]
-fn review_rows_open_their_pr_and_dismiss_to_the_next() {
-    let mut model = Model::default();
-    model.apply(ready(review_board()));
-    ch(&mut model, 'j');
-    ch(&mut model, 'j');
-    assert_eq!(model.selected_review().unwrap().number, 2);
-    assert_eq!(
-        press(&mut model, KeyCode::Enter),
-        InputResult::Action(UiAction::OpenLink {
-            url: "https://github.com/a/b/pull/2".into()
-        })
-    );
-    assert!(matches!(
-        ch(&mut model, 'd'),
-        InputResult::Action(UiAction::OnHost { .. })
-    ));
-    let mut dismissed = review_board();
-    dismissed.review_requests.remove(1);
-    model.apply(ready(dismissed));
-    assert_eq!(model.selected_review().unwrap().number, 3);
-}
-
-#[test]
-fn review_fold_keeps_the_cursor_on_the_header() {
-    let mut model = Model::default();
-    model.apply(ready(review_board()));
-    ch(&mut model, 'j');
-    assert_eq!(press(&mut model, KeyCode::Tab), InputResult::Draw);
-    assert!(matches!(
-        model.selected_item(),
-        Some(VisualItem::ReviewHeader)
-    ));
-    press(&mut model, KeyCode::Tab);
-    assert_eq!(model.selected_review().unwrap().number, 1);
 }
 
 #[test]
@@ -1729,74 +1671,6 @@ fn m_keeps_its_fleet_plays_beside_capital_session_ops() {
             selection: own.selection,
         })
     );
-}
-
-#[test]
-fn w_opens_the_notify_menu_from_the_board_and_commits_what_it_showed() {
-    let mut value = board(&["a"]);
-    value.rows[0].created_at = Some("2026-11-01T00:00:00Z".into());
-    let mut model = Model::default();
-    model.apply(ready(value.clone()));
-    assert_eq!(ch(&mut model, 'W'), InputResult::Draw);
-    assert!(model.pending_request.is_none(), "no host round trip");
-    // No PR: the row stays listed, and picking it says why and keeps the menu.
-    assert_eq!(ch(&mut model, 'c'), InputResult::Draw);
-    assert_eq!(toast(&model), Some("checks green: no PR"));
-    assert!(matches!(model.interaction, Interaction::Picker(_)));
-    let seen = crate::Seen(Some("2026-11-01T00:00:00Z".to_owned()));
-    assert_eq!(
-        ch(&mut model, 'm'),
-        InputResult::Action(UiAction::SetNotify {
-            key: "a".into(),
-            change: crate::NotifyChange::Add {
-                state: "merged".into()
-            },
-            seen: seen.clone(),
-        })
-    );
-    assert!(matches!(model.interaction, Interaction::None));
-
-    // Once stored, the same row offers to cancel it, by id. `W W` confirms.
-    value.rows[0].watches = vec![crate::WatchView {
-        id: "abc234".into(),
-        by: "human".into(),
-        conditions: vec![crate::WatchConditionView {
-            key: "ready".into(),
-            text: "ready".into(),
-            ..Default::default()
-        }],
-        actions: vec![crate::WatchActionKind::Notify],
-        ..Default::default()
-    }];
-    model.apply(ready(value));
-    ch(&mut model, 'W');
-    assert_eq!(
-        ch(&mut model, 'r'),
-        InputResult::Action(UiAction::SetNotify {
-            key: "a".into(),
-            change: crate::NotifyChange::Cancel {
-                id: "abc234".into()
-            },
-            seen,
-        })
-    );
-    ch(&mut model, 'W');
-    let Interaction::Picker(picker) = &model.interaction else {
-        panic!("the notify menu opens")
-    };
-    // The cursor starts on the first choice that sets something.
-    assert_eq!(picker.options[picker.selected].label, "merged");
-    assert!(matches!(
-        ch(&mut model, 'W'),
-        InputResult::Action(UiAction::SetNotify {
-            change: crate::NotifyChange::Add { .. },
-            ..
-        })
-    ));
-
-    let mut empty = Model::default();
-    assert_eq!(ch(&mut empty, 'W'), InputResult::Draw);
-    assert_eq!(toast(&empty), Some("select a worktree first"));
 }
 
 fn status_picker(model: &mut Model) {

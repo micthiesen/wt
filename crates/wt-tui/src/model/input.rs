@@ -69,23 +69,16 @@ fn only_moves(key: KeyEvent) -> bool {
 }
 
 impl Model {
-    /// Keys for the activity pane's feeds. They never touch a row, so the
+    /// Keys for the attention feed. They never touch a row, so the
     /// removed-history view shares them with the board.
     pub(crate) fn feed_input(&mut self, key: KeyEvent) -> Option<InputResult> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let attention = matches!(self.output.feed, crate::output::Feed::Attention);
         Some(match key.code {
-            KeyCode::Char('"' | '\'') if !control => {
-                self.output.toggle_feed();
-                InputResult::Draw
-            }
-            KeyCode::Char('x' | 'X')
-                if !control && attention && self.board.attention.is_empty() =>
-            {
+            KeyCode::Char('x' | 'X') if !control && self.board.attention.is_empty() => {
                 self.notify("attention feed is empty")
             }
-            KeyCode::Char('x' | 'X') if !control && attention => {
+            KeyCode::Char('x' | 'X') if !control => {
                 let at_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -492,9 +485,6 @@ impl Model {
         if let Some(result) = self.feed_input(key) {
             return result;
         }
-        if let Some(result) = self.review_input(key) {
-            return result;
-        }
         match key.code {
             KeyCode::Char('r' | 'R') if control => {
                 InputResult::Action(UiAction::PrepareHardRefresh)
@@ -520,9 +510,6 @@ impl Model {
             }
             KeyCode::Char('f') if !control => {
                 self.row_action(|key| UiAction::GithubFailedChecks { key })
-            }
-            KeyCode::Char('v') if !control => {
-                self.row_action(|key| UiAction::PrepareReviewers { key })
             }
             KeyCode::Char('!') if !control => self.row_action(|key| UiAction::PrepareActions {
                 surface: crate::ActionSurface::Row { key },
@@ -732,7 +719,7 @@ impl Model {
                 target: SessionTarget::Manager,
             }),
             KeyCode::Esc => {
-                self.output.choose(crate::output::Feed::default());
+                self.output.reset();
                 InputResult::Draw
             }
             KeyCode::Char('N') | KeyCode::Char('n') if !control && shift => {
@@ -804,9 +791,6 @@ impl Model {
                 self.row_action(|key| UiAction::PrepareStatus { key })
             }
             KeyCode::Char('b') if !control => self.row_action(|key| UiAction::PrepareBase { key }),
-            KeyCode::Char('W') if !control => {
-                self.row_action(|key| UiAction::PrepareNotify { key })
-            }
             KeyCode::Char('#') => {
                 if let Some(row) = self.actionable_row() {
                     self.interaction = Interaction::Text(TextPrompt {
@@ -896,7 +880,7 @@ impl Model {
             KeyCode::Home | KeyCode::Char('g') => self.select(0),
             KeyCode::End | KeyCode::Char('G') => self.select(self.item_count().saturating_sub(1)),
             KeyCode::PageDown | KeyCode::PageUp => {
-                // The list as last drawn: the stacked and full-width-activity
+                // The list as last drawn: the stacked and full-width-attention
                 // layouts give it less than the terminal's height.
                 let page = match self.list_height {
                     0 => height,
@@ -924,8 +908,6 @@ impl Model {
                                     .iter()
                                     .any(|&row| self.board.rows[row].needs_attention)
                         }
-                        Some(VisualItem::ReviewRequest(_)) => true,
-                        Some(VisualItem::ReviewHeader) => self.reviews_folded,
                         None => false,
                     });
                 match next {

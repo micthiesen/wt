@@ -313,15 +313,6 @@ Examples:
   wt wake 5pm -m \"check the nightly job\"
   wt wake release:production+24h -m \"compare error rates with last week\"")]
     Wake(commands::watch::WakeArgs),
-    /// Tell the person once conditions hold.
-    ///
-    /// A desktop banner (and the `[notify]` command when configured) says
-    /// what held, or your text. Use it for news that needs no session.
-    #[command(after_help = "Examples:
-  wt notify pr:3806:production
-  wt notify release:production+24h -m \"soak is over\"
-  wt notify 5pm -m \"stand-up\"")]
-    Notify(commands::watch::NotifyArgs),
     /// Block until conditions hold, then say which.
     ///
     /// For what resolves while you are still working: CI, a review bot's
@@ -342,8 +333,7 @@ Examples:
     /// once deployed, and the steps it comes back for.
     ///
     /// One list per worktree; `--all` groups the fleet's by what each item
-    /// waits for: due, staging, production, a time, other work. Watches
-    /// that only tell the person are not owed and stay under `wt watch`.
+    /// waits for: due, staging, production, a time, other work.
     #[command(after_help = "Examples:
   wt owed
   wt owed --all
@@ -994,7 +984,6 @@ async fn dispatch_command(
         Command::List(args) => commands::list::run(context, args).await,
         Command::Status(args) => commands::status::run(context, args).await,
         Command::Wake(args) => commands::watch::run_wake(context, args).await,
-        Command::Notify(args) => commands::watch::run_notify(context, args).await,
         Command::Wait(args) => commands::wait::run(context, args).await,
         Command::Watch(args) => commands::watch::run_watch(context, args).await,
         Command::Owed(args) => commands::owed::run_owed(context, args).await,

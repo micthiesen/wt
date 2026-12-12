@@ -273,30 +273,6 @@ it, at most two at a time, on each host that evaluates that watch, with that
 host's credentials. A watch naming an id that is not configured is refused
 when it is set.
 
-## `[notify]`: an extra notification command
-
-`wt notify` and other watch notifications raise a desktop banner on the host
-whose TUI evaluates them. `[notify] command` sends the same title and body
-somewhere else as well, for a banner nobody is at the desk to see.
-
-```toml
-[notify]
-command = ["./scripts/push-to-phone", "{{title}}", "{{body}}"]
-```
-
-| key | required | default | meaning |
-|---|---|---|---|
-| `command` | no | *(none)* | Argv run for each watch notification, beside the banner. |
-
-`command` is argv, run in the main clone with no shell, with `{{title}}`
-(`wt · <slug>`) and `{{body}}` replaced inside each argument. A non-zero exit
-is reported; the notification counts as delivered when either the banner or
-the command succeeded, and is tried again later when neither did. It applies
-to watches only: `builtin:notify` rules keep raising the banner alone. The
-one exception is the notice that timed watches came due while no engine judged
-them (titled `wt · missed wake-ups`), which goes to the attention
-feed and to this command, once per gap.
-
 ## `[history]`: which skill uses a worktree's history records
 
 A worktree's history can show when a skill or slash command was used in its
@@ -388,7 +364,7 @@ Whatever you match on, confirm with a read-only `docker ps -a --filter … --for
 
 Two behaviors worth knowing. It **never fails a destroy** — a broken teardown script leaving a worktree undeletable would be a worse leak than the one this fixes, so a non-zero exit is reported as a warning and removal continues, and a command still running after 5 minutes is killed. And it runs on every removal, whether or not a dev server ever ran there: the command gets only the checkout path and the slug, so it must tolerate having nothing to tear down.
 
-`install_command` caveats: the same command is also used verbatim for the main-clone dependency sync ([worktrees.md](worktrees.md#creation)), so it must not rewrite the committed lockfile (use a frozen/`ci` variant) — auto-detection picks frozen variants for that path on its own. The command string is echoed into logs and the activity pane, so don't embed secrets in it. And like `[[actions]]`/`[[automations]]`, it executes automatically — a `.wt.toml` is trusted config, so don't point `wt` at repository config you don't control.
+`install_command` caveats: the same command is also used verbatim for the main-clone dependency sync ([worktrees.md](worktrees.md#creation)), so it must not rewrite the committed lockfile (use a frozen/`ci` variant) — auto-detection picks frozen variants for that path on its own. The command string is echoed into logs and the attention feed, so don't embed secrets in it. And like `[[actions]]`/`[[automations]]`, it executes automatically — a `.wt.toml` is trusted config, so don't point `wt` at repository config you don't control.
 
 ## `[dev_server]` — optional per-worktree dev server
 
@@ -768,8 +744,7 @@ enabled = true
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `reviewers` | no | `false` | Human-reviewer workflow. Set `true` when the repository uses human code review: shows the human-review badge and PR metadata, enables the `v` reviewer picker, and fires `review.changes_requested` automations. The separate `[review_bot]` track is unaffected. |
-| `ignored_review_repositories` | no | `[]` | Exact GitHub `"owner/repository"` names to omit from the pinned review-request section. Matching is case-insensitive and applies to every open PR in the named repositories. |
+| `reviewers` | no | `false` | Human-reviewer workflow. Set `true` when the repository uses human code review: shows the human-review badge and PR metadata, and fires `review.changes_requested` automations. The separate `[review_bot]` track is unaffected. |
 | `ignored_checks` | no | `[]` | Glob patterns (case-insensitive, `*` wildcard only) matched against check names; matching contexts are dropped from the PR checks rollup so non-CI checks don't flip the badge. The configured `[review_bot]`'s `check_contexts` are always excluded automatically — no need to repeat them here. The one exception is a [`gate`](#review_bot--the-bot-review-track) bot's failed check that none of its open findings explains. |
 
 ## `[review_bot]` — the bot-review track
@@ -857,7 +832,7 @@ Omit for classic poll-only behavior. When present, the GitHub events listener (i
 | `host` | no | `"127.0.0.1"` | Bind address. Keep loopback when the public URL terminates on this machine; set a LAN IP / `0.0.0.0` only if a separate proxy box must reach it (the HMAC secret is then the only auth boundary). |
 | `secret` | no | *(unset)* | Inline HMAC secret for `X-Hub-Signature-256` verification. Prefer `secret_file`; inline wins if both are set. |
 | `secret_file` | no | *(unset)* | Path to a file holding the HMAC secret (home-expanded). `wt events secret` generates one. |
-| `backstop_poll_ms` | no | `600000` | github-query staleness bound while events are configured — only matters if the daemon dies or a delivery is dropped. Also how often the review list is read when no delivery reports a change to it. |
+| `backstop_poll_ms` | no | `600000` | github-query staleness bound while events are configured — only matters if the daemon dies or a delivery is dropped. |
 
 ## `[diff]`
 
@@ -894,8 +869,8 @@ hide_terminal_apps = ["ghostty"]
 | `hide_terminal_apps` | no | `[]` (disabled) | macOS application process names, matched case-insensitively, such as `ghostty`, `alacritty`, or `wezterm-gui`. Only a matching frontmost app is hidden, before opening a browser link or editor. No background terminal is hidden. This uses System Events Automation permission and is best-effort if permission is unavailable. |
 | `action_groups_last` | no | `[]` | Action groups moved below the other groups in the `!` action menu, such as `["dev server"]`. Listed groups retain their item order and shortcut keys; unknown names are ignored. The custom-prompt entry remains last. |
 | `rows` | no | `["branch", "issue", "dev", "pr", "claude", "git"]` | Detail-pane row order. Available ids: `branch` (renders `<branch> → <base>`; the branch gives up cells first when the line is tight, so the target is always readable), `issue`, `dev`, `pr`, `guide`, `claude`, `git`. `path` is retired and ignored, like `base` and `status` before it: the slug in the pane's border already names the checkout. `guide` shows only with `[guides] enabled`; unlisted, the guide rides the end of the `pr` line, or gets its own row when `pr` is not listed either. Unknown ids are ignored; omitted ones are hidden. The asserted work status is not a row: it renders as a fixed full-width banner at the top of the pane, so its note never truncates. A row also hides itself when its integration isn't configured (e.g. `issue` without `[issue_tracker]`, `dev` without `[dev_server]`). The rebase state (restacking / mid-rebase / conflict + files) isn't a row — it renders as a fixed block below the rows. |
-| `hidden_badges` | no | `[]` | Glyph slots to suppress from the **list-pane** badge cluster. Ids: `watch` (the mark for [what the row owes](owed.md), and the bell of a row with a notification pending; the id is kept from when the slot was only the bell), `action` (running action), `dirty` (uncommitted-changes pencil), `rebase` (restacking / conflict), `deploy` (dev-server bolt), `session` (harness glyph), `review_bot`, `review` (human review), `pr` (PR state, doubling as the merge-queue slot), `checks` (CI rollup). Unknown ids fail the load. That includes `watch` on a build older than v0.1.73, which does not know the id and refuses the whole configuration, so add `"watch"` only once no session still runs an older build (sessions stay pinned to the build that started them). The rest of that release is safe to configure early: older builds ignore the `[environments]`, `[[checks]]` and `[notify]` tables and skip a rule whose trigger they do not know (`stage.deployed`, `pr.merge_dropped`) with a warning. Opt-out rather than an ordered allow-list like `rows`, because the cluster's left-to-right order is designed (`[bot] [review] [pr] [checks]` reads as one "state of this PR" run) and an allow-list would hide slots added in later versions. Details-pane segments are unaffected — hiding a badge declutters the list without losing the signal. |
-| `activity_pane` | no | `"column"` | Where the activity pane (the attention and firehose feeds) sits. `"column"` puts it in the right-hand column under the details pane, so the list pane gets the full TUI height — the better default when the board is long enough to scroll. `"full_width"` spans it across the bottom under both panes with at most 12 lines of content (at least 5); extra terminal height goes to the list and details above it. The trade is the one you'd expect: `full_width` buys the feed the whole terminal width before its word-wrap kicks in (attention lines are mostly word-wrapped status notes, so width is what they spend), and pays for it in list rows. Neither changes what renders, only the box it renders in. |
+| `hidden_badges` | no | `[]` | Glyph slots to suppress from the **list-pane** badge cluster. Ids: `watch` (the mark for [what the row owes](owed.md); the id is kept from when the slot was a watch's bell), `action` (running action), `dirty` (uncommitted-changes pencil), `rebase` (restacking / conflict), `deploy` (dev-server bolt), `session` (harness glyph), `review_bot`, `review` (human review), `pr` (PR state, doubling as the merge-queue slot), `checks` (CI rollup). Unknown ids fail the load. That includes `watch` on a build older than v0.1.73, which does not know the id and refuses the whole configuration, so add `"watch"` only once no session still runs an older build (sessions stay pinned to the build that started them). The rest of that release is safe to configure early: older builds ignore the `[environments]` and `[[checks]]` tables and skip a rule whose trigger they do not know (`stage.deployed`, `pr.merge_dropped`) with a warning. Opt-out rather than an ordered allow-list like `rows`, because the cluster's left-to-right order is designed (`[bot] [review] [pr] [checks]` reads as one "state of this PR" run) and an allow-list would hide slots added in later versions. Details-pane segments are unaffected — hiding a badge declutters the list without losing the signal. |
+| `activity_pane` | no | `"column"` | Where the activity pane (the attention feed) sits. `"column"` puts it in the right-hand column under the details pane, so the list pane gets the full TUI height — the better default when the board is long enough to scroll. `"full_width"` spans it across the bottom under both panes with at most 12 lines of content (at least 5); extra terminal height goes to the list and details above it. The trade is the one you'd expect: `full_width` buys the feed the whole terminal width before its word-wrap kicks in (attention lines are mostly word-wrapped status notes, so width is what they spend), and pays for it in list rows. Neither changes what renders, only the box it renders in. |
 
 Rows inside each section are always ordered by work status, and landed rows are always drawn in the derived Landed block ([tui.md](tui.md#layout)). The retired keys `sort` and `owed_sections` are ignored if an older configuration still sets them.
 
@@ -904,7 +879,7 @@ Rows inside each section are always ordered by work status, and landed rows are 
 | key | required | default | meaning |
 |---|---|---|---|
 | `startup_check` | no | `true` | Check wt's bundled agent skills + managed instructions block for pending updates when the TUI starts, before the terminal is taken over (so agent sessions spawned from that run see the updates). Intact copies wt installed are updated unasked (see `auto_update`); anything else prompts y/n once. A "no" is remembered per content version and never re-asked; copies wt didn't install are never overwritten without an explicit yes. `false` disables the startup check, updates included — `wt skills` keeps working on demand. See [skills.md](skills.md). |
-| `auto_update` | no | `true` | At the startup check, update an intact wt-installed copy that only trails the bundled version without asking, and note it in all activity. A first install, a locally modified copy and an unanswered template blank still ask, and a version you declined stays declined. `false` asks about every pending update, as before wt 0.2.4. |
+| `auto_update` | no | `true` | At the startup check, update an intact wt-installed copy that only trails the bundled version without asking, and note it on the attention feed. A first install, a locally modified copy and an unanswered template blank still ask, and a version you declined stays declined. `false` asks about every pending update, as before wt 0.2.4. |
 | `claude_instructions` | no | `"auto"` | Whether `wt skills` writes the instructions block into `~/.claude/CLAUDE.md`. `"auto"` skips it when Claude Code's `agents` mod (a plugin directory in `~/.claude/settings.json` `env.CLAUDE_CODE_PLUGIN_DIRS` whose `.claude-plugin/plugin.json` is named `agents`) already loads `~/.codex/AGENTS.md`, which carries the block; `"write"` and `"skip"` override detection either way. When skipping, `wt skills sync` removes only wt's marked block from `CLAUDE.md` and deletes the file if nothing else is left. `wt skills status` prints the active mode. See [skills.md](skills.md#claude-code-and-the-agents-mod). |
 
 ## `[manager]`
@@ -930,7 +905,7 @@ Rows inside each section are always ordered by work status, and landed rows are 
 
 | key | required | default | meaning |
 |---|---|---|---|
-| `keep_awake` | no | *(unset)* | While a watch set for a time (`wt wake 09:00`, `wt notify 3h`) is due within this long, as `30m`, `2h` or `1d` (more than zero, at most a year), the process that runs the engine (the service, or a board run with `WT_SERVICE=off`) holds off the machine's idle sleep with a `caffeinate -i -w <its pid>` child, and lets go once none is. It prevents idle sleep only: the display may still sleep, a closed lid or a low battery still sleeps the machine, and a wake further away than the window does not keep it awake until the window opens. The child ends with the process, also on a crash, and is stopped before an in-place restart so the restarted service starts its own, never a second. A machine that slept through a wake delivers it on waking, marked late ([watches](automations.md#watches)). Unset holds nothing. |
+| `keep_awake` | no | *(unset)* | While a watch set for a time (`wt wake 09:00`, `wt wake 3h`) is due within this long, as `30m`, `2h` or `1d` (more than zero, at most a year), the process that runs the engine (the service, or a board run with `WT_SERVICE=off`) holds off the machine's idle sleep with a `caffeinate -i -w <its pid>` child, and lets go once none is. It prevents idle sleep only: the display may still sleep, a closed lid or a low battery still sleeps the machine, and a wake further away than the window does not keep it awake until the window opens. The child ends with the process, also on a crash, and is stopped before an in-place restart so the restarted service starts its own, never a second. A machine that slept through a wake delivers it on waking, marked late ([watches](automations.md#watches)). Unset holds nothing. |
 | `keep_running` | no | `true` | The service stays up after its last board leaves, so watches, wakes and automations keep running. `false`: it exits once no board has been attached for 30 seconds and no request is in flight. A service run by a login unit (`wt service install`) keeps running whatever this says, since its manager would start it again. |
 
 Boards connect to this repository's wt service, starting it when none runs, so wakes, watches, automations and the GitHub events listener run with no board open ([service.md](service.md)). `WT_SERVICE=off` runs the engine inside that board instead; another value than `on` or `off` is ignored with a warning. Whether boards use the service is not part of the configuration fingerprint a board compares with the service's; `keep_running` and every other setting are, so a board started after a configuration edit restarts the service.

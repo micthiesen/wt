@@ -1,13 +1,12 @@
-//! The board's activity and attention feeds: appending lines, keeping them
-//! sorted, deduplicated and bounded, and timestamping lasting conditions.
+//! The board's attention feed: appending lines, keeping them sorted,
+//! deduplicated and bounded, and timestamping lasting conditions.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wt_board::{ActivityLine, AttentionLine};
+use wt_board::AttentionLine;
 use wt_core::feed::{FeedEvent, NoticeLevel};
 
-pub const MAX_ACTIVITY: usize = 500;
 pub const MAX_ATTENTION: usize = 200;
 pub const REPEAT_WINDOW_MS: u64 = 5_000;
 
@@ -42,12 +41,6 @@ impl FailureClock {
         append_attention_at(board, at_ms, source, text);
     }
 
-    /// Report a lasting condition on the activity feed.
-    pub fn activity(&mut self, board: &mut wt_board::Board, level: &str, source: &str, text: &str) {
-        let at_ms = self.at("activity", source, text);
-        append_activity_at(board, at_ms, level, source, text);
-    }
-
     /// End one compose: lines it did not report have cleared.
     pub fn sweep(&mut self) {
         let seen = std::mem::take(&mut self.seen);
@@ -63,33 +56,6 @@ pub fn epoch_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
-pub fn append_activity_at(
-    board: &mut wt_board::Board,
-    at_ms: u64,
-    level: &str,
-    source: &str,
-    text: &str,
-) {
-    let event = ActivityLine {
-        id: None,
-        at_ms,
-        level: level.into(),
-        channel: "activity".into(),
-        source: wt_core::sanitize_terminal_text(source),
-        text: wt_core::sanitize_terminal_text(text),
-        event: None,
-        folded: 0,
-    };
-    if !board.activity.iter().rev().take(20).any(|previous| {
-        previous.source == event.source
-            && previous.text == event.text
-            && event.at_ms.saturating_sub(previous.at_ms) <= 5_000
-    }) {
-        board.activity.push(event);
-    }
-    bound_feeds(board);
-}
-
 pub fn append_attention_at(board: &mut wt_board::Board, at_ms: u64, source: &str, text: &str) {
     let source = wt_core::sanitize_terminal_text(source);
     let text = wt_core::sanitize_terminal_text(text);
@@ -100,16 +66,6 @@ pub fn append_attention_at(board: &mut wt_board::Board, at_ms: u64, source: &str
     }) {
         return;
     }
-    board.activity.push(ActivityLine {
-        id: None,
-        at_ms,
-        level: "ERROR".into(),
-        channel: "attention".into(),
-        source: source.clone(),
-        text: text.clone(),
-        event: None,
-        folded: 0,
-    });
     board
         .attention
         .push(AttentionLine::from_text(at_ms, source, "ERROR", text));
@@ -122,7 +78,7 @@ pub fn append_attention_at(board: &mut wt_board::Board, at_ms: u64, source: &str
 /// ID when `source` is one, logged beside it so a line about a worktree
 /// removed since still names it, and so the log greps by either.
 /// Returns the line the attention feed shows, or `None` when the event
-/// belongs on all activity only.
+/// belongs in the log only.
 pub fn record(
     source: &str,
     id: Option<wt_core::WorktreeId>,
@@ -167,21 +123,8 @@ pub fn record(
 }
 
 pub fn bound_feeds(board: &mut wt_board::Board) {
-    board.activity.sort_by_key(|event| event.at_ms);
     board.attention.sort_by_key(|event| event.at_ms);
-    // Sorted feeds hold the same line twice when the in-memory copy and
-    // its log backfill meet, or when several processes report one event.
-    // A burst inside the window is one event.
-    board.activity.dedup_by(|later, earlier| {
-        later.channel == earlier.channel
-            && later.source == earlier.source
-            && later.text == earlier.text
-            && later.at_ms.saturating_sub(earlier.at_ms) <= REPEAT_WINDOW_MS
-    });
     collapse_repeats(&mut board.attention);
-    if board.activity.len() > MAX_ACTIVITY {
-        board.activity.drain(..board.activity.len() - MAX_ACTIVITY);
-    }
     if board.attention.len() > MAX_ATTENTION {
         board
             .attention

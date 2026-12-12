@@ -57,14 +57,6 @@ pub struct ConfirmPrompt {
     pub cancel_key: Option<char>,
 }
 
-pub struct ReviewerPrompt {
-    pub key: String,
-    pub pr_number: u64,
-    pub original: Vec<String>,
-    pub candidates: Vec<crate::ReviewerOption>,
-    pub selected: usize,
-}
-
 /// The overlay of content its host is still fetching. It is on screen from
 /// the keypress, so the keys are its own while it loads.
 #[derive(Debug, PartialEq, Eq)]
@@ -117,7 +109,6 @@ pub enum Interaction {
     Automations {
         scroll: usize,
     },
-    Reviewers(ReviewerPrompt),
     Timeline(TimelinePrompt),
     WhatsNew(WhatsNewView),
     Loading(LoadingPrompt),
@@ -146,35 +137,6 @@ impl Model {
             Interaction::Loading(_) => {
                 self.interaction = interaction;
                 InputResult::Unchanged
-            }
-            Interaction::Reviewers(picker) => {
-                if matches!(code, KeyCode::Esc | KeyCode::Char('q'))
-                    || (control && code == KeyCode::Char('c'))
-                {
-                    return InputResult::Draw;
-                }
-                if matches!(code, KeyCode::Enter | KeyCode::Char('v')) {
-                    return InputResult::Action(UiAction::SubmitReviewers {
-                        key: picker.key.clone(),
-                        pr_number: picker.pr_number,
-                        original: picker.original.clone(),
-                        selected: picker
-                            .candidates
-                            .iter()
-                            .filter(|option| option.selected)
-                            .map(|option| option.login.clone())
-                            .collect(),
-                    });
-                }
-                if code == KeyCode::Char(' ')
-                    && let Some(option) = picker.candidates.get_mut(picker.selected)
-                {
-                    option.selected = !option.selected;
-                } else {
-                    picker_move(key, &mut picker.selected, picker.candidates.len());
-                }
-                self.interaction = interaction;
-                InputResult::Draw
             }
             Interaction::Log {
                 title,
@@ -503,15 +465,6 @@ impl Model {
                             session_id: session_id.clone(),
                             created_at: *created_at,
                         },
-                        ConfirmAction::ReviewCheckout {
-                            url,
-                            updated_at,
-                            branch,
-                        } => UiAction::ReviewCheckout {
-                            url: url.clone(),
-                            updated_at: updated_at.clone(),
-                            branch: branch.clone(),
-                        },
                         ConfirmAction::RestoreRemoved {
                             key,
                             removed_at,
@@ -770,7 +723,6 @@ impl Model {
                     PickerAction::ActionArg { .. } => KeyCode::Enter,
                     PickerAction::Status { .. } => KeyCode::Char('u'),
                     PickerAction::Base { .. } => KeyCode::Char('b'),
-                    PickerAction::Notify { .. } => KeyCode::Char('W'),
                     PickerAction::Section { .. } => KeyCode::Char('l'),
                     PickerAction::IdleSessions => KeyCode::Char('C'),
                     PickerAction::RestackIdle => KeyCode::Char('S'),
@@ -932,32 +884,6 @@ impl Model {
                         base: option.value,
                         seen: seen.clone(),
                     }),
-                    PickerAction::Notify { key, seen } => {
-                        let change = option
-                            .value
-                            .as_deref()
-                            .and_then(crate::NotifyChange::from_value);
-                        match change {
-                            Some(change) => InputResult::Action(UiAction::SetNotify {
-                                key: key.clone(),
-                                change,
-                                seen: seen.clone(),
-                            }),
-                            // An unavailable row stays listed; picking it
-                            // says why and leaves the menu open.
-                            None => {
-                                let why = option
-                                    .detail
-                                    .as_deref()
-                                    .map(|detail| detail.trim_matches(['(', ')']))
-                                    .unwrap_or("not available");
-                                self.toast =
-                                    Some((format!("{}: {why}", option.label), ToastTone::Notice));
-                                self.interaction = interaction;
-                                InputResult::Draw
-                            }
-                        }
-                    }
                     PickerAction::Status { key, seen } => {
                         if let Some(steps) = option.verify_after_merge {
                             let stage = wt_core::VerifyStage::or_default(option.verify_in);

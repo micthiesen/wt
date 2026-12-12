@@ -589,10 +589,10 @@ mod tests {
 
     #[test]
     fn a_watch_fire_is_never_cancellable() {
-        let mut watch = fire("wt.watch:aaaaaa:notify", "s");
+        let mut watch = fire("wt.watch:aaaaaa:wake", "s");
         watch.watch = Some(crate::types::WatchFire {
             id: "aaaaaa".into(),
-            action: wt_core::watch::WatchAction::Notify,
+            action: wt_core::watch::WatchAction::Wake,
             by: "s".into(),
             held: "merged".into(),
             text: String::new(),

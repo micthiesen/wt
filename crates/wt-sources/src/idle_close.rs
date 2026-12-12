@@ -138,8 +138,8 @@ impl LandedIdleClose {
             .collect()
     }
 
-    /// Log what the closes did: a close on the activity feed, a session
-    /// kept or gone only in the log, an error once while it lasts.
+    /// Log what the closes did (a close, a session kept or gone), and an
+    /// error once while it lasts.
     pub(crate) fn finish(&mut self, closed: Vec<Closed>) {
         for Closed {
             key,

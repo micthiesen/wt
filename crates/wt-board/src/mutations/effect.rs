@@ -136,8 +136,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::OpenLink { .. }
         | UiAction::OpenSlotEditor { .. }
         | UiAction::PrepareGithub { .. }
-        | UiAction::PrepareReviewers { .. }
-        | UiAction::PrepareReviewCheckout { .. }
         | UiAction::PrepareActions { .. }
         | UiAction::PrepareDevLogs { .. }
         | UiAction::PrepareSection { .. }
@@ -147,7 +145,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::PrepareRemove { .. }
         | UiAction::PrepareStatus { .. }
         | UiAction::PrepareBase { .. }
-        | UiAction::PrepareNotify { .. }
         | UiAction::OpenUrl { .. }
         | UiAction::PrepareSessions { .. }
         | UiAction::PrepareHarnesses { .. }
@@ -200,23 +197,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
             Some(key),
             "restacking",
             &[Domain::Actions, Domain::Git],
-        ),
-        UiAction::ReviewCheckout { .. } => unprojected(
-            host,
-            None,
-            "checking out review",
-            &[Domain::Git, Domain::Metadata, Domain::Reviews],
-        ),
-        UiAction::DismissReviewRequest { url, .. } => {
-            on_board(host, GithubChange::DismissReview { url: url.clone() })
-        }
-        UiAction::SubmitReviewers { key, selected, .. } => on_row(
-            board,
-            host,
-            key,
-            GithubChange::Reviewers {
-                reviewers: selected.clone(),
-            },
         ),
         UiAction::GithubMarkReady { key, .. } => on_row(board, host, key, GithubChange::MarkReady),
         UiAction::GithubSetAutoMerge { key, enable, .. } => on_row(
@@ -347,14 +327,6 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         UiAction::SetBase { key, base, .. } => {
             on_row(board, host, key, RowChange::Base { base: base.clone() })
         }
-        UiAction::SetNotify { key, change, .. } => on_row(
-            board,
-            host,
-            key,
-            RowChange::Notify {
-                change: change.clone(),
-            },
-        ),
         UiAction::SetIssueOverride { key, issue_id } => on_row(
             board,
             host,

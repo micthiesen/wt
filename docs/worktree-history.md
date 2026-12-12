@@ -28,7 +28,7 @@ six failing names and counts the rest in a final `+N more` entry.
 | `removed` | the removal is recorded, with whether the branch had landed | the store's removal write |
 | `message` | a message is sent to the worktree's agent | `AppHarness::send_recorded` |
 | `automation` | a fire finishes or is skipped for good | the automation source |
-| `watch` | a watch is set, holds, clears its gate, tells the person, wakes the session, is cancelled or is dropped | the store's watch writes |
+| `watch` | a watch is set, holds, clears its gate, wakes the session, is cancelled or is dropped | the store's watch writes |
 | `owed` | something the worktree [owes](owed.md) comes due, is closed with evidence, is put off, or is dropped | the store's owed and check writes |
 | `restack` | a restack replays the branch or stops on a conflict | `restack_action::record_outcome` |
 | `skill` | a skill or slash command listed in `[history] skills` is used in the worktree's Claude Code session | `wt mark --claude-hook`, run by a Claude Code hook |

@@ -35,7 +35,6 @@ wt babysit [--slug <s>] [--stop]       # this agent holds the merge until it lan
 wt status ready --risk <r> --blocked-on "<why>" --until <cond>… [--then "<prompt>"]   # a gate that clears itself
 wt wait [--any] <cond>… [--timeout 30m] # block here until it holds: CI, a bot review, the merge queue
 wt wake <cond>… -m "<what to do then>" # for what outlives the session: wake it then; end the turn
-wt notify <cond>… [-m "<text>"]        # tell the person then
 wt watch [--all]                       # what is waiting; cancel <id>…, check <cond>…
 wt owed [--all]                        # what this worktree (or every one) still owes
 wt done [<id>|staging|production] -m "<evidence>"   # close it; --again <cond>… puts it off
@@ -74,9 +73,9 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
   base's log).
 - **Waiting.** Never sleep, poll or set a harness timer for something wt can
   observe. `wt wait` blocks while you drive what resolves within about an
-  hour; for what outlives the session, `wt wake` it and end the turn,
-  `wt notify` it when the person asked to be told, `--until` it when it is a
-  merge gate. Conditions are one argument each and all must hold: a time
+  hour; for what outlives the session, `wt wake` it and end the turn
+  (when the person asked to be told, `-m` says what to tell them, and you
+  tell them when woken), `--until` it when it is a merge gate. Conditions are one argument each and all must hold: a time
   (`3h`, `17:00`); this worktree (`merged`, `staging`, `production`, `ready`,
   `green`, `verified`, `closed`); its open PR, no number needed (`settled`:
   checks passed or failed, `reviewed`, `evicted`); `pr:3806`,
@@ -113,7 +112,7 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
 
 ## Index
 
-- Status and coordination: `status`, `owed`, `done`, `wait`, `wake`, `notify`, `watch`, `history`, `mark`,
+- Status and coordination: `status`, `owed`, `done`, `wait`, `wake`, `watch`, `history`, `mark`,
   `fleet`, `manager`, `hold`, `edge`, `guide`, `automations`
 - Worktrees: `new`, `next`, `orphans`, `restack`, `merge`, `ls`, `rm`,
   `clean`, `open`, `doctor`, `logs`, `base`, `issue`,

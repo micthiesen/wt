@@ -34,7 +34,6 @@ fn wake(id: &str, conditions: &[&str], prompt: &str) -> Watch {
         },
         met_at_ms: None,
         last_error: None,
-        owner_gone: false,
         extra: Map::new(),
     }
 }
@@ -88,17 +87,11 @@ fn the_list_is_ordered_due_then_gate_then_waiting_by_what_it_waits_for() {
     record.blocked_on = Some("the prod secret is missing".into());
     let mut gate = wake("gate22", &["pr:3806:production"], "merge it");
     gate.then.unblock = record.blocked_on.clone();
-    let mut tells = wake("tell22", &["merged"], "");
-    tells.then = WatchActions {
-        notify: Some(String::new()),
-        ..WatchActions::default()
-    };
     let watches = [
         wake("time22", &["17:00"], "rerun the renewal check"),
         wake("soon22", &["13:00"], "look at the queue"),
         wake("prod22", &["production"], "retire the flag"),
         wake("else22", &["check:vault=X"], "rotate the key"),
-        tells,
         gate,
     ];
     let due = [
@@ -161,12 +154,6 @@ fn the_list_is_ordered_due_then_gate_then_waiting_by_what_it_waits_for() {
     assert_eq!(items[4].done_target(), None);
     assert_eq!(items[4].stage, Some(VerifyStage::Production));
     assert_eq!(items[1].by.as_deref(), Some("one"));
-    // A watch that only tells the person is not owed.
-    assert!(
-        items
-            .iter()
-            .all(|item| item.id.as_deref() != Some("tell22"))
-    );
 }
 
 #[test]
@@ -262,16 +249,11 @@ fn cleanup_is_held_by_checks_pending_wakes_and_due_steps_alike() {
         owed_hazards(Some(&later), &[], &[], UTC),
         ["still owes: check: watch the logs (in production, not before 05:00PM)"]
     );
-    // A watch that only tells the person, or whose owner is gone, is not owed.
-    let mut tells = wake("tell22", &["merged"], "");
-    tells.then = WatchActions {
-        notify: Some(String::new()),
-        ..WatchActions::default()
-    };
-    let mut orphan = wake("gone22", &["17:00"], "nobody to wake");
-    orphan.owner_gone = true;
-    assert!(!owes_anything(None, &[tells.clone(), orphan.clone()], &[]));
-    assert!(owed_hazards(None, &[tells, orphan], &[], UTC).is_empty());
+    // A watch with no wake left (its gate cleared, nothing to follow) is not owed.
+    let mut cleared = wake("gone22", &["17:00"], "");
+    cleared.then = WatchActions::default();
+    assert!(!owes_anything(None, std::slice::from_ref(&cleared), &[]));
+    assert!(owed_hazards(None, &[cleared], &[], UTC).is_empty());
     // A gate whose watch wakes afterwards is a wake still owed.
     let mut gated = ready();
     gated.blocked_on = Some("the release".into());
@@ -357,9 +339,9 @@ fn a_due_step_keeps_what_its_wake_said_and_keys_it_does_not_know() {
     let mut written = serde_json::to_value(&read).unwrap();
     written.as_object_mut().unwrap().remove("utcOffsetMinutes");
     assert_eq!(written, stored);
-    let mut notify_only = watch;
-    notify_only.then.wake = None;
-    assert_eq!(OwedRecord::from_wake(&notify_only, NOON, false), None);
+    let mut no_wake = watch;
+    no_wake.then.wake = None;
+    assert_eq!(OwedRecord::from_wake(&no_wake, NOON, false), None);
     let rows = [step.clone(), due_step("other2", "x", NOON)];
     assert_eq!(row_due(&rows, "one", Some(BORN)).len(), 2);
     assert!(row_due(&rows, "one", Some("2026-11-20T00:00:00Z")).is_empty());

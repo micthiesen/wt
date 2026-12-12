@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::text::truncate_end;
 use crate::{
-    BoardRow, BoardSection, Model, ReviewRequestRow, badges,
+    BoardRow, BoardSection, Model, badges,
     cleanup::{CleanupMark, CleanupPreview},
     glyphs,
     model::{ListAnchor, VisualItem},
@@ -101,7 +101,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     if inner.width < 4 || inner.height == 0 {
         return;
     }
-    let lines = build(model, inner.width as usize, inner.height as usize);
+    let lines = build(model, inner.width as usize);
     let height = inner.height as usize;
     model.list_height = height;
     model.list_max_offset = lines.len().saturating_sub(height);
@@ -213,7 +213,7 @@ fn scroll_offset(offset: usize, selected: Option<usize>, total: usize, height: u
     offset.min(total.saturating_sub(height))
 }
 
-fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
+fn build(model: &Model, width: usize) -> Vec<ListLine> {
     let board = &model.board;
     let mut lines = Vec::new();
     if model.item_count() == 0 {
@@ -258,40 +258,6 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<ListLine> {
     }
     for (index, section) in board.sections.iter().enumerate() {
         context.section(&mut lines, index, section, &positions, true);
-    }
-    let active_lines = lines.len();
-    let mut bottom = Vec::new();
-    if !board.review_requests.is_empty() {
-        if model.reviews_folded {
-            let item = positions.get(&VisualItem::ReviewHeader).copied();
-            bottom.push(folded_header(
-                "Review requests",
-                board.review_requests.len(),
-                &FoldSummary::default(),
-                item == model.selected && item.is_some(),
-                width,
-                item,
-            ));
-        } else {
-            bottom.push(divider("Review requests", width));
-            for (index, review) in board.review_requests.iter().enumerate() {
-                let item = positions.get(&VisualItem::ReviewRequest(index)).copied();
-                bottom.push(review_row(
-                    review,
-                    item.is_some() && item == model.selected,
-                    width,
-                    item,
-                ));
-            }
-        }
-    }
-    if !bottom.is_empty() {
-        // The requested reviews sit at the bottom of a short list, and
-        // simply follow a long one after a one-line gap.
-        let spare = height.saturating_sub(active_lines + bottom.len());
-        let gap = if active_lines == 0 { 1 } else { spare.max(1) };
-        lines.extend((0..gap).map(|_| blank()));
-        lines.extend(bottom);
     }
     lines
 }
@@ -890,13 +856,6 @@ fn counted_rule(labels: &[LandedLabel], width: usize) -> Line<'static> {
     line(0, ("", ""), &cut_label(&shortest, body), 0)
 }
 
-fn divider(label: &str, width: usize) -> ListLine {
-    ListLine {
-        line: rule(label, width, false),
-        item: None,
-    }
-}
-
 /// A folded group collapsed to one stop: a `[×NN]` count chip, the label,
 /// and on the right the hidden rows' markers, counted, so folding a section
 /// never hides that something inside needs attention.
@@ -1048,61 +1007,6 @@ fn folded_landed_header(
                     .map(|(text, color)| Span::styled(text, style(color))),
             );
         }
-    }
-    spans.push(Span::styled(" ", style(theme::FG)));
-    ListLine {
-        line: Line::from(spans),
-        item,
-    }
-}
-
-/// A PR someone asked the user to review: its PR glyph and title, with the
-/// CI glyph on the right when checks are reporting.
-fn review_row(
-    review: &ReviewRequestRow,
-    selected: bool,
-    width: usize,
-    item: Option<usize>,
-) -> ListLine {
-    let background = selected.then_some(theme::SELECTED_BG);
-    let style = |color: Color| {
-        let style = Style::new().fg(color);
-        background.map_or(style, |bg| style.bg(bg))
-    };
-    let (glyph, color) = if review.draft {
-        (glyphs::PR_DRAFT, theme::FG_DIM)
-    } else {
-        (glyphs::PR_OPEN, theme::ACCENT_ALT)
-    };
-    let check = badges::check_badge(review.checks);
-    let right = if check.is_some() { 4 } else { 0 };
-    let room = width.saturating_sub(2 + 3 + right);
-    let mut title = review.title.clone();
-    if let Some(first) = title.get(..1) {
-        title = first.to_uppercase() + &title[1..];
-    }
-    let label = truncate_end(&title, room);
-    let filler = room.saturating_sub(label.width());
-    let mut title_style = style(if selected {
-        theme::FG_BRIGHT
-    } else {
-        theme::FG
-    });
-    if selected {
-        title_style = title_style.add_modifier(Modifier::BOLD);
-    }
-    let mut spans = vec![
-        Span::styled(" ", style(theme::FG)),
-        Span::styled(format!("{glyph}  "), style(color)),
-        Span::styled(label, title_style),
-        Span::styled(" ".repeat(filler), style(theme::FG)),
-    ];
-    if let Some(check) = check {
-        spans.push(Span::styled("  ", style(theme::FG)));
-        spans.push(Span::styled(
-            format!("{} ", check.glyph),
-            style(check.color),
-        ));
     }
     spans.push(Span::styled(" ", style(theme::FG)));
     ListLine {
@@ -1397,7 +1301,7 @@ mod tests {
             wt_runtime::SourceState::Ready,
             wt_core::Domain::Metadata,
         ));
-        let lines = build(&model, 80, 20);
+        let lines = build(&model, 80);
         let text: Vec<_> = lines.iter().map(|line| line.line.to_string()).collect();
         let position = |needle: &str| text.iter().position(|line| line.contains(needle)).unwrap();
         assert!(position("Active task") < position("Running task"));
@@ -1579,7 +1483,7 @@ mod tests {
             wt_runtime::SourceState::Ready,
             wt_core::Domain::Git,
         ));
-        build(&model, width, 40)
+        build(&model, width)
             .into_iter()
             .filter(|line| !line.line.spans.is_empty())
             .collect()
@@ -2119,9 +2023,8 @@ mod tests {
 
     #[test]
     fn section_rules_end_in_the_column_a_rows_label_does() {
-        let line = divider("Active", 40);
+        let line = rule("Active", 40, false);
         let text: String = line
-            .line
             .spans
             .iter()
             .map(|span| span.content.as_ref())
@@ -2129,7 +2032,7 @@ mod tests {
         assert_eq!(text.width(), 40);
         // One cell of margin on each side, as a row keeps.
         assert!(text.ends_with("─ "), "{text:?}");
-        let cut = plain(&divider("Landed · 4 landed, shown below", 24));
+        let cut = rule("Landed · 4 landed, shown below", 24, false).to_string();
         assert!(cut.contains("… ─"), "{cut:?}");
     }
 

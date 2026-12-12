@@ -1,6 +1,6 @@
 //! Watches: things a worktree is waiting for, and what happens when they
 //! hold. A watch names conditions (all must hold) and the actions still owed
-//! once they do: clear the merge gate, tell the person, wake the session.
+//! once they do: clear the merge gate, wake the session.
 //!
 //! Everything here is pure. The caller supplies the clock, the local UTC
 //! offset and the facts; unknown facts never make a condition hold.
@@ -467,18 +467,16 @@ impl WatchCondition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WatchAction {
     Unblock,
-    Notify,
     Wake,
 }
 
 impl WatchAction {
     /// In the order a met watch delivers them.
-    pub const ALL: [Self; 3] = [Self::Unblock, Self::Notify, Self::Wake];
+    pub const ALL: [Self; 2] = [Self::Unblock, Self::Wake];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unblock => "unblock",
-            Self::Notify => "notify",
             Self::Wake => "wake",
         }
     }
@@ -497,9 +495,6 @@ pub struct WatchActions {
     /// Clear the merge gate, if it still reads exactly this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unblock: Option<String>,
-    /// Tell the person. Empty text means the default wording.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify: Option<String>,
     /// Send this prompt to the worktree's session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<String>,
@@ -511,7 +506,6 @@ impl WatchActions {
     pub fn get(&self, action: WatchAction) -> Option<&str> {
         match action {
             WatchAction::Unblock => self.unblock.as_deref(),
-            WatchAction::Notify => self.notify.as_deref(),
             WatchAction::Wake => self.wake.as_deref(),
         }
     }
@@ -520,7 +514,6 @@ impl WatchActions {
     pub fn take(&mut self, action: WatchAction) -> Option<String> {
         match action {
             WatchAction::Unblock => self.unblock.take(),
-            WatchAction::Notify => self.notify.take(),
             WatchAction::Wake => self.wake.take(),
         }
     }
@@ -533,10 +526,6 @@ impl WatchActions {
 
     pub fn is_empty(&self) -> bool {
         self.remaining().next().is_none()
-    }
-
-    pub fn notify_only(&self) -> bool {
-        self.remaining().eq([WatchAction::Notify])
     }
 }
 
@@ -564,17 +553,12 @@ pub struct Watch {
     pub met_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    /// The owner's worktree is gone and the watch outlived it; its
-    /// conditions no longer refer to the owner's row.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub owner_gone: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 // Kept beside the record's other keys rather than as fields, so a build
 // that does not know them carries them through a rewrite like any other.
-const LANDING_COMMIT: &str = "landingCommit";
 const BEFORE_RELEASE: &str = "beforeRelease";
 const OWED_ON_DELIVERY: &str = "owedOnDelivery";
 const EVALUATED_AT: &str = "evaluatedAtMs";
@@ -582,15 +566,6 @@ const EVALUATED_AT: &str = "evaluatedAtMs";
 /// rewrites the state and wakes every process that reads it, and the
 /// record is only asked whether an engine has judged the watch at all.
 pub const EVALUATED_EVERY_MS: i64 = HOUR_MS;
-
-/// What is known about a removed owner's branch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OwnerRemoval<'a> {
-    /// The removal record says the branch had landed.
-    pub landed: bool,
-    /// The commit that carried the branch's work onto the base branch.
-    pub landing_commit: Option<&'a str>,
-}
 
 impl Watch {
     /// [`WatchCondition::for_reader`] of every condition: for text only.
@@ -607,13 +582,6 @@ impl Watch {
 
     pub fn is_met(&self) -> bool {
         self.met_at_ms.is_some()
-    }
-
-    /// The commit that carried the owner's work onto the base branch, once
-    /// the engine has seen it: what the watch follows after its worktree is
-    /// removed, even by a process that never saw the row landed.
-    pub fn landing_commit(&self) -> Option<&str> {
-        self.extra.get(LANDING_COMMIT)?.as_str()
     }
 
     /// When an engine recorded judging the watch, to the minute: the first
@@ -655,20 +623,9 @@ impl Watch {
         }
     }
 
-    /// Whether the watch still owes its owner's session a wake. A watch
-    /// that outlived its owner wakes nobody.
+    /// Whether the watch still owes its owner's session a wake.
     pub fn wakes_owner(&self) -> bool {
-        self.then.wake.is_some() && !self.owner_gone
-    }
-
-    /// Whether any condition is about the owner's own row reaching a stage.
-    pub fn follows_own_landing(&self) -> bool {
-        self.when.iter().any(|cond| {
-            matches!(
-                cond.cond,
-                Condition::Own(RowState::Staging | RowState::Production)
-            )
-        })
+        self.then.wake.is_some()
     }
 
     /// Whether `created_at` names the worktree this watch was set on.
@@ -760,45 +717,6 @@ impl Watch {
             }
         }
         changed
-    }
-
-    /// The watch as it goes on once its owner's worktree is gone, or why it
-    /// cannot. Only a watch that just tells the person outlives a landed
-    /// owner; its own-row conditions become conditions on the landing commit.
-    pub fn without_owner(&self, removal: OwnerRemoval<'_>, now_ms: i64) -> Result<Self, String> {
-        if self.owner_gone {
-            return Ok(self.clone());
-        }
-        if !self.then.notify_only() {
-            return Err("its worktree was removed".into());
-        }
-        if !removal.landed {
-            return Err("its worktree was removed before landing".into());
-        }
-        let mut next = self.clone();
-        next.owner_gone = true;
-        next.latch_own_merged(now_ms);
-        for cond in &mut next.when {
-            let stage = match cond.cond {
-                Condition::Own(RowState::Staging) => VerifyStage::Staging,
-                Condition::Own(RowState::Production) => VerifyStage::Production,
-                Condition::Own(state) if !cond.latched => {
-                    return Err(format!(
-                        "its worktree was removed and can no longer become {}",
-                        state.as_str()
-                    ));
-                }
-                _ => continue,
-            };
-            let Some(oid) = removal.landing_commit.or(self.landing_commit()) else {
-                return Err("its worktree was removed and no landing commit is known".into());
-            };
-            cond.cond = Condition::Commit {
-                oid: oid.to_owned(),
-                stage,
-            };
-        }
-        Ok(next)
     }
 }
 
@@ -1768,8 +1686,6 @@ pub struct WatchStamps {
     pub met_at_ms: Option<i64>,
     /// The new `last_error`, when it differs from the stored one.
     pub last_error: Option<Option<String>>,
-    /// The owner's landing commit, when the record does not have it yet.
-    pub landing_commit: Option<String>,
     /// The minute of this evaluation, when the record shows none or one
     /// more than [`EVALUATED_EVERY_MS`] old.
     pub evaluated_at_ms: Option<i64>,
@@ -1791,7 +1707,6 @@ impl WatchStamps {
             conditions: Vec::new(),
             met_at_ms: None,
             last_error: None,
-            landing_commit: None,
             evaluated_at_ms: None,
         }
     }
@@ -1800,7 +1715,6 @@ impl WatchStamps {
         self.conditions.is_empty()
             && self.met_at_ms.is_none()
             && self.last_error.is_none()
-            && self.landing_commit.is_none()
             && self.evaluated_at_ms.is_none()
     }
 
@@ -1837,14 +1751,6 @@ impl WatchStamps {
             && watch.last_error != *error
         {
             watch.last_error.clone_from(error);
-            applied.changed = true;
-        }
-        if let Some(oid) = &self.landing_commit
-            && watch.landing_commit() != Some(oid)
-        {
-            watch
-                .extra
-                .insert(LANDING_COMMIT.to_owned(), Value::String(oid.clone()));
             applied.changed = true;
         }
         if let Some(at) = self.evaluated_at_ms

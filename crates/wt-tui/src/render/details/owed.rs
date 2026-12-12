@@ -1,15 +1,6 @@
-//! What a row owes and the notifications it is waiting on: each item's
-//! mark, label, timing and steps.
+//! What a row owes: each item's mark, label, timing and steps.
 
 use super::*;
-
-/// Most cells of a step's prompt, a check's first line or a notification
-/// text shown on its line.
-const OWED_HEADLINE_CELLS: usize = 80;
-
-/// Fewest worth showing on the item's own line; with less left the line
-/// wraps and the text takes the most.
-const OWED_HEADLINE_MIN_CELLS: usize = 16;
 
 /// Cells before an owed item's "when": its mark and the gap. Everything an
 /// item says starts in this column.
@@ -19,33 +10,10 @@ const OWED_LEAD_CELLS: usize = 2;
 /// less, the detail follows the "when" instead.
 const OWED_WHEN_MIN_CELLS: usize = 14;
 
-/// Notifications the pane lists for one row; `wt watch` lists the rest.
-const WATCH_LINES_MAX: usize = 6;
-
-/// The one list of what the row owes, then the watches that only tell the
-/// person. Always in full: nothing folds, the pane scrolls.
-#[cfg(test)]
+/// The one list of what the row owes. Always in full: nothing folds, the
+/// pane scrolls.
 pub(super) fn owes_block(row: &BoardRow, times: &Times, width: usize) -> Vec<Line<'static>> {
-    owes_block_with(row, times, width, false)
-}
-
-/// [`owes_block`]; `all` (`V`) lists every notification with its whole
-/// headline instead of the first few, each cut to its line.
-pub(super) fn owes_block_with(
-    row: &BoardRow,
-    times: &Times,
-    width: usize,
-    all: bool,
-) -> Vec<Line<'static>> {
-    let mut said = Said::default();
-    let mut lines = owes_lines(row, times, width, &mut said);
-    let notify = notify_lines_said(row, times, width, all, &mut said).0;
-    // A spaced list keeps the watches that only tell apart from it too.
-    if !notify.is_empty() && lines.iter().any(|line| line.spans.is_empty()) {
-        lines.push(Line::default());
-    }
-    lines.extend(notify);
-    lines
+    owes_lines(row, times, width, &mut Said::default())
 }
 
 /// A condition's words, with a time in the controller's clock when it
@@ -158,26 +126,6 @@ fn delivery_tail(met: bool, held: bool) -> Option<Span<'static>> {
     } else {
         None
     }
-}
-
-/// A headline cut to what is left of the line after `used` cells and the
-/// `suffix`, so an item stays on one line wherever it can.
-fn headline_span(
-    headline: &str,
-    used: usize,
-    suffix: usize,
-    width: usize,
-    color: ratatui::style::Color,
-) -> Span<'static> {
-    let left = width.saturating_sub(used + suffix);
-    // With no room worth using the line wraps anyway, and a wrapped line
-    // may as well say the whole thing.
-    let room = if left < OWED_HEADLINE_MIN_CELLS {
-        OWED_HEADLINE_CELLS
-    } else {
-        left.min(OWED_HEADLINE_CELLS)
-    };
-    Span::styled(truncate_end(headline, room), theme::fg(color))
 }
 
 /// The mark an owed item wears: a filled dot once it is due (red when
@@ -593,148 +541,6 @@ fn step_lines(steps: &[String], due: bool, indent: usize, width: usize) -> Vec<L
         }
     }
     lines
-}
-
-/// One dim line per watch that only tells the person. The row does not owe
-/// these, so they follow its list instead of sitting in it.
-#[cfg(test)]
-fn notify_lines(row: &BoardRow, times: &Times, width: usize) -> Vec<Line<'static>> {
-    notify_lines_with(row, times, width, false)
-}
-
-/// The watches that only tell the person: the row does not owe them.
-fn told_watches(row: &BoardRow) -> Vec<&WatchView> {
-    let owed = |watch: &WatchView| {
-        !watch.id.is_empty()
-            && row
-                .owes
-                .iter()
-                .any(|item| item.id.as_deref() == Some(watch.id.as_str()))
-    };
-    row.watches
-        .iter()
-        .filter(|watch| watch.does(WatchActionKind::Notify) && !owed(watch))
-        .collect()
-}
-
-#[cfg(test)]
-pub(super) fn notify_lines_with(
-    row: &BoardRow,
-    times: &Times,
-    width: usize,
-    all: bool,
-) -> Vec<Line<'static>> {
-    notify_lines_cut(row, times, width, all).0
-}
-
-/// The notification lines, and whether `V` would show more: a watch past
-/// the first few, or a headline cut to its line.
-pub(super) fn notify_lines_cut(
-    row: &BoardRow,
-    times: &Times,
-    width: usize,
-    all: bool,
-) -> (Vec<Line<'static>>, bool) {
-    notify_lines_said(row, times, width, all, &mut Said::default())
-}
-
-/// [`notify_lines_cut`] after the owed list, giving only the reasons it
-/// did not.
-fn notify_lines_said(
-    row: &BoardRow,
-    times: &Times,
-    width: usize,
-    all: bool,
-    said: &mut Said,
-) -> (Vec<Line<'static>>, bool) {
-    let told = told_watches(row);
-    let shown = if all { told.len() } else { WATCH_LINES_MAX };
-    let mut cut = false;
-    let mut lines = Vec::new();
-    for watch in told.iter().take(shown) {
-        let Some(badge) = badges::watch_badge(std::slice::from_ref(*watch)) else {
-            continue;
-        };
-        // One cell after the bell, so its text starts under the header's.
-        let bell = Span::styled(format!("{} ", badge.glyph), theme::fg(badge.color));
-        let lone = timed(&watch.conditions);
-        let mut spans = vec![Span::styled(
-            if lone {
-                "tells you at "
-            } else {
-                "tells you when "
-            },
-            theme::dim(),
-        )];
-        // A lone time's countdown ends at the right edge, in the column the
-        // owed list's countdowns end in.
-        let mut detail = match watch.conditions.as_slice() {
-            [only] if lone && only.state == WatchTruth::NotYet => only
-                .due_in
-                .as_ref()
-                .map(|due_in| (format!("in {due_in}"), theme::FG_DIM)),
-            _ => None,
-        };
-        if detail.is_some() {
-            spans.push(Span::styled(
-                instant_text(&watch.conditions[0], times),
-                theme::fg(theme::FG_MID),
-            ));
-        } else {
-            spans.extend(conditions_spans(&watch.conditions, times, !lone, said));
-        }
-        let mut suffix = Vec::new();
-        if !watch.by.is_empty() && watch.by != row.slug && watch.by != "human" {
-            suffix.push(Span::styled(
-                format!(" ·\u{a0}by\u{a0}{}", watch.by),
-                theme::dim(),
-            ));
-        }
-        suffix.extend(delivery_tail(watch.met, watch.held));
-        keep_apart(
-            &mut detail,
-            &mut suffix,
-            width.saturating_sub(bell.content.width()),
-        );
-        let right = detail_cells(detail.as_ref());
-        if let Some(headline) = watch
-            .headline
-            .as_deref()
-            .map(str::trim)
-            .filter(|headline| !headline.is_empty())
-        {
-            let separator = " · ";
-            let used = bell.content.width() + spans_width(&spans) + separator.width();
-            spans.push(Span::styled(separator, theme::dim()));
-            spans.push(if all {
-                Span::styled(headline.to_owned(), theme::fg(theme::FG_DIM))
-            } else {
-                let span = headline_span(
-                    headline,
-                    used,
-                    spans_width(&suffix) + right,
-                    width,
-                    theme::FG_DIM,
-                );
-                cut |= span.content != headline;
-                span
-            });
-        }
-        spans.extend(suffix);
-        let mut watch_lines = wrap_under(vec![bell], spans, width.saturating_sub(right));
-        at_right_edge(&mut watch_lines, detail, width);
-        lines.extend(watch_lines);
-    }
-    if told.len() > shown {
-        cut = true;
-        lines.push(Line::styled(
-            format!("  +{} more · V shows all", told.len() - shown),
-            theme::dim(),
-        ));
-    } else if cut {
-        lines.push(Line::styled("  V shows whole headlines", theme::dim()));
-    }
-    (lines, cut)
 }
 
 #[cfg(test)]

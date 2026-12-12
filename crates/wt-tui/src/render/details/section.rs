@@ -353,14 +353,10 @@ pub(super) fn row_note_lines(notes: &[RowNote], width: usize) -> Vec<Line<'stati
     lines
 }
 
-/// Whether `V` would show more than the details pane shows now at
-/// `width`: a section with a row that has notes, or a row whose
-/// notifications are capped or cut. `render` records it for the key.
-pub(super) fn expandable(model: &Model, width: usize) -> bool {
-    if let Some(row) = model.selected_row() {
-        return notify_lines_cut(row, &model.board.history_times, width, false).1;
-    }
-    if model.selected_review().is_some() {
+/// Whether `V` would show more than the details pane shows now: a section
+/// with a row that has notes. `render` records it for the key.
+pub(super) fn expandable(model: &Model) -> bool {
+    if model.selected_row().is_some() {
         return false;
     }
     model.selected_section().is_some_and(|section| {

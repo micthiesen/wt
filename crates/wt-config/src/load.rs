@@ -340,7 +340,6 @@ impl Config {
 
         let environments = parse_environments(&raw, &mut errors);
         let checks = parse_checks(&raw, &mut errors);
-        let notify = parse_notify(&raw, &mut errors);
         let history = parse_history(&raw, &mut errors);
 
         let mut lifecycle: LifecycleConfig = section(&raw, "lifecycle", &mut errors);
@@ -613,7 +612,6 @@ impl Config {
             branch,
             environments,
             checks,
-            notify,
             history,
             lifecycle,
             issue_tracker,
@@ -1164,30 +1162,6 @@ fn parse_checks(raw: &toml::Value, errors: &mut Vec<String>) -> Vec<CheckConfig>
     checks
 }
 
-fn parse_notify(raw: &toml::Value, errors: &mut Vec<String>) -> NotifyConfig {
-    let Some(value) = raw.get("notify") else {
-        return NotifyConfig::default();
-    };
-    if !value.is_table() {
-        errors.push("notify must be a table".into());
-        return NotifyConfig::default();
-    }
-    let notify: NotifyConfig = match value.clone().try_into() {
-        Ok(notify) => notify,
-        Err(error) => {
-            errors.push(format!("notify: {error}"));
-            return NotifyConfig::default();
-        }
-    };
-    if notify.command.as_ref().is_some_and(|command| {
-        command.is_empty() || command.iter().any(|arg| arg.trim().is_empty())
-    }) {
-        errors.push("notify.command must be an array of nonempty strings (argv, not a shell command); {{title}} and {{body}} are replaced inside each argument".into());
-        return NotifyConfig::default();
-    }
-    notify
-}
-
 fn parse_history(raw: &toml::Value, errors: &mut Vec<String>) -> HistoryConfig {
     let Some(value) = raw.get("history") else {
         return HistoryConfig::default();
@@ -1297,7 +1271,7 @@ pub fn reserved_action_key(
 /// Keys that used to change behaviour and are now ignored. A configuration
 /// that relied on one changes meaning, so its warning says the feature was
 /// removed rather than that the key is unknown.
-const RETIRED_KEYS: [(&str, &str); 15] = [
+const RETIRED_KEYS: [(&str, &str); 17] = [
     ("remote", ""),
     ("remotes", ""),
     ("managed", ""),
@@ -1307,12 +1281,14 @@ const RETIRED_KEYS: [(&str, &str); 15] = [
     ("stage", ""),
     ("github", "default_reviewer"),
     ("github", "pr_target"),
+    ("github", "ignored_review_repositories"),
     ("ui", "owed_sections"),
     ("ui", "sort"),
     ("manager", "wt_feedback"),
     ("service", "enabled"),
     ("resources", ""),
     ("backend", ""),
+    ("notify", ""),
 ];
 
 fn retired_key_set(raw: &toml::Value, section: &str, field: &str) -> bool {
@@ -1403,7 +1379,7 @@ fn parse_automations(
             .and_then(toml::Value::as_str)
             .unwrap_or_default();
         if raw_on == WATCH_TRIGGER {
-            errors.push(format!("{tag}.on \"{WATCH_TRIGGER}\" is wt's own trigger for watches and cannot be configured: set one with `wt wake`, `wt notify` or `wt status --blocked-on ... --until`"));
+            errors.push(format!("{tag}.on \"{WATCH_TRIGGER}\" is wt's own trigger for watches and cannot be configured: set one with `wt wake` or `wt status --blocked-on ... --until`"));
             continue;
         }
         if unknown_trigger(raw_on) {

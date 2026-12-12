@@ -79,32 +79,6 @@ pub enum UiAction {
         key: String,
         ship: bool,
     },
-    PrepareReviewers {
-        key: String,
-    },
-    PrepareReviewCheckout {
-        url: String,
-        updated_at: String,
-        branch: String,
-        /// The host that reported the review request; it runs the checkout.
-        #[serde(default)]
-        host: Option<String>,
-    },
-    ReviewCheckout {
-        url: String,
-        updated_at: String,
-        branch: String,
-    },
-    DismissReviewRequest {
-        url: String,
-        updated_at: String,
-    },
-    SubmitReviewers {
-        key: String,
-        pr_number: u64,
-        original: Vec<String>,
-        selected: Vec<String>,
-    },
     GithubMarkReady {
         key: String,
         #[serde(default)]
@@ -242,19 +216,6 @@ pub enum UiAction {
         /// The claim state the status menu showed.
         #[serde(default)]
         seen: Option<Seen<Option<StatusClaim>>>,
-    },
-    /// `W`: what the person can ask to be told about this row.
-    PrepareNotify {
-        key: String,
-    },
-    /// Set a watch that tells the person, or cancel one they set.
-    SetNotify {
-        key: String,
-        change: NotifyChange,
-        /// The creation stamp of the worktree the notify menu showed
-        /// (`BoardRow::created_at`). Another worktree with the slug has
-        /// another, and the host refuses it.
-        seen: Seen<Option<String>>,
     },
     PrepareBase {
         key: String,
@@ -451,37 +412,6 @@ pub enum SessionTarget {
     Dotfiles,
 }
 
-/// One choice of the notify menu.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NotifyChange {
-    /// Tell the person when the row reaches this state, named as a watch
-    /// condition: `ready`, `green`, `merged`, `staging` or `production`.
-    Add { state: String },
-    /// Cancel the person's own watch with this id.
-    Cancel { id: String },
-}
-
-impl NotifyChange {
-    /// The picker option value of this choice. Names the choice, never its
-    /// position: an open menu rebuilds on every snapshot.
-    pub fn value(&self) -> String {
-        match self {
-            Self::Add { state } => format!("add:{state}"),
-            Self::Cancel { id } => format!("cancel:{id}"),
-        }
-    }
-
-    pub fn from_value(value: &str) -> Option<Self> {
-        match value.split_once(':')? {
-            ("add", state) if !state.is_empty() => Some(Self::Add {
-                state: state.to_owned(),
-            }),
-            ("cancel", id) if !id.is_empty() => Some(Self::Cancel { id: id.to_owned() }),
-            _ => None,
-        }
-    }
-}
-
 /// The status claim a status menu showed: everything it displays or carries
 /// into the new claim. `None` inside the witness means no claim was shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,11 +492,6 @@ pub enum ConfirmAction {
         target: SessionTarget,
         session_id: String,
         created_at: i64,
-    },
-    ReviewCheckout {
-        url: String,
-        updated_at: String,
-        branch: String,
     },
     RestoreRemoved {
         key: String,
@@ -842,12 +767,6 @@ pub enum PickerAction {
     Harness {
         key: String,
     },
-    /// `W` notify menu. Option values are [`NotifyChange::value`]; a row
-    /// with none is unavailable and its detail says why.
-    Notify {
-        key: String,
-        seen: Seen<Option<String>>,
-    },
     /// `C` scope picker. Option values are [`IdleScope::value`].
     IdleSessions,
     /// `S` scope picker. Option values are [`IdleScope::value`].
@@ -915,20 +834,7 @@ pub struct PickerOption {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewerOption {
-    pub login: String,
-    pub label: String,
-    pub selected: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiModal {
-    Reviewers {
-        key: String,
-        pr_number: u64,
-        original: Vec<String>,
-        candidates: Vec<ReviewerOption>,
-    },
     Log {
         title: String,
         lines: Vec<String>,

@@ -191,7 +191,7 @@ impl Trigger {
     }
 }
 
-/// Publishes the board with origin failures and warnings. Origin is fetched
+/// Publishes the board with origin failures. Origin is fetched
 /// at startup, on the backstop, on a board refresh, and when asked through
 /// its leaf handle.
 fn spawn_overlay(
@@ -257,14 +257,10 @@ fn spawn_overlay(
             let snapshot = board_updates.borrow().clone();
             let origin = origin_updates.borrow().clone();
             let mut data = snapshot.data().cloned();
-            if let SourceState::Failed(error) = origin.state() {
-                if let Some(board) = data.as_mut() {
-                    failures.attention(Arc::make_mut(board), "Fetch origin", error);
-                }
-            } else if let (Some(board), Some(report)) = (data.as_mut(), origin.data()) {
-                for warning in &report.warnings {
-                    failures.activity(Arc::make_mut(board), "WARN", "Fetch origin", warning);
-                }
+            if let SourceState::Failed(error) = origin.state()
+                && let Some(board) = data.as_mut()
+            {
+                failures.attention(Arc::make_mut(board), "Fetch origin", error);
             }
             if data.is_some() {
                 failures.sweep();

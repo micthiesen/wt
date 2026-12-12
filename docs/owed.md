@@ -73,8 +73,6 @@ state, `waiting` or `due`.
   `wt wake pr:<n>:<stage> -m "<steps>"`.
 - A pending wake is a `waiting` step, even when its conditions held and it is
   only waiting for delivery.
-- Watches that only tell the person (`wt notify`, `W`) are **not owed**. They
-  never hold cleanup and are listed apart (`wt watch`).
 - A `wt wait` is not owed either: it blocks the session that runs it and stores nothing.
   It is for what resolves while the session is still working; a wake is for
   what outlives it.
@@ -146,8 +144,7 @@ automations and sorts keep their meaning; a due step does not change it.
 One predicate, `owes_anything`: any open check (due or not), any pending
 wake of the row, any due step. Cleanup, `wt clean`, `builtin:clean` and the
 `c` review keep such a worktree and say `still owes: <headline> (<when>)`;
-`wt rm` refuses without `--force`. A merge gate alone holds nothing, and
-neither does a notify-only watch. A landed row in phase `done` is cleanable,
+`wt rm` refuses without `--force`. A merge gate alone holds nothing. A landed row in phase `done` is cleanable,
 and so is a row whose work [ended with nothing to land](#the-landed-block).
 
 Not owed, but held the same way: a worktree whose checkout has been on

@@ -22,7 +22,7 @@ use wt_core::{
 
 use crate::{
     BoardRow, CheckState, DisplayPolicy, LandingKind, OwedView, PrPresentation, ReviewState,
-    SessionView, WatchTruth, WatchView, WorkPresentation, glyphs, theme,
+    SessionView, WorkPresentation, glyphs, theme,
 };
 
 pub use crate::glyphs::harness_glyph;
@@ -893,8 +893,7 @@ pub(crate) fn event_badge(event: &WorktreeEventKind, policy: &DisplayPolicy) -> 
                 wt_core::WatchChange::Dropped => theme::WARN,
                 wt_core::WatchChange::Held
                 | wt_core::WatchChange::ClearedGate
-                | wt_core::WatchChange::Woken
-                | wt_core::WatchChange::Notified => theme::OK,
+                | wt_core::WatchChange::Woken => theme::OK,
             },
         ),
         // The dots of the owed list: due, closed, waiting again, let go.
@@ -911,38 +910,6 @@ pub(crate) fn event_badge(event: &WorktreeEventKind, policy: &DisplayPolicy) -> 
 /// The hue of something wt waits on: quieter than the warn of a gate, which
 /// asks for a person, and the same teal a polling session wears.
 pub(crate) const WAITING: Color = theme::TEAL;
-
-/// The bell a row wears while wt will tell the person something later.
-/// Only watches that tell the person count: what the row itself waits for
-/// is in its owed list. Teal while waiting; warn when a condition cannot be
-/// read, since such a watch may never fire; green once every condition held
-/// and delivery is under way, which it is not while automations are paused.
-pub(crate) fn watch_badge(watches: &[WatchView]) -> Option<Badge> {
-    let mut telling = watches
-        .iter()
-        .filter(|watch| watch.does(crate::WatchActionKind::Notify))
-        .peekable();
-    telling.peek()?;
-    let unreadable = |watch: &WatchView| {
-        watch
-            .conditions
-            .iter()
-            .any(|cond| cond.state == WatchTruth::Unknown)
-    };
-    let (mut unknown, mut delivering) = (false, true);
-    for watch in telling {
-        unknown |= !watch.met && unreadable(watch);
-        delivering &= watch.met && !watch.held;
-    }
-    let color = if unknown {
-        theme::WARN
-    } else if delivering {
-        theme::OK
-    } else {
-        WAITING
-    };
-    Some(badge(glyphs::WATCH, color))
-}
 
 /// The one mark for what a row owes, and how many items are due: a filled
 /// dot while something is due (red when anything is overdue), a hollow dim
@@ -1028,9 +995,6 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
                 push(0, mark.glyph, dim.unwrap_or(mark.color), 2);
             }
             Some(_) | None => {}
-        }
-        if let Some(watch) = watch_badge(&row.watches) {
-            push(1, watch.glyph, dim.unwrap_or(watch.color), 2);
         }
     }
     if row.action_running && shows(policy, "action") {
@@ -1255,7 +1219,7 @@ pub(crate) fn cluster_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GitPresentation, MergeQueueView, ReviewBotView};
+    use crate::{GitPresentation, MergeQueueView, ReviewBotView, WatchTruth, WatchView};
 
     /// The one prefix: the glyph, a blank, the ID and one space, a blank ID
     /// the same width, and the glyph with two blanks where a pane draws no
@@ -1805,24 +1769,8 @@ mod tests {
         );
     }
 
-    fn waiting(state: WatchTruth, met: bool) -> WatchView {
-        WatchView {
-            id: "abc234".into(),
-            by: "human".into(),
-            conditions: vec![crate::WatchConditionView {
-                key: "ready".into(),
-                text: "ready".into(),
-                state,
-                ..Default::default()
-            }],
-            actions: vec![crate::WatchActionKind::Notify],
-            met,
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn the_watch_slot_wears_one_owes_mark_and_the_bell_only_for_notifications() {
+    fn the_watch_slot_wears_one_owes_mark() {
         use wt_core::{OwedKind, OwedState};
         let policy = DisplayPolicy::default();
         let shown = |row: &BoardRow| -> Vec<(String, Color)> {
@@ -1835,7 +1783,7 @@ mod tests {
         // A gate only a person clears is the marker's slash already.
         row.owes = vec![OwedView::new(OwedKind::Gate, OwedState::Waiting, "QA")];
         assert!(shown(&row).is_empty());
-        // A wake is owed, not a notification: the hollow dot, no bell.
+        // A waiting wake: the hollow dot.
         let mut step = OwedView::new(OwedKind::Step, OwedState::Waiting, "rerun");
         step.id = Some("wake33".into());
         row.owes.push(step.clone());
@@ -1863,14 +1811,6 @@ mod tests {
         assert_eq!(shown(&row), [(format!("{} 2", glyphs::DOT), theme::WARN)]);
         row.owes[1].overdue = true;
         assert_eq!(shown(&row)[0].1, theme::ERR);
-        // A notification rides beside the mark, and both hide together.
-        row.watches.push(waiting(WatchTruth::NotYet, false));
-        assert_eq!(
-            shown(&row)[1],
-            (glyphs::WATCH.to_owned(), WAITING),
-            "{:?}",
-            shown(&row)
-        );
         let hidden = DisplayPolicy {
             hidden_badges: vec!["watch".into()],
             ..Default::default()
@@ -1889,78 +1829,6 @@ mod tests {
         assert!(shown(&row).is_empty());
         row.owed_phase = None;
         assert_eq!(shown(&row).len(), 1);
-    }
-
-    #[test]
-    fn a_waiting_row_wears_the_bell_first_and_its_color_says_how_it_stands() {
-        let policy = DisplayPolicy::default();
-        let mut row = row();
-        row.git.tracked_changes = Some(1);
-        assert_eq!(watch_badge(&row.watches), None);
-        row.watches = vec![waiting(WatchTruth::NotYet, false)];
-        let slots = cluster(&row, &policy);
-        let shown: Vec<_> = slots
-            .iter()
-            .map(|slot| (slot.text.as_str(), slot.color))
-            .collect();
-        assert_eq!(
-            shown,
-            [(glyphs::WATCH, WAITING), (glyphs::PENCIL, theme::WARN)]
-        );
-        // Not the gate's hue: a gate asks for a person, a watch does not.
-        assert_ne!(WAITING, theme::WARN);
-        for (watches, color) in [
-            (
-                vec![
-                    waiting(WatchTruth::Holds, false),
-                    waiting(WatchTruth::Unknown, false),
-                ],
-                theme::WARN,
-            ),
-            (vec![waiting(WatchTruth::Holds, true)], theme::OK),
-            // Met, but automations are paused: nothing is being delivered.
-            (
-                vec![WatchView {
-                    held: true,
-                    ..waiting(WatchTruth::Holds, true)
-                }],
-                WAITING,
-            ),
-            (
-                vec![
-                    waiting(WatchTruth::Holds, true),
-                    waiting(WatchTruth::NotYet, false),
-                ],
-                WAITING,
-            ),
-        ] {
-            assert_eq!(watch_badge(&watches), Some(badge(glyphs::WATCH, color)));
-        }
-        row.removal = Some(crate::RemovalView::default());
-        assert_eq!(cluster(&row, &policy)[0].color, theme::FG_DIM);
-        let hidden = DisplayPolicy {
-            hidden_badges: vec!["watch".into()],
-            ..Default::default()
-        };
-        let shown: Vec<_> = cluster(&row, &hidden)
-            .into_iter()
-            .map(|slot| slot.text)
-            .collect();
-        assert_eq!(shown, [glyphs::PENCIL]);
-    }
-
-    #[test]
-    fn a_folded_tally_counts_markers_and_never_the_watch_bell() {
-        let policy = DisplayPolicy::default();
-        let mut waiting_row = row();
-        waiting_row.work = Some(work(WorkState::Ready));
-        let plain = waiting_row.clone();
-        waiting_row.watches = vec![waiting(WatchTruth::Unknown, false)];
-        assert_eq!(
-            marker_tally(&[&waiting_row], &policy),
-            marker_tally(&[&plain], &policy)
-        );
-        assert_eq!(marker(&waiting_row, &policy), marker(&plain, &policy));
     }
 
     #[test]
@@ -2137,11 +2005,7 @@ mod tests {
         );
         assert_eq!(
             watch(wt_core::WatchChange::Set),
-            watch_badge(&[waiting(WatchTruth::NotYet, false)])
-        );
-        assert_eq!(
-            watch(wt_core::WatchChange::Notified),
-            watch_badge(&[waiting(WatchTruth::Holds, true)])
+            Some(badge(glyphs::WATCH, WAITING))
         );
         assert_eq!(
             watch(wt_core::WatchChange::Dropped),

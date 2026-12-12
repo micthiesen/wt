@@ -25,8 +25,8 @@ use super::text::{age, now_ms, truncate_end, truncate_start, wrap};
 use super::{list, text};
 use crate::{
     BoardRow, BoardSection, CheckState, DisplayPolicy, GuideView, LocalStamp, Model, OwedView,
-    PrPresentation, PreparedDetailGroup, ReviewRequestRow, ReviewState, SessionView,
-    WatchActionKind, WatchConditionView, WatchTruth, WatchView, badges, glyphs, theme,
+    PrPresentation, PreparedDetailGroup, ReviewState, SessionView, WatchConditionView, WatchTruth,
+    badges, glyphs, theme,
 };
 
 mod blocks;
@@ -36,7 +36,6 @@ mod landed;
 mod note;
 pub(crate) use note::split_note_sections;
 mod owed;
-mod review;
 mod section;
 mod status;
 #[cfg(test)]
@@ -48,7 +47,6 @@ use self::facts::*;
 use self::landed::*;
 use self::note::*;
 use self::owed::*;
-use self::review::*;
 use self::section::*;
 use self::status::*;
 
@@ -129,16 +127,14 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     });
     let width = usize::from(content.width).max(1);
     let mut lines = build(model, width, usize::from(content.height));
-    model.details_more = expandable(model, width);
+    model.details_more = expandable(model);
     if content.height > 3 {
         lines.insert(0, Line::default());
     }
     // A section's key hint is its last line, pinned to the pane's bottom
     // row: it never scrolls out of sight and does not float mid-pane under
     // a short list.
-    let section_view = model.selected_row().is_none()
-        && model.selected_review().is_none()
-        && model.selected_section().is_some();
+    let section_view = model.selected_row().is_none() && model.selected_section().is_some();
     if section_view && content.height > 2 {
         let overflows = lines.len() > usize::from(content.height);
         let hint = lines.pop().unwrap_or_default();
@@ -268,9 +264,6 @@ fn pane_title(model: &Model) -> String {
             row.slug.clone()
         };
     }
-    if let Some(review) = model.selected_review() {
-        return format!("review #{}", review.number);
-    }
     if let Some(section) = model.selected_section() {
         return format!("{} · {}", section.title, section.rows.len());
     }
@@ -280,9 +273,6 @@ fn pane_title(model: &Model) -> String {
 fn build(model: &Model, width: usize, height: usize) -> Vec<Line<'static>> {
     if let Some(row) = model.selected_row() {
         return row_lines(row, model, width);
-    }
-    if let Some(review) = model.selected_review() {
-        return review_lines(review, width);
     }
     if let Some(section) = model.selected_section() {
         return section_lines(section, model, width, height);
@@ -299,14 +289,7 @@ fn build(model: &Model, width: usize, height: usize) -> Vec<Line<'static>> {
         .map(|line| Line::styled(line, theme::dim()))
         .collect();
     }
-    vec![Line::styled(
-        if model.board.review_requests.is_empty() {
-            "No worktree selected."
-        } else {
-            "Review requests · Tab to fold or expand"
-        },
-        theme::dim(),
-    )]
+    vec![Line::styled("No worktree selected.", theme::dim())]
 }
 
 #[cfg(test)]

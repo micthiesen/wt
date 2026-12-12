@@ -1,4 +1,4 @@
-//! Bounded app-log backfill and manager reports for the output feeds.
+//! Bounded app-log backfill and manager reports for the attention feed.
 use std::{
     collections::HashMap,
     fs::File,
@@ -12,20 +12,49 @@ use std::{
 use notify::Watcher;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use wt_board::{ActivityLine, AttentionLine};
+use wt_board::AttentionLine;
 use wt_core::{Domain, feed::FeedEvent};
 use wt_runtime::{LeafHandle, Persistence, RefreshPolicy, SourceSpec, TaskScope, start_source};
 
-use wt_app_core::feeds::{MAX_ACTIVITY, MAX_ATTENTION, REPEAT_WINDOW_MS, collapse_repeats};
+use wt_app_core::feeds::{MAX_ATTENTION, REPEAT_WINDOW_MS, collapse_repeats};
 
 /// How much of one day's log is read. A busy day logs about 2 MiB, most
 /// of it lines no feed shows.
 const MAX_DAY_BYTES: u64 = 8 * 1024 * 1024;
 
+/// How many feed lines, with origin fetches folded, the attention feed is
+/// derived from.
+const MAX_LINES: usize = 500;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActivitySnapshot {
-    pub activity: Vec<ActivityLine>,
     pub attention: Vec<AttentionLine>,
+}
+
+/// One feed line read back from the app log or the manager's reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LogLine {
+    at_ms: u64,
+    level: String,
+    channel: String,
+    source: String,
+    id: Option<wt_core::WorktreeId>,
+    text: String,
+    event: Option<FeedEvent>,
+    /// Earlier origin fetches folded into this one.
+    folded: usize,
+}
+
+impl LogLine {
+    fn feed_event(&self) -> FeedEvent {
+        self.event
+            .clone()
+            .unwrap_or_else(|| FeedEvent::classify(&self.level, &self.text))
+    }
+
+    fn reports(&self) -> usize {
+        1 + self.folded
+    }
 }
 
 pub fn start(
@@ -237,7 +266,7 @@ fn read_snapshot(
             wt_ops::commands::manager::ReportLevel::Warn => "WARN",
             wt_ops::commands::manager::ReportLevel::Err => "ERROR",
         };
-        activity.push(ActivityLine {
+        activity.push(LogLine {
             id: None,
             at_ms,
             level: level.into(),
@@ -250,14 +279,8 @@ fn read_snapshot(
     }
     activity.sort_by_key(|event| event.at_ms);
     dedupe_repeats(&mut activity);
-    let attention = attention_from_activity(&activity);
-    activity.retain(|event| event.channel != RESOLVED_CHANNEL);
-    if activity.len() > MAX_ACTIVITY {
-        activity.drain(..activity.len() - MAX_ACTIVITY);
-    }
     Ok(ActivitySnapshot {
-        activity,
-        attention,
+        attention: attention_from_activity(&activity),
     })
 }
 
@@ -265,15 +288,15 @@ fn read_snapshot(
 /// reads so a reread after an append reads only the appended bytes.
 #[derive(Default)]
 struct LogCache {
-    days: HashMap<PathBuf, DayLog<ActivityLine>>,
+    days: HashMap<PathBuf, DayLog<LogLine>>,
 }
 
-fn read_app_logs(directory: &Path, cache: &mut LogCache) -> anyhow::Result<Vec<ActivityLine>> {
+fn read_app_logs(directory: &Path, cache: &mut LogCache) -> anyhow::Result<Vec<LogLine>> {
     Ok(read_app_logs_within(directory, MAX_DAY_BYTES, cache)?.0)
 }
 
 /// The newest days' feed lines, newest day first until the window holds
-/// `MAX_ACTIVITY` entries once origin fetches fold, so it shows days of
+/// `MAX_LINES` entries once origin fetches fold, so it shows days of
 /// activity rather than a day of fetches. A day read only in part is the
 /// last one read: the window never skips the part of a day it left out.
 /// Also the bytes this read took from the files.
@@ -281,7 +304,7 @@ fn read_app_logs_within(
     directory: &Path,
     day_bytes: u64,
     cache: &mut LogCache,
-) -> anyhow::Result<(Vec<ActivityLine>, u64)> {
+) -> anyhow::Result<(Vec<LogLine>, u64)> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
@@ -300,7 +323,7 @@ fn read_app_logs_within(
     paths.sort();
     let newest = &paths[paths.len().saturating_sub(7)..];
     cache.days.retain(|path, _| newest.contains(path));
-    let mut lines: Vec<ActivityLine> = Vec::new();
+    let mut lines: Vec<LogLine> = Vec::new();
     let mut bytes = 0;
     for path in newest.iter().rev() {
         let kept = cache.days.remove(path);
@@ -324,13 +347,13 @@ fn read_app_logs_within(
         day.sort_by_key(|event| event.at_ms);
         day.append(&mut lines);
         lines = day;
-        if !whole || fold_fetches(&lines).len() >= MAX_ACTIVITY {
+        if !whole || fold_fetches(&lines).len() >= MAX_LINES {
             break;
         }
     }
     lines.sort_by_key(|event| event.at_ms);
     let folded = fold_fetches(&lines);
-    let Some(oldest) = folded.len().checked_sub(MAX_ACTIVITY) else {
+    let Some(oldest) = folded.len().checked_sub(MAX_LINES) else {
         return Ok((folded, bytes));
     };
     // Fold again from the oldest entry kept, so a fold that started before
@@ -338,8 +361,8 @@ fn read_app_logs_within(
     let from_ms = folded[oldest].at_ms;
     lines.retain(|line| line.at_ms >= from_ms);
     let mut folded = fold_fetches(&lines);
-    if folded.len() > MAX_ACTIVITY {
-        folded.drain(..folded.len() - MAX_ACTIVITY);
+    if folded.len() > MAX_LINES {
+        folded.drain(..folded.len() - MAX_LINES);
     }
     Ok((folded, bytes))
 }
@@ -350,11 +373,11 @@ fn might_be_feed(line: &str) -> bool {
     line.contains("\"event_") || line.contains("\"ERROR\"") || line.contains("\"error\"")
 }
 
-/// Time-ordered lines with each origin fetch folded into the next one, as
-/// the pane shows them. Anything else origin says keeps the fetches on
+/// Time-ordered lines with each origin fetch folded into the next one, so
+/// a day of fetches does not fill the window. Anything else origin says keeps the fetches on
 /// either side of it apart.
-fn fold_fetches(lines: &[ActivityLine]) -> Vec<ActivityLine> {
-    let mut folded: Vec<ActivityLine> = Vec::with_capacity(lines.len());
+fn fold_fetches(lines: &[LogLine]) -> Vec<LogLine> {
+    let mut folded: Vec<LogLine> = Vec::with_capacity(lines.len());
     // The latest origin line kept, and whether it is a fetch.
     let mut origin: Option<(usize, bool)> = None;
     let mut gone = Vec::with_capacity(lines.len());
@@ -378,7 +401,7 @@ fn fold_fetches(lines: &[ActivityLine]) -> Vec<ActivityLine> {
 
 /// Collapses burst duplicates: N processes observing one transition each
 /// log it, and a repeated failing key logs the same error each press.
-fn dedupe_repeats(events: &mut Vec<ActivityLine>) {
+fn dedupe_repeats(events: &mut Vec<LogLine>) {
     let mut previous = HashMap::<(String, String, String), u64>::new();
     events.retain(|event| {
         let key = (
@@ -535,7 +558,7 @@ fn seam_holds<T>(file: &File, day: &DayLog<T>, bytes: &mut u64) -> bool {
 /// explicit `event_*` records, plus errors raised by wt itself. Plain
 /// INFO/WARN records (input latency, terminal lifecycle, scheduler
 /// telemetry) stay in the file for diagnosis and never reach the panes.
-fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
+fn parse_app_log_line(line: &str) -> Option<LogLine> {
     let value: Value = serde_json::from_str(line).ok()?;
     let fields = value.get("fields")?;
     let level = value.get("level")?.as_str()?.to_ascii_uppercase();
@@ -593,7 +616,7 @@ fn parse_app_log_line(line: &str) -> Option<ActivityLine> {
         .get("event_id")
         .and_then(Value::as_str)
         .and_then(wt_core::WorktreeId::parse);
-    Some(ActivityLine {
+    Some(LogLine {
         at_ms,
         level,
         channel,
@@ -633,7 +656,7 @@ fn plain_error_text(fields: &Value) -> Option<String> {
 /// reported is over (a failed pane running again).
 pub(crate) const RESOLVED_CHANNEL: &str = "resolved";
 
-fn attention_from_activity(activity: &[ActivityLine]) -> Vec<AttentionLine> {
+fn attention_from_activity(activity: &[LogLine]) -> Vec<AttentionLine> {
     let mut attention = Vec::<AttentionLine>::new();
     for event in activity {
         if event.channel == RESOLVED_CHANNEL {
@@ -642,7 +665,7 @@ fn attention_from_activity(activity: &[ActivityLine]) -> Vec<AttentionLine> {
             });
         } else if event.channel == "attention" || event.level == "ERROR" {
             // Lines logged before the pane's policy, or by an older build,
-            // keep to it too; all activity still shows them.
+            // keep to it too.
             let feed = event.feed_event();
             if feed.wants_attention() {
                 attention.push(AttentionLine {
@@ -726,9 +749,9 @@ mod tests {
         tokio::time::timeout(
             Duration::from_secs(3),
             updates.wait_for(|snapshot| {
-                snapshot
-                    .data()
-                    .is_some_and(|data| data.activity.iter().any(|line| line.text == "live append"))
+                snapshot.data().is_some_and(|data| {
+                    data.attention.iter().any(|line| line.text == "live append")
+                })
             }),
         )
         .await
@@ -761,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn a_background_failure_warning_reaches_the_activity_feed() {
+    fn a_background_failure_warning_is_read_as_a_feed_line() {
         let line = r#"{"timestamp":"2026-10-09T12:00:00Z","level":"WARN","fields":{"message":"background merge-when-ready retry failed","error":"HTTP 502","event_channel":"activity"},"target":"wt::github_actions"}"#;
         let event = parse_app_log_line(line).unwrap();
         assert_eq!(
@@ -781,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_resolved_failure_leaves_the_attention_feed() {
-        let line = |at_ms, channel: &str, source: &str, text: &str| ActivityLine {
+        let line = |at_ms, channel: &str, source: &str, text: &str| LogLine {
             id: None,
             at_ms,
             level: "WARN".into(),
@@ -818,7 +841,7 @@ mod tests {
 
     #[test]
     fn one_event_reported_twice_is_one_line_and_a_later_repeat_stays() {
-        let line = |at_ms, text: &str| ActivityLine {
+        let line = |at_ms, text: &str| LogLine {
             id: None,
             at_ms,
             level: "ERROR".into(),
@@ -883,7 +906,7 @@ mod tests {
         // The worktree's ID rides with the line, so it outlives the row.
         assert_eq!(parsed.id, wt_core::WorktreeId::parse("B4"));
         // An older build logged progress on the attention channel; the feed
-        // keeps to today's policy, and all activity still shows it.
+        // keeps to today's policy.
         let working = parse_app_log_line(&record("attention", "→ working", None)).unwrap();
         let attention = attention_from_activity(&[parsed, working]);
         assert_eq!(attention.len(), 1);
@@ -906,8 +929,8 @@ mod tests {
 
     #[test]
     fn bounded_feed_keeps_independent_attention_tail() {
-        let activity = (0..MAX_ACTIVITY + 10)
-            .map(|at_ms| ActivityLine {
+        let activity = (0..MAX_LINES + 10)
+            .map(|at_ms| LogLine {
                 id: None,
                 at_ms: at_ms as u64,
                 level: if at_ms % 2 == 0 { "ERROR" } else { "INFO" }.into(),
@@ -918,13 +941,13 @@ mod tests {
                 folded: 0,
             })
             .collect::<Vec<_>>();
-        assert_eq!(activity.len(), MAX_ACTIVITY + 10);
+        assert_eq!(activity.len(), MAX_LINES + 10);
         assert_eq!(attention_from_activity(&activity).len(), MAX_ATTENTION);
     }
 
     #[test]
     fn duplicate_attention_from_multiple_processes_collapses_only_nearby_lines() {
-        let line = |at_ms| ActivityLine {
+        let line = |at_ms| LogLine {
             id: None,
             at_ms,
             level: "INFO".into(),
@@ -988,7 +1011,7 @@ mod tests {
             std::fs::write(directory.path().join(day), log).unwrap();
         }
         let lines = read_app_logs(directory.path(), &mut LogCache::default()).unwrap();
-        assert_eq!(lines.len(), MAX_ACTIVITY);
+        assert_eq!(lines.len(), MAX_LINES);
         let fetches: Vec<_> = lines
             .iter()
             .filter(|line| line.source == "origin")
@@ -1019,7 +1042,7 @@ mod tests {
         .join("\n");
         std::fs::write(directory.path().join("wt-native.2026-12-08.log"), &older).unwrap();
         std::fs::write(directory.path().join("wt-native.2026-12-09.log"), &newer).unwrap();
-        let shown = |lines: Vec<ActivityLine>| {
+        let shown = |lines: Vec<LogLine>| {
             lines
                 .iter()
                 .map(|line| (line.at_ms, line.reports()))

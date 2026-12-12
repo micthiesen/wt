@@ -436,11 +436,11 @@ fn checks_the_board_does_not_show_failing_are_answered_without_a_host() {
     }
 }
 
-/// `e`, `E` and `v` on a row whose pull request the board does not show used
+/// `e` and `E` on a row whose pull request the board does not show used
 /// to hold the key while the host waited up to twelve seconds for GitHub.
 #[test]
 fn github_keys_never_wait_on_a_host_for_a_row_without_a_shown_pr() {
-    for letter in ['e', 'E', 'v'] {
+    for letter in ['e', 'E'] {
         for (fact, said, refreshes) in [
             (PrFact::Absent, "no PR for this branch", false),
             (
@@ -473,98 +473,6 @@ fn github_keys_never_wait_on_a_host_for_a_row_without_a_shown_pr() {
             assert!(!model.layer_open());
         }
     }
-}
-
-fn reviewable() -> SourceSnapshot<Board> {
-    live(Board {
-        rows: vec![BoardRow {
-            pr: Some(PrPresentation {
-                reviewers: vec!["maintainer".into()],
-                ..failing()
-            }),
-            ..row("one")
-        }],
-        display: DisplayPolicy {
-            reviewers: true,
-            ..Default::default()
-        },
-        reviewers: Some(crate::ReviewerPool {
-            viewer: "me".into(),
-            contributors: vec![crate::ContributorView {
-                login: "ana".into(),
-                contributions: 3,
-            }],
-            fetched_at_ms: 1,
-        }),
-        ..Board::default()
-    })
-}
-
-#[test]
-fn the_reviewer_picker_opens_from_the_board_and_a_stale_commit_reopens_it() {
-    let mut model = Model::default();
-    model.apply(reviewable());
-    assert_eq!(ch(&mut model, 'v'), InputResult::Draw);
-    let Interaction::Reviewers(picker) = &model.interaction else {
-        panic!("the picker opens with the key")
-    };
-    assert_eq!(
-        picker
-            .candidates
-            .iter()
-            .map(|option| (option.login.as_str(), option.selected))
-            .collect::<Vec<_>>(),
-        [("maintainer", true), ("ana", false)]
-    );
-    // Choose ana as well and submit: the commit names the PR and the
-    // requested list the picker showed.
-    ch(&mut model, 'j');
-    ch(&mut model, ' ');
-    let InputResult::Action(commit) = ch(&mut model, 'v') else {
-        panic!("the picker commits")
-    };
-    assert_eq!(
-        commit,
-        UiAction::SubmitReviewers {
-            key: "one".into(),
-            pr_number: 7,
-            original: vec!["maintainer".into()],
-            selected: vec!["maintainer".into(), "ana".into()],
-        }
-    );
-    let generation = model.ui_generation;
-    model.begin_action(9, &commit);
-    // Its host found another requested list: nothing was written, and the
-    // picker reopens from the board for a fresh choice.
-    model.reply(UiReply {
-        operation_id: Some(9),
-        ui_generation: Some(generation),
-        ..UiReply::stale("the requested reviewer list changed; reopen the picker")
-    });
-    assert_eq!(
-        model.reread,
-        crate::model::Reread::Domains([(wt_core::Domain::Github, None)].into())
-    );
-    let Interaction::Reviewers(picker) = &model.interaction else {
-        panic!("a stale commit reopens the picker")
-    };
-    assert!(!picker.candidates[1].selected, "the old choice was kept");
-    assert_eq!(model.toast.as_ref().unwrap().1, ToastTone::Failed);
-}
-
-#[test]
-fn an_open_reviewer_picker_keeps_the_choices_made_in_it_across_snapshots() {
-    let mut model = Model::default();
-    model.apply(reviewable());
-    ch(&mut model, 'v');
-    ch(&mut model, 'j');
-    ch(&mut model, ' ');
-    model.apply(reviewable());
-    let Interaction::Reviewers(picker) = &model.interaction else {
-        panic!("the picker stays open")
-    };
-    assert!(picker.candidates[1].selected);
-    assert_eq!(picker.selected, 1);
 }
 
 fn sessions(host: Option<&str>) -> SourceSnapshot<Board> {
@@ -1033,24 +941,7 @@ fn key_to_first_frame_of_each_menu() {
         let board = shown.test_data_mut();
         let remote = board.rows[0].clone();
         let remote_key = remote.key.clone();
-        board.rows[0].pr = Some(PrPresentation {
-            reviewers: vec!["maintainer".into()],
-            ..failing()
-        });
-        board.host_display.get_mut("builder").unwrap().reviewers = true;
-        board.host_reviewers.insert(
-            "builder".into(),
-            crate::ReviewerPool {
-                viewer: "me".into(),
-                contributors: (0..100)
-                    .map(|index| crate::ContributorView {
-                        login: format!("contributor-{index}"),
-                        contributions: index,
-                    })
-                    .collect(),
-                fetched_at_ms: 1,
-            },
-        );
+        board.rows[0].pr = Some(failing());
         let entries = board.session_menus[&remote_key].clone();
         for index in 0..49 {
             let key = format!("row-{index}");
@@ -1076,7 +967,7 @@ fn key_to_first_frame_of_each_menu() {
             },
         ];
     }
-    let cases: [(&str, KeyEvent); 7] = [
+    let cases: [(&str, KeyEvent); 6] = [
         ("; sessions (remote row)", key(KeyCode::Char(';'))),
         (
             "Shift+F10 stop terminal (remote row)",
@@ -1086,7 +977,6 @@ fn key_to_first_frame_of_each_menu() {
             "Shift+F12 harnesses (remote row)",
             KeyEvent::new(KeyCode::F(12), KeyModifiers::SHIFT),
         ),
-        ("v reviewers (remote row)", key(KeyCode::Char('v'))),
         ("e mark ready", key(KeyCode::Char('e'))),
         (
             "Shift+N new worktree (remote row)",
@@ -1144,8 +1034,8 @@ fn ignored(model: &Model) -> bool {
         .is_some_and(|(text, _)| text.contains("key ignored"))
 }
 
-/// `v` on a row without a pull request answers with a notice, not the
-/// picker. The `d` typed for the picker must not open the remove menu, and
+/// `e` on a row without a pull request answers with a notice, not the
+/// menu. The `d` typed for the menu must not open the remove menu, and
 /// the `y` after it must not confirm anything.
 #[tokio::test(start_paused = true)]
 async fn keys_typed_for_a_menu_that_did_not_open_never_reach_the_board() {
@@ -1161,7 +1051,6 @@ async fn keys_typed_for_a_menu_that_did_not_open_never_reach_the_board() {
     };
     // Each of these keys opens a menu or prompt when it can.
     let openers = [
-        key(KeyCode::Char('v')),
         key(KeyCode::Char('e')),
         key(KeyCode::Char('E')),
         key(KeyCode::Char('f')),
@@ -1412,7 +1301,7 @@ fn with_github_off_the_pr_keys_and_the_palette_say_so() {
     });
     shown.test_data_mut().rows[0].action_facts.tracker_id = true;
     let off = crate::menus::github::GITHUB_OFF;
-    for letter in ['e', 'E', 'v', 'f'] {
+    for letter in ['e', 'E', 'f'] {
         let mut model = Model::default();
         model.apply(shown.clone());
         assert_eq!(ch(&mut model, letter), InputResult::Draw);
@@ -1597,16 +1486,16 @@ async fn after_a_menu_that_did_not_open_only_moves_pass() {
             ..Board::default()
         })
     };
-    // `v d` on a row without a pull request: no remove menu.
+    // `e d` on a row without a pull request: no remove menu.
     let mut model = Model::default();
     model.apply(board());
-    ch(&mut model, 'v');
+    ch(&mut model, 'e');
     assert_eq!(ch(&mut model, 'd'), InputResult::Draw);
     assert!(matches!(model.interaction, Interaction::None) && ignored(&model));
-    // `v j j j` moves three rows.
+    // `e j j j` moves three rows.
     let mut model = Model::default();
     model.apply(board());
-    ch(&mut model, 'v');
+    ch(&mut model, 'e');
     for _ in 0..3 {
         ch(&mut model, 'j');
     }

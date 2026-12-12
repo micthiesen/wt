@@ -275,7 +275,7 @@ fn describe(event: &WorktreeEventKind) -> Option<String> {
                 )
             }
             WatchChange::Held => format!("held: {what}"),
-            WatchChange::ClearedGate | WatchChange::Woken | WatchChange::Notified => {
+            WatchChange::ClearedGate | WatchChange::Woken => {
                 wt_core::watch_fired_words(&[*change], *unconfirmed, what).sentence()
             }
             WatchChange::Cancelled => format!("stopped waiting for {what}{}", by(who)),
@@ -493,18 +493,6 @@ mod tests {
                 "cleared the gate and woke the session: #3806 in production",
             ]
         );
-        let told = [
-            at(
-                0,
-                event(WatchChange::Set, "merged", None, None, &["notify"]),
-            ),
-            at(1_000, event(WatchChange::Held, "merged", None, None, &[])),
-            at(
-                2_000,
-                event(WatchChange::Notified, "merged", None, None, &[]),
-            ),
-        ];
-        assert_eq!(said(&told), ["told you: merged (as soon as it was set)"]);
 
         let one = |change, by, reason| describe(&event(change, what, by, reason, &[])).unwrap();
         assert_eq!(

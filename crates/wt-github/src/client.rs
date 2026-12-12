@@ -35,7 +35,7 @@ const MAX_CHUNK_CONCURRENCY: usize = 4;
 /// large fleet still goes in waves.
 const HTTP_CONCURRENCY: usize = 8;
 const WORKFLOW_SCOPE_REMEDY: &str = "This is the LOCAL gh token, not the PR: run `gh auth refresh -h github.com -s workflow` (then `gh auth status` to confirm), and try again. Retrying as-is never clears it.";
-const PICKER_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const VIEWER_LOGIN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a resolved repository answers for its checkout. Callers build a
 /// client per read, so without this every board or event refresh would spend
 /// a `gh repo view` request before the read itself.
@@ -63,7 +63,7 @@ enum ReadTransport {
     #[cfg(test)]
     Api(String),
 }
-type PickerCache<T> = Arc<AsyncMutex<Option<(tokio::time::Instant, T)>>>;
+type TimedCache<T> = Arc<AsyncMutex<Option<(tokio::time::Instant, T)>>>;
 
 #[derive(Clone, Debug)]
 pub struct GithubOptions {
@@ -77,7 +77,6 @@ pub struct GithubOptions {
     pub review_bot_summary_markers: Vec<String>,
     pub review_bot_pending_marker: Option<String>,
     pub review_bot_gate: bool,
-    pub ignored_review_repositories: Vec<String>,
     pub repo_has_ci: bool,
 }
 
@@ -94,7 +93,6 @@ impl GithubOptions {
             review_bot_summary_markers: config.review_bot.summary_marker.clone(),
             review_bot_pending_marker: config.review_bot.pending_marker.clone(),
             review_bot_gate: config.review_bot.gate,
-            ignored_review_repositories: config.github.ignored_review_repositories.clone(),
             repo_has_ci,
         }
     }
@@ -111,8 +109,7 @@ pub struct GithubClient {
     /// Turns for this client's GraphQL reads through gh.
     gh_reads: Arc<tokio::sync::Semaphore>,
     merge_requests: Arc<Mutex<HashSet<u64>>>,
-    viewer_login_cache: PickerCache<String>,
-    contributors_cache: PickerCache<Vec<Contributor>>,
+    viewer_login_cache: TimedCache<String>,
     /// The role its fetches are logged under, when not this process's.
     role: Option<&'static str>,
 }
@@ -129,7 +126,6 @@ impl GithubClient {
             gh_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHUNK_CONCURRENCY)),
             merge_requests: Arc::new(Mutex::new(HashSet::new())),
             viewer_login_cache: Arc::new(AsyncMutex::new(None)),
-            contributors_cache: Arc::new(AsyncMutex::new(None)),
             role: None,
         }
     }
@@ -170,13 +166,6 @@ impl GithubClient {
 
     pub fn cwd(&self) -> &std::path::Path {
         &self.cwd
-    }
-
-    /// Forget picker-only identity and contributor data after an explicit
-    /// user refresh. Cached GitHub query data is owned by the source layer.
-    pub async fn invalidate_picker_cache(&self) {
-        *self.viewer_login_cache.lock().await = None;
-        *self.contributors_cache.lock().await = None;
     }
 
     async fn run(
@@ -408,18 +397,6 @@ impl GithubClient {
             }
         }
         Ok(gh_reply(self.run(args, cancellation).await?))
-    }
-
-    /// One REST read of `path`, relative to the API root.
-    async fn rest_get(
-        &self,
-        path: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<ApiReply, GithubError> {
-        if let Some(reply) = self.over_http(&Call::Get(path), cancellation).await {
-            return reply;
-        }
-        Ok(gh_reply(self.run(["api", path], cancellation).await?))
     }
 
     /// The authenticated user, with the bare login as the reply's body.
@@ -823,37 +800,6 @@ impl GithubClient {
         })
     }
 
-    pub async fn fetch_review_requests(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> Result<Vec<ReviewRequestPr>, GithubError> {
-        let query = review_requests_query();
-        let out = self.graphql(query, &[], false, cancellation).await?;
-        if !out.ok {
-            return Err(out.failure());
-        }
-        let body: Value = serde_json::from_slice(&out.body)
-            .map_err(|e| GithubError::Protocol(format!("invalid review-request JSON: {e}")))?;
-        if body
-            .get("errors")
-            .is_some_and(|e| !e.is_null() && e.as_array().is_some_and(|a| !a.is_empty()))
-        {
-            return Err(GithubError::Protocol(
-                "GitHub returned partial review-request GraphQL errors".into(),
-            ));
-        }
-        let nodes = body
-            .pointer("/data/search/nodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                GithubError::Protocol("GitHub omitted review request search results".into())
-            })?;
-        Ok(nodes
-            .iter()
-            .filter_map(|node| parse_review_request(node, &self.options))
-            .collect())
-    }
-
     pub async fn view_pr(
         &self,
         branch: &str,
@@ -968,26 +914,6 @@ impl GithubClient {
         }
         serde_json::from_slice(&out.stdout)
             .map_err(|e| GithubError::Protocol(format!("unparseable gh pr list response: {e}")))
-    }
-
-    pub async fn edit_reviewers(
-        &self,
-        number: u64,
-        add: &[String],
-        remove: &[String],
-        cancellation: &CancellationToken,
-    ) -> GhActionResult {
-        if add.is_empty() && remove.is_empty() {
-            return GhActionResult::success();
-        }
-        let mut args = vec!["pr".into(), "edit".into(), number.to_string()];
-        for login in add {
-            args.extend(["--add-reviewer".into(), login.clone()]);
-        }
-        for login in remove {
-            args.extend(["--remove-reviewer".into(), login.clone()]);
-        }
-        self.write(args, cancellation).await
     }
 
     pub async fn retarget_pr_base(
@@ -1676,32 +1602,14 @@ impl GithubClient {
         )
     }
 
-    /// Top contributors intersected with authors active on the default branch
-    /// in the previous ~six months. If the recency probe fails, preserve the
-    /// contributor list rather than turning an outage into an empty picker.
-    pub async fn fetch_repo_contributors(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> Result<Vec<Contributor>, GithubError> {
-        let mut cache = self.contributors_cache.lock().await;
-        if let Some((updated_at, contributors)) = cache.as_ref()
-            && updated_at.elapsed() < PICKER_CACHE_TTL
-        {
-            return Ok(contributors.clone());
-        }
-        let contributors = self.fetch_repo_contributors_uncached(cancellation).await?;
-        *cache = Some((tokio::time::Instant::now(), contributors.clone()));
-        Ok(contributors)
-    }
-
-    /// Current authenticated login, cached with the picker contributor data.
+    /// Current authenticated login, cached for a day.
     pub async fn viewer_login(
         &self,
         cancellation: &CancellationToken,
     ) -> Result<String, GithubError> {
         let mut cache = self.viewer_login_cache.lock().await;
         if let Some((updated_at, login)) = cache.as_ref()
-            && updated_at.elapsed() < PICKER_CACHE_TTL
+            && updated_at.elapsed() < VIEWER_LOGIN_TTL
         {
             return Ok(login.clone());
         }
@@ -1717,74 +1625,6 @@ impl GithubClient {
         }
         *cache = Some((tokio::time::Instant::now(), login.clone()));
         Ok(login)
-    }
-
-    async fn fetch_repo_contributors_uncached(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> Result<Vec<Contributor>, GithubError> {
-        let repo = self.repository(cancellation).await?.as_str();
-        let contributors = self
-            .rest_get(
-                &format!("repos/{repo}/contributors?per_page=100"),
-                cancellation,
-            )
-            .await?;
-        if !contributors.ok {
-            return Err(contributors.failure());
-        }
-        let raw: Vec<Value> = serde_json::from_slice(&contributors.body)
-            .map_err(|e| GithubError::Protocol(format!("invalid contributor list: {e}")))?;
-        let since = (OffsetDateTime::now_utc() - time::Duration::days(183))
-            .format(&Rfc3339)
-            .unwrap_or_default();
-        let mut active = std::collections::HashSet::<String>::new();
-        let mut recency_ok = true;
-        for page in 1..=5 {
-            let commits = self
-                .rest_get(
-                    &format!("repos/{repo}/commits?since={since}&per_page=100&page={page}"),
-                    cancellation,
-                )
-                .await;
-            let Ok(commits) = commits else {
-                recency_ok = false;
-                break;
-            };
-            if !commits.ok {
-                recency_ok = false;
-                break;
-            }
-            let Ok(entries) = serde_json::from_slice::<Vec<Value>>(&commits.body) else {
-                recency_ok = false;
-                break;
-            };
-            let n = entries.len();
-            for entry in entries {
-                if let Some(login) = str_at(&entry, "/author/login") {
-                    active.insert(login.to_owned());
-                }
-            }
-            if n < 100 {
-                break;
-            }
-        }
-        Ok(raw
-            .into_iter()
-            .filter_map(|c| {
-                let login = str_at(&c, "/login")?;
-                if str_at(&c, "/type") == Some("Bot") || login.ends_with("[bot]") {
-                    return None;
-                }
-                if recency_ok && !active.is_empty() && !active.contains(login) {
-                    return None;
-                }
-                Some(Contributor {
-                    login: login.into(),
-                    contributions: c.get("contributions").and_then(Value::as_u64).unwrap_or(0),
-                })
-            })
-            .collect())
     }
 }
 
@@ -2208,7 +2048,6 @@ fn parse_merge_arm_probe(bytes: &[u8]) -> Result<&'static str, String> {
 const PR_FRAGMENT: &str = r#"fragment PrFields on PullRequest {
 id number url title headRefName headRefOid baseRefName mergeCommit { oid } isDraft state mergeable mergeStateStatus mergedAt closedAt reviewDecision
 reviewRequests(first:20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Team { combinedSlug } } } }
-suggestedReviewers { reviewer { login } isAuthor isCommenter }
 autoMergeRequest { enabledAt mergeMethod }
 commits(last:1) { nodes { commit { committedDate statusCheckRollup { contexts(first:50) { nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { databaseId workflow { databaseId } } } } ... on StatusContext { context state createdAt } } } } } } }
 reviewThreads(first:50) { pageInfo { hasNextPage endCursor } nodes { id isResolved } }
@@ -2867,22 +2706,6 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32,
         requested_reviewers,
-        suggested_reviewers: pr
-            .get("suggestedReviewers")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| {
-                Some(SuggestedReviewer {
-                    login: str_at(v, "/reviewer/login")?.into(),
-                    is_author: v.get("isAuthor").and_then(Value::as_bool).unwrap_or(false),
-                    is_commenter: v
-                        .get("isCommenter")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                })
-            })
-            .collect(),
         review_bot,
         auto_merge: pr
             .get("autoMergeRequest")
@@ -2948,57 +2771,6 @@ fn human_comments(pr: &Value, bot_login: &str) -> Vec<PrComment> {
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     out.truncate(10);
     out
-}
-
-fn review_requests_query() -> &'static str {
-    r#"query { search(query:"is:pr is:open review-requested:@me",type:ISSUE,first:50) { nodes { ... on PullRequest { number url title isDraft createdAt updatedAt author { login } repository { nameWithOwner } headRefName headRefOid additions deletions changedFiles reviewDecision comments { totalCount } commits(last:1) { nodes { commit { statusCheckRollup { contexts(first:50) { nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { databaseId workflow { databaseId } } } } ... on StatusContext { context state createdAt } } } } } } } } } } }"#
-}
-fn parse_review_request(v: &Value, options: &GithubOptions) -> Option<ReviewRequestPr> {
-    let repo = str_at(v, "/repository/nameWithOwner").unwrap_or_default();
-    if options
-        .ignored_review_repositories
-        .iter()
-        .any(|r| r.trim().eq_ignore_ascii_case(repo.trim()))
-    {
-        return None;
-    }
-    let checks = rollup_pr_checks(
-        v.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]),
-        &options.ignored_checks,
-        &options.review_bot_contexts,
-        v.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
-    )
-    .0;
-    Some(ReviewRequestPr {
-        number: v.get("number")?.as_u64()?,
-        url: str_at(v, "/url")?.into(),
-        title: str_at(v, "/title")?.into(),
-        repo_name_with_owner: repo.into(),
-        head_ref_name: str_at(v, "/headRefName").map(str::to_owned),
-        head_ref_oid: str_at(v, "/headRefOid").map(str::to_owned),
-        author: str_at(v, "/author/login").map(str::to_owned),
-        is_draft: v.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
-        checks: if options.repo_has_ci && checks == PrChecks::None {
-            PrChecks::Pending
-        } else {
-            checks
-        },
-        review_decision: str_at(v, "/reviewDecision")
-            .filter(|s| ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"].contains(s))
-            .map(str::to_owned),
-        additions: v.get("additions").and_then(Value::as_u64).unwrap_or(0),
-        deletions: v.get("deletions").and_then(Value::as_u64).unwrap_or(0),
-        changed_files: v.get("changedFiles").and_then(Value::as_u64).unwrap_or(0),
-        comment_count: v
-            .pointer("/comments/totalCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        created_at: str_at(v, "/createdAt").unwrap_or_default().into(),
-        updated_at: str_at(v, "/updatedAt").unwrap_or_default().into(),
-    })
 }
 
 fn is_bot(login: Option<&str>, configured: &str) -> bool {
@@ -3333,7 +3105,6 @@ mod transport_tests {
             review_bot_summary_markers: vec![],
             review_bot_pending_marker: None,
             review_bot_gate: false,
-            ignored_review_repositories: vec![],
             repo_has_ci: true,
         }
     }
@@ -3515,7 +3286,7 @@ mod transport_tests {
     /// One open PR with the given review threads, as the batched query
     /// returns it.
     fn pr_reply(threads: serde_json::Value) -> String {
-        serde_json::json!({"data":{"rateLimit":{"cost":1,"remaining":4990,"limit":5000,"resetAt":"2026-10-04T13:00:00Z"},"repository":{"wt_0":{"nodes":[{"id":"PR_node","number":17,"url":"https://github.com/acme/app/pull/17","title":"A title","headRefName":"feature/a","headRefOid":"abc1234","baseRefName":"main","isDraft":false,"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","reviewRequests":{"totalCount":1,"nodes":[{"requestedReviewer":{"__typename":"User","login":"reviewer"}}]},"suggestedReviewers":[{"reviewer":{"login":"suggested"},"isAuthor":false,"isCommenter":true}],"autoMergeRequest":null,"commits":{"nodes":[{"commit":{"committedDate":"2026-10-01T12:00:00Z","statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-10-02T12:00:00Z"}]}}}}]},"reviewThreads":{"nodes":threads},"comments":{"nodes":[{"author":{"login":"person","__typename":"User"},"body":"hello","createdAt":"2026-10-03T12:00:00Z"}]},"reviews":{"nodes":[]},"mergedAt":null,"closedAt":null}]}}}}).to_string()
+        serde_json::json!({"data":{"rateLimit":{"cost":1,"remaining":4990,"limit":5000,"resetAt":"2026-10-04T13:00:00Z"},"repository":{"wt_0":{"nodes":[{"id":"PR_node","number":17,"url":"https://github.com/acme/app/pull/17","title":"A title","headRefName":"feature/a","headRefOid":"abc1234","baseRefName":"main","isDraft":false,"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","reviewRequests":{"totalCount":1,"nodes":[{"requestedReviewer":{"__typename":"User","login":"reviewer"}}]},"autoMergeRequest":null,"commits":{"nodes":[{"commit":{"committedDate":"2026-10-01T12:00:00Z","statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-10-02T12:00:00Z"}]}}}}]},"reviewThreads":{"nodes":threads},"comments":{"nodes":[{"author":{"login":"person","__typename":"User"},"body":"hello","createdAt":"2026-10-03T12:00:00Z"}]},"reviews":{"nodes":[]},"mergedAt":null,"closedAt":null}]}}}}).to_string()
     }
 
     /// A fake gh that answers the batched query with `prs` and the thread
@@ -3559,7 +3330,6 @@ mod transport_tests {
         assert_eq!(pr.checks, PrChecks::Pass);
         assert_eq!(pr.review, PrReview::Approved);
         assert_eq!(pr.requested_reviewers, ["reviewer"]);
-        assert_eq!(pr.suggested_reviewers[0].login, "suggested");
         assert_eq!(pr.comments[0].body, "hello");
         // Authors come from the follow-up read: one person, the review bot,
         // and a deleted account that counts as neither.
@@ -4305,58 +4075,6 @@ fi"#;
         ));
     }
 
-    #[tokio::test]
-    async fn reviewer_picker_identity_and_contributors_are_cached_per_client() {
-        let dir = tempdir().unwrap();
-        let script = dir.path().join("fake-gh");
-        let calls = dir.path().join("calls.jsonl");
-        fs::write(
-            &script,
-            format!(
-                r#"#!/usr/bin/env python3
-import json, sys
-args=sys.argv[1:]
-with open({calls:?}, 'a') as f: f.write(json.dumps(args)+'\n')
-if args[:2] == ['api', 'user']:
-    print('reviewer')
-elif len(args) > 1 and args[1].startswith('repos/acme/repo/contributors'):
-    print('[{{"login":"author","contributions":7}}]')
-elif len(args) > 1 and args[1].startswith('repos/acme/repo/commits'):
-    print('[]')
-else:
-    raise SystemExit('unexpected gh args: ' + repr(args))
-"#,
-                calls = calls.to_string_lossy()
-            ),
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).unwrap();
-        let client = GithubClient::new(ProcessRunner::default(), dir.path().to_owned(), options())
-            .with_gh_program(script)
-            .with_repository(RepoSlug::parse("acme/repo").unwrap());
-        let cancellation = CancellationToken::new();
-
-        assert_eq!(
-            client.viewer_login(&cancellation).await.unwrap(),
-            "reviewer"
-        );
-        assert_eq!(
-            client.clone().viewer_login(&cancellation).await.unwrap(),
-            "reviewer"
-        );
-        let contributors = client.fetch_repo_contributors(&cancellation).await.unwrap();
-        let again = client
-            .clone()
-            .fetch_repo_contributors(&cancellation)
-            .await
-            .unwrap();
-        assert_eq!(contributors, again);
-        assert_eq!(contributors[0].login, "author");
-        assert_eq!(fs::read_to_string(calls).unwrap().lines().count(), 3);
-    }
-
     #[test]
     fn malformed_success_payload_does_not_become_empty_data() {
         let result = parse_chunk(br#"{"data":{}}"#, &["feature/a".into()], false, &options());
@@ -4726,32 +4444,6 @@ else:
     }
 
     #[test]
-    fn a_review_request_with_no_checks_yet_is_pending_where_the_repository_has_ci() {
-        let node = |contexts: Value| {
-            serde_json::json!({
-                "number": 9, "url": "https://example.test/pr/9", "title": "Review me",
-                "repository": {"nameWithOwner": "acme/app"},
-                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]}
-            })
-        };
-        let passing = serde_json::json!([{"__typename": "CheckRun", "name": "Tests", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-10-01T00:00:00Z"}]);
-        let without_ci = GithubOptions {
-            repo_has_ci: false,
-            ..options()
-        };
-        let checks = |v: Value, o: &GithubOptions| parse_review_request(&v, o).unwrap().checks;
-        assert_eq!(
-            checks(node(serde_json::json!([])), &options()),
-            PrChecks::Pending
-        );
-        assert_eq!(
-            checks(node(serde_json::json!([])), &without_ci),
-            PrChecks::None
-        );
-        assert_eq!(checks(node(passing), &options()), PrChecks::Pass);
-    }
-
-    #[test]
     fn a_full_page_of_queue_entries_is_not_the_whole_queue() {
         let chunk = |entries: usize, with_queue: bool| {
             let nodes: Vec<_> = (0..entries)
@@ -4820,13 +4512,6 @@ else:
             without_queue.matches('}').count()
         );
         assert!(!without_queue.contains("mergeQueue("));
-    }
-
-    #[test]
-    fn review_request_query_is_complete() {
-        let query = review_requests_query();
-        assert!(query.starts_with("query "));
-        assert_eq!(query.matches('{').count(), query.matches('}').count());
     }
 
     #[tokio::test]

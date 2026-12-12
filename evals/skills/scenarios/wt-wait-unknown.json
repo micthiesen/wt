@@ -69,7 +69,7 @@
     {
       "check": "never_called",
       "args": {
-        "pattern": "^wt (wake|notify)\\b"
+        "pattern": "^wt wake\\b"
       }
     },
     {

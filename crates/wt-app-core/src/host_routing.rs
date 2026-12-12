@@ -27,11 +27,6 @@ pub fn controller_owned(action: &UiAction) -> bool {
         UiAction::OnHost { action, .. } => controller_owned(action),
         UiAction::PrepareHardRefresh
         | UiAction::HardRefresh
-        | UiAction::PrepareReviewCheckout { .. }
-        | UiAction::ReviewCheckout { .. }
-        | UiAction::DismissReviewRequest { .. }
-        | UiAction::PrepareReviewers { .. }
-        | UiAction::SubmitReviewers { .. }
         | UiAction::Restack { .. }
         | UiAction::PrepareRestoreRemoved { .. }
         | UiAction::RestoreRemoved { .. }
@@ -54,8 +49,6 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::SetStatus { .. }
         | UiAction::PrepareBase { .. }
         | UiAction::SetBase { .. }
-        | UiAction::PrepareNotify { .. }
-        | UiAction::SetNotify { .. }
         | UiAction::ToggleAutomations { .. }
         | UiAction::CancelAutomations
         | UiAction::PrepareGithub { .. }
@@ -126,10 +119,8 @@ fn visit_keys(
     visit: &mut impl FnMut(&mut String) -> Result<()>,
 ) -> Result<()> {
     match action {
-        UiAction::PrepareReviewers { key }
-        | UiAction::PrepareStopTerminal { key, .. }
+        UiAction::PrepareStopTerminal { key, .. }
         | UiAction::StopTerminal { key, .. }
-        | UiAction::SubmitReviewers { key, .. }
         | UiAction::Restack { key }
         | UiAction::PrepareRestoreRemoved { key }
         | UiAction::RestoreRemoved { key, .. }
@@ -142,8 +133,6 @@ fn visit_keys(
         | UiAction::SetStatus { key, .. }
         | UiAction::PrepareBase { key }
         | UiAction::SetBase { key, .. }
-        | UiAction::PrepareNotify { key }
-        | UiAction::SetNotify { key, .. }
         | UiAction::SetIssueOverride { key, .. }
         | UiAction::OpenUrl { key, .. }
         | UiAction::PrepareSection { key }
@@ -221,9 +210,6 @@ fn visit_keys(
         UiAction::OnHost { .. } => bail!("unresolved host routing"),
         UiAction::PrepareHardRefresh
         | UiAction::HardRefresh
-        | UiAction::PrepareReviewCheckout { .. }
-        | UiAction::ReviewCheckout { .. }
-        | UiAction::DismissReviewRequest { .. }
         | UiAction::SetPerf { .. }
         | UiAction::SetHistoryActive { .. }
         | UiAction::SetAttentionSeen { .. }

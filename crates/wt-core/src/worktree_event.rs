@@ -274,8 +274,6 @@ pub enum WatchChange {
     /// The worktree's session was sent its prompt; the event's
     /// `unconfirmed` says when nothing proved it arrived.
     Woken,
-    /// The person was told.
-    Notified,
     Cancelled,
     /// wt gave it up; the event's `reason` says why.
     Dropped,
@@ -345,7 +343,7 @@ pub fn owed_sentence(kind: &WorktreeEventKind) -> Option<String> {
 impl WatchChange {
     /// Whether this is something wt did about a met watch.
     pub const fn is_action(self) -> bool {
-        matches!(self, Self::ClearedGate | Self::Woken | Self::Notified)
+        matches!(self, Self::ClearedGate | Self::Woken)
     }
 }
 
@@ -597,15 +595,11 @@ impl WatchWords {
 /// what is waited for.
 pub fn watch_set_words(then: &[String], what: &str) -> WatchWords {
     let does = |action: &str| then.iter().any(|known| known == action);
-    let (headline, after) = match (does("unblock"), does("notify"), does("wake")) {
-        (true, true, true) => ("gate clears", Some("then tells you and wakes the session")),
-        (true, true, false) => ("gate clears", Some("then tells you")),
-        (true, false, true) => ("gate clears", Some("then wakes the session")),
-        (true, false, false) => ("gate clears", None),
-        (false, true, true) => ("will tell you and wake the session", None),
-        (false, true, false) => ("will tell you", None),
-        (false, false, true) => ("will wake the session", None),
-        (false, false, false) => {
+    let (headline, after) = match (does("unblock"), does("wake")) {
+        (true, true) => ("gate clears", Some("then wakes the session")),
+        (true, false) => ("gate clears", None),
+        (false, true) => ("will wake the session", None),
+        (false, false) => {
             return WatchWords {
                 headline: "waiting".into(),
                 about: format!("for {what}"),
@@ -627,7 +621,6 @@ pub fn watch_set_words(then: &[String], what: &str) -> WatchWords {
 pub fn watch_fired_words(done: &[WatchChange], unconfirmed: bool, what: &str) -> WatchWords {
     let did: Vec<&str> = [
         (WatchChange::ClearedGate, "cleared the gate"),
-        (WatchChange::Notified, "told you"),
         (WatchChange::Woken, "woke the session"),
     ]
     .into_iter()
@@ -914,18 +907,13 @@ mod tests {
             words(&["wake"], "check flag=go"),
             "will wake the session when check flag=go"
         );
-        assert_eq!(words(&["notify"], "merged"), "will tell you when merged");
-        assert_eq!(
-            words(&["notify", "wake"], "01:01 tomorrow"),
-            "will tell you and wake the session at 01:01 tomorrow"
-        );
         assert_eq!(
             words(&["unblock", "wake"], "#3806 in production"),
             "gate clears when #3806 in production, then wakes the session"
         );
         assert_eq!(
-            words(&["unblock", "notify", "teleport", "wake"], "merged"),
-            "gate clears when merged, then tells you and wakes the session"
+            words(&["unblock", "teleport", "wake"], "merged"),
+            "gate clears when merged, then wakes the session"
         );
         assert_eq!(words(&["unblock"], "17:00"), "gate clears at 17:00");
         // Nothing this build knows: only what is waited for.
@@ -935,7 +923,7 @@ mod tests {
 
     #[test]
     fn what_wt_did_reads_as_one_sentence() {
-        use WatchChange::{ClearedGate, Notified, Woken};
+        use WatchChange::{ClearedGate, Woken};
         let words =
             |done: &[WatchChange], unsure, what| watch_fired_words(done, unsure, what).sentence();
         assert_eq!(words(&[Woken], false, "23:08"), "woke the session at 23:08");
@@ -943,7 +931,6 @@ mod tests {
             words(&[Woken], false, "check flag=go"),
             "woke the session: check flag=go held"
         );
-        assert_eq!(words(&[Notified], false, "merged"), "told you: merged");
         assert_eq!(
             words(&[ClearedGate], false, "check flag=go"),
             "cleared the gate: check flag=go held"
@@ -951,10 +938,6 @@ mod tests {
         assert_eq!(
             words(&[ClearedGate, Woken], false, "merged and check up for 10m"),
             "cleared the gate and woke the session: merged and check up for 10m held"
-        );
-        assert_eq!(
-            words(&[ClearedGate, Notified, Woken], false, "merged"),
-            "cleared the gate, told you and woke the session: merged"
         );
         assert_eq!(
             words(&[Woken], true, "merged"),
@@ -1010,7 +993,7 @@ mod tests {
 
     #[test]
     fn one_watch_folds_to_when_it_was_set_and_what_wt_did() {
-        use WatchChange::{Cancelled, ClearedGate, Dropped, Held, Notified, Set, Woken};
+        use WatchChange::{Cancelled, ClearedGate, Dropped, Held, Set, Woken};
         const HOUR: u64 = 3_600_000;
         // A wake delivered after the work landed records the step that
         // came due instead of "woken": that line says it held, here and
@@ -1164,21 +1147,21 @@ mod tests {
         assert_eq!(
             shape(&[
                 at(0, watch("a", Held, "merged")),
-                at(1, watch("b", Notified, "merged"))
+                at(1, watch("b", Woken, "merged"))
             ]),
             "eF"
         );
         assert_eq!(
             shape(&[
                 at(0, watch("", Held, "merged")),
-                at(1, watch("", Notified, "ready"))
+                at(1, watch("", Woken, "ready"))
             ]),
             "eF"
         );
         assert_eq!(
             shape(&[
                 at(0, watch("", Held, "merged")),
-                at(1, watch("", Notified, "merged"))
+                at(1, watch("", Woken, "merged"))
             ]),
             "-F"
         );
@@ -1187,7 +1170,7 @@ mod tests {
             shape(&[
                 at(0, watch("a", Held, "merged")),
                 at(1, status(Some("x"))),
-                at(HOUR, watch("a", Notified, "merged")),
+                at(HOUR, watch("a", Woken, "merged")),
             ]),
             "-eF"
         );
@@ -1195,11 +1178,11 @@ mod tests {
 
     #[test]
     fn a_watch_that_fires_as_soon_as_it_is_set_is_one_line() {
-        use WatchChange::{Held, Notified, Set};
+        use WatchChange::{Held, Set, Woken};
         let instant = [
             at(0, watch("a", Set, "17:00")),
             at(1_000, watch("a", Held, "17:00")),
-            at(2_000, watch("a", Notified, "17:00")),
+            at(2_000, watch("a", Woken, "17:00")),
         ];
         assert_eq!(shape(&instant), "--F");
         assert!(fired(&instant)[0].just_set);
@@ -1207,7 +1190,7 @@ mod tests {
         let waited = [
             at(0, watch("a", Set, "17:00")),
             at(WATCH_JUST_SET_MS + 1, watch("a", Held, "17:00")),
-            at(WATCH_JUST_SET_MS + 2, watch("a", Notified, "17:00")),
+            at(WATCH_JUST_SET_MS + 2, watch("a", Woken, "17:00")),
         ];
         assert_eq!(shape(&waited), "e-F");
         assert!(!fired(&waited)[0].just_set);
@@ -1216,7 +1199,7 @@ mod tests {
             at(0, watch("a", Set, "17:00")),
             at(1, status(None)),
             at(1_000, watch("a", Held, "17:00")),
-            at(2_000, watch("a", Notified, "17:00")),
+            at(2_000, watch("a", Woken, "17:00")),
         ];
         assert_eq!(shape(&between), "ee-F");
     }

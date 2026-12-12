@@ -31,13 +31,9 @@ fn watch(conditions: &[&str]) -> Watch {
         created_at_ms: NOON,
         utc_offset_minutes: 0,
         when: conditions.iter().map(|arg| cond(arg)).collect(),
-        then: WatchActions {
-            notify: Some(String::new()),
-            ..WatchActions::default()
-        },
+        then: WatchActions::default(),
         met_at_ms: None,
         last_error: None,
-        owner_gone: false,
         extra: Map::new(),
     }
 }
@@ -721,7 +717,7 @@ fn what_a_met_watch_did_reads_from_the_day_it_was_met() {
 }
 
 #[test]
-fn only_a_wake_still_owed_to_a_live_worktree_wakes_its_owner() {
+fn only_a_wake_still_owed_wakes_its_owner() {
     let mut watch = watch(&["#3806:production", "09:00"]);
     assert!(!watch.wakes_owner());
     watch.then.wake = Some("\nRun the smoke test.\nThen report.".into());
@@ -734,9 +730,6 @@ fn only_a_wake_still_owed_to_a_live_worktree_wakes_its_owner() {
     watch.then.unblock = Some("the release".into());
     assert!(watch.wakes_owner());
     watch.then.wake = None;
-    assert!(!watch.wakes_owner());
-    watch.then.wake = Some("Report.".into());
-    watch.owner_gone = true;
     assert!(!watch.wakes_owner());
 }
 
@@ -788,10 +781,10 @@ fn a_record_round_trips_with_keys_this_build_does_not_know() {
 
     let minimal: Watch = serde_json::from_value(json!({
         "id": "a", "slug": "one", "by": "human", "createdAtMs": 1,
-        "when": [{"cond": "merged"}], "then": {"notify": ""}
+        "when": [{"cond": "merged"}], "then": {"wake": ""}
     }))
     .unwrap();
-    assert!(minimal.then.notify_only() && !minimal.is_met());
+    assert!(minimal.then.remaining().eq([WatchAction::Wake]) && !minimal.is_met());
     // No recorded incarnation is the worktree that has none, not any
     // worktree that later takes the slug.
     assert!(minimal.owned_by(None) && !minimal.owned_by(Some("any")));
@@ -799,7 +792,7 @@ fn a_record_round_trips_with_keys_this_build_does_not_know() {
         serde_json::to_value(&minimal).unwrap(),
         json!({
             "id": "a", "slug": "one", "by": "human", "createdAtMs": 1, "utcOffsetMinutes": 0,
-            "when": [{"cond": "merged"}], "then": {"notify": ""}
+            "when": [{"cond": "merged"}], "then": {"wake": ""}
         })
     );
 }
@@ -1117,84 +1110,10 @@ fn only_pending_watches_ask_for_facts() {
 }
 
 #[test]
-fn a_notify_watch_outlives_its_landed_owner_on_the_landing_commit() {
-    let landed = OwnerRemoval {
-        landed: true,
-        landing_commit: Some("0123abcdef"),
-    };
-    let own = watch(&["merged", "production+1h", "other:gone"]);
-    let kept = own.without_owner(landed, NOON).unwrap();
-    assert!(kept.owner_gone);
-    assert!(kept.when[0].latched);
-    assert_eq!(kept.when[0].first_held_at_ms, Some(NOON));
-    assert_eq!(
-        kept.when[1].cond,
-        Condition::Commit {
-            oid: "0123abcdef".into(),
-            stage: VerifyStage::Production
-        }
-    );
-    assert_eq!(kept.when[1].delay, Delay::from_ms(HOUR_MS));
-    assert_eq!(kept.when[2], own.when[2]);
-    assert_eq!(
-        kept.without_owner(
-            OwnerRemoval {
-                landed: false,
-                landing_commit: None
-            },
-            NOON
-        ),
-        Ok(kept.clone())
-    );
-    // With no row left, the latched condition still holds.
-    let facts = WatchFacts {
-        rows: [("other".to_owned(), RowFacts::default())].into(),
-        commits: [(("0123abcdef".to_owned(), VerifyStage::Production), true)].into(),
-        ..WatchFacts::default()
-    };
-    let mut kept = kept;
-    assert!(!pass(&mut kept, &facts, NOON).met);
-    assert!(pass(&mut kept, &facts, NOON + HOUR_MS).met);
-
-    let no_commit = OwnerRemoval {
-        landed: true,
-        landing_commit: None,
-    };
-    assert!(watch(&["merged"]).without_owner(no_commit, NOON).is_ok());
-    assert!(
-        own.without_owner(no_commit, NOON)
-            .unwrap_err()
-            .contains("no landing commit")
-    );
-    let unlanded = OwnerRemoval {
-        landed: false,
-        landing_commit: Some("0123abcdef"),
-    };
-    assert!(
-        own.without_owner(unlanded, NOON)
-            .unwrap_err()
-            .contains("before landing")
-    );
-    assert!(
-        watch(&["green"])
-            .without_owner(landed, NOON)
-            .unwrap_err()
-            .contains("green")
-    );
-    let mut wakes = watch(&["merged"]);
-    wakes.then.wake = Some("test it".into());
-    assert!(wakes.without_owner(landed, NOON).is_err());
-}
-
-#[test]
 fn actions_are_keyed_and_removed_one_at_a_time() {
     assert_eq!(
         action_key("abc234", WatchAction::Unblock),
         "wt.watch:abc234:unblock"
-    );
-    assert_eq!(
-        action_key("abc234", WatchAction::Notify),
-        "wt.watch:abc234:notify"
     );
     assert_eq!(
         action_key("abc234", WatchAction::Wake),
@@ -1205,7 +1124,7 @@ fn actions_are_keyed_and_removed_one_at_a_time() {
         wake: Some("go".into()),
         ..WatchActions::default()
     };
-    assert!(!then.notify_only() && !then.is_empty());
+    assert!(!then.is_empty());
     assert_eq!(then.take(WatchAction::Unblock).as_deref(), Some("gate"));
     assert_eq!(then.take(WatchAction::Unblock), None);
     assert_eq!(then.get(WatchAction::Wake), Some("go"));
@@ -1228,55 +1147,6 @@ fn civil_dates_invert_across_eras_and_leap_days() {
             (year, month, day)
         );
     }
-}
-
-/// The engine remembers a row's landing commit only while it runs. A watch
-/// that carries the commit goes on after a restart between the landing and
-/// the worktree's removal.
-#[test]
-fn a_stamped_landing_commit_outlives_the_process_that_saw_the_landing() {
-    let mut tells = watch(&["merged", "production+1h"]);
-    assert!(tells.follows_own_landing());
-    assert!(!watch(&["merged", "green"]).follows_own_landing());
-    let stamp = WatchStamps {
-        landing_commit: Some("0123abcdef".into()),
-        ..WatchStamps::new(&tells.id)
-    };
-    assert!(!stamp.is_empty());
-    assert!(stamp.apply(&mut tells).changed);
-    assert!(!stamp.apply(&mut tells).changed);
-    assert_eq!(tells.landing_commit(), Some("0123abcdef"));
-
-    // Through the store and back, as a new process reads it.
-    let restarted: Watch = serde_json::from_value(serde_json::to_value(&tells).unwrap()).unwrap();
-    let unknown = OwnerRemoval {
-        landed: true,
-        landing_commit: None,
-    };
-    let kept = restarted.without_owner(unknown, NOON).unwrap();
-    assert_eq!(
-        kept.when[1].cond,
-        Condition::Commit {
-            oid: "0123abcdef".into(),
-            stage: VerifyStage::Production
-        }
-    );
-    // What this process read itself is newer than the stamp.
-    let seen = OwnerRemoval {
-        landed: true,
-        landing_commit: Some("fedcba9876"),
-    };
-    assert_eq!(
-        restarted.without_owner(seen, NOON).unwrap().when[1].cond,
-        Condition::Commit {
-            oid: "fedcba9876".into(),
-            stage: VerifyStage::Production
-        }
-    );
-    assert_eq!(
-        watch(&["production"]).without_owner(unknown, NOON),
-        Err("its worktree was removed and no landing commit is known".into())
-    );
 }
 
 #[test]

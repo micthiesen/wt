@@ -102,9 +102,9 @@ run    = "answer-guide"
 ## Watches
 
 A watch is a worktree waiting
-for conditions and owing up to three actions once they all hold: clear its
-merge gate (`wt status --until`), tell the person (`wt notify`), wake its
-session (`wt wake`, `--then`); `wt wake --help` has the condition
+for conditions and owing up to two actions once they all hold: clear its
+merge gate (`wt status --until`) and wake its session (`wt wake`,
+`--then`); `wt wake --help` has the condition
 grammar. Watches are not a second scheduler. They run
 through this engine under one implicit rule, id `wt.watch`, trigger
 `watch.met`, run `builtin:watch`, settle 0. The rule always exists, so the
@@ -121,15 +121,15 @@ its own process and without storing a watch, so it never reaches this engine.
   probes. Those reads run beside the loop and only while a pending watch
   needs them; a fact that has not arrived or whose read failed is unknown,
   and unknown never holds. A watch is met once, durably, and never un-met.
-- **One fire per action**, keyed `wt.watch:<id>:unblock`, `:notify`, `:wake`,
+- **One fire per action**, keyed `wt.watch:<id>:unblock` and `:wake`,
   so several watches on one worktree never replace each other in the queue
   and a retry never repeats an action that already ran. The ledger is the
   record: when an action's fire has ended it is removed from the watch, and a
   watch that owes nothing is deleted. A crash between the two is healed on
   the next pass.
-- **What waits for what.** Clearing the gate and telling the person need
-  nothing from the session, so they run while it is busy and need no
-  eligible row; a notify-only watch outlives a landed worktree. Waking is a
+- **What waits for what.** Clearing the gate needs nothing from the
+  session, so it runs while the session is busy and needs no eligible row.
+  Waking is a
   prompt: it comes after the same watch has cleared its gate, waits only
   while the session cannot take typed input (a question, a session still
   starting, an unknown state; see *Quiescence* below), so a session running
@@ -153,11 +153,11 @@ its own process and without storing a watch, so it never reaches this engine.
   cleanup until `wt done` closes it or sets it again.
 - **Late and missed.** A fire carries the instant a watch set for a time
   alone was due, so a delivery more than 2 minutes after it says when it was
-  due and how late it is (the wake prompt and the notification body). When
+  due and how late it is in the wake prompt. When
   the engine finds that more than 5 minutes passed since watches were last
   judged (the earlier engine's queue report at start, its own last pass after
   a sleep), it raises one attention warning listing the timed watches due in
-  that gap that fire now (one warning per gap, however many engines run) and sends it to `[notify] command` when one is set. See
+  that gap that fire now (one warning per gap, however many engines run). See
   [`[service] keep_awake`](configuration.md#service).
 - **Exempt from the breaker and from cancellation.** A global pause, a
   paused worktree and `Ctrl+Shift+A` hold watch fires and never consume their
@@ -284,7 +284,7 @@ on  = "status.needs_human"
 run = "builtin:notify"
 ```
 
-- `builtin:close-issue` — close the worktree's attached GitHub issue as completed once its branch lands (requires `on = "wt.merged"`; merges via GitHub and via wt look identical to the level condition; one rule max — a second would just race the first). The issue is the `--gh <n>` secondary id, or a `GH-<n>` primary slug id on repos without a tracker; a merged worktree with neither simply never fires. This is the deliberate replacement for GitHub's PR-body `Closes #N` keywords on repos whose feature PRs merge into a non-default branch (e.g. `staging`), where those keywords never fire — and where they do fire, losing the race is fine: failures ("already closed", anything else) are logged as advisory and never retried. A successful close narrates on the ATTENTION feed rather than the firehose (and toasts): it is the one builtin that writes to a system outside wt, where wt's undo doesn't reach and where the board shows nothing. Four deviations from the standard pipeline, all following from "it never touches the worktree and a merge can't un-happen": it also fires for stack members (see the trigger table), it bypasses quiescence entirely, it's breaker-exempt like `builtin:notify` (closing an issue doesn't clear the merged condition — only cleanup does), and its queued intent survives the row's death — the issue number is frozen into the fire at evaluation, so a clean that razes the worktree before delivery (a restack pre-clean, or a manual `c` inside the settle window) doesn't lose the close. Detaching the issue while the row is still alive, or pausing the worktree, still cancels a queued close; a merge that happens entirely while wt's engine isn't running and whose worktree is also cleaned before the next launch is the one case nothing can observe. Each landing closes its issue at most once: the fire is keyed by the worktree's branch as well as its PR, so a landing first seen through trunk containment and later through the merged PR (or the reverse, as when the PR drops out of the snapshot) does not close an issue a human reopened in between. A follow-up landed through `wt next` is on a new branch and closes the issue again. To keep an open issue across a partial landing, detach it with `wt issue <slug> --clear-gh` before the branch lands (this also cancels a queued close); a `GH-<n>` slug cannot be detached, so pause that worktree's automations instead (`Ctrl+A`). Both are per worktree; nothing global is paused.
+- `builtin:close-issue` — close the worktree's attached GitHub issue as completed once its branch lands (requires `on = "wt.merged"`; merges via GitHub and via wt look identical to the level condition; one rule max — a second would just race the first). The issue is the `--gh <n>` secondary id, or a `GH-<n>` primary slug id on repos without a tracker; a merged worktree with neither simply never fires. This is the deliberate replacement for GitHub's PR-body `Closes #N` keywords on repos whose feature PRs merge into a non-default branch (e.g. `staging`), where those keywords never fire — and where they do fire, losing the race is fine: failures ("already closed", anything else) are logged as advisory and never retried. A successful close narrates on the attention feed (and toasts), where other builtins' successes reach only the log: it is the one builtin that writes to a system outside wt, where wt's undo doesn't reach and where the board shows nothing. Four deviations from the standard pipeline, all following from "it never touches the worktree and a merge can't un-happen": it also fires for stack members (see the trigger table), it bypasses quiescence entirely, it's breaker-exempt like `builtin:notify` (closing an issue doesn't clear the merged condition — only cleanup does), and its queued intent survives the row's death — the issue number is frozen into the fire at evaluation, so a clean that razes the worktree before delivery (a restack pre-clean, or a manual `c` inside the settle window) doesn't lose the close. Detaching the issue while the row is still alive, or pausing the worktree, still cancels a queued close; a merge that happens entirely while wt's engine isn't running and whose worktree is also cleaned before the next launch is the one case nothing can observe. Each landing closes its issue at most once: the fire is keyed by the worktree's branch as well as its PR, so a landing first seen through trunk containment and later through the merged PR (or the reverse, as when the PR drops out of the snapshot) does not close an issue a human reopened in between. A follow-up landed through `wt next` is on a new branch and closes the issue again. To keep an open issue across a partial landing, detach it with `wt issue <slug> --clear-gh` before the branch lands (this also cancels a queued close); a `GH-<n>` slug cannot be detached, so pause that worktree's automations instead (`Ctrl+A`). Both are per worktree; nothing global is paused.
 
 ```toml
 [[automations]]
@@ -299,7 +299,7 @@ run = "builtin:close-issue"
 
   **It confirms the merge against GitHub before deleting, and declines otherwise.** The fire carries the branch and the PR number it claims merged, frozen at evaluation. Dispatch requires a successful `gh pr list --state all --head <branch> --json number,state` response containing that exact PR in `MERGED` state. If the fire had no PR number (the board had not read that branch when it landed), a successful empty result, or a merged PR whose head is the tip Git proved landed, confirms it; any open PR, or PRs that do not include one merged at that tip, block deletion. A failed request is not evidence of absence, so it defers as above rather than decline. This second check protects an effect wt cannot undo: **GitHub closes any open PR whose head ref disappears, and files no close event explaining it.** The fire key is `{rule}:merged:{slug}:{pr|local}`, scoped to the slug and PR number rather than the branch name, with `{rule}:landed:{slug}:{branch}:{created}` beside it on every merged fire: once the landing key is handled, the same landing seen again through the other sighting (with its PR or as `local`) does not fire, while a second numbered PR from the branch does. So the branch and PR number frozen into the fire and the dispatch-time GitHub check above are what stop a previous landing from authorizing deletion of a replacement branch.
 
-  It is the second builtin that writes OUTSIDE wt, so it inherits close-issue's whole shape and for identical reasons: it fires for stack members too, bypasses quiescence, is breaker-exempt (deleting a branch cannot clear the merged condition — only cleanup does), survives the row's death because the branch name is frozen onto the fire at evaluation, and narrates a success on the ATTENTION feed rather than the firehose. The native evaluator gives these external runs frozen inputs so they can finish after the row disappears; a post-merge run that *does* touch the worktree must not join this path.
+  It is the second builtin that writes OUTSIDE wt, so it inherits close-issue's whole shape and for identical reasons: it fires for stack members too, bypasses quiescence, is breaker-exempt (deleting a branch cannot clear the merged condition — only cleanup does), survives the row's death because the branch name is frozen onto the fire at evaluation, and narrates a success on the attention feed. The native evaluator gives these external runs frozen inputs so they can finish after the row disappears; a post-merge run that *does* touch the worktree must not join this path.
 
 ### Post-merge runs that leave the repository
 

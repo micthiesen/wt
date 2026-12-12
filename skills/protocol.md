@@ -56,8 +56,8 @@ refuses what it can check and says what to do instead; bare `wt status` and
   background where the harness can, else with `--timeout 9m` under a
   10-minute foreground cap, again on exit 124.
 - What outlives the session is
-  `wt wake <condition>... -m "<what to do then>"`, then end the turn; "tell
-  me when X" is `wt notify`. Never sleep or poll.
+  `wt wake <condition>... -m "<what to do then>"`, then end the turn; for
+  "tell me when X", the note says what to tell them. Never sleep or poll.
 - Conditions are one argument each and all must hold: a time (`3h`); this
   worktree's `merged`, `production`, `green`, `settled` (checks finished),
   `reviewed`, `evicted`; `pr:3806:production`; `wt:<slug>:merged`;

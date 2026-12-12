@@ -286,7 +286,7 @@ fn observe_comments(
 
 #[derive(Default)]
 struct TransitionTracker {
-    /// This process's own section moves, which belong on the activity feed.
+    /// This process's own section moves, which belong only in the log.
     own_section_writes: wt_app_core::context::SectionWrites,
     statuses: Option<BTreeMap<String, Option<String>>>,
     sections: Option<BTreeMap<String, Option<String>>>,
@@ -656,7 +656,6 @@ mod tests {
             review: wt_github::PrReview::None,
             review_requests: 0,
             requested_reviewers: vec![],
-            suggested_reviewers: vec![],
             review_bot: None,
             auto_merge: None,
             comments,
@@ -808,7 +807,7 @@ mod tests {
             statuses: [("ENG-1".into(), "Review".into())].into(),
         });
         tracker.dev_status(&[dev(true)], &BTreeSet::from(["one"]));
-        // The issue's move is narrated to all activity; it mirrors the row's
+        // The issue's move is narrated to the log; it mirrors the row's
         // tracker badge, so it does not interrupt.
         assert!(
             tracker

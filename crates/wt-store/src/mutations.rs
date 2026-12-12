@@ -12,8 +12,8 @@ use serde_json::{Map, Number, Value, json};
 use wt_core::{MergeArm, WorktreeEventKind};
 
 use crate::{
-    GuideRecord, MergeEdge, RemovedWorktree, ReviewRequestDismissal, Store, StoreError,
-    TitleSource, TitleWrite, WorkStatusRecord, WorkStatusWrite, WtState,
+    GuideRecord, MergeEdge, RemovedWorktree, Store, StoreError, TitleSource, TitleWrite,
+    WorkStatusRecord, WorkStatusWrite, WtState,
 };
 
 const GROUP_INBOX: &str = "\0inbox";
@@ -32,7 +32,6 @@ const REMEMBERED_SECTIONS_MAX: usize = 32;
 const MERGE_ARM: &str = "mergeArm";
 const REMOVED_MAX_ENTRIES: usize = 30;
 const REMOVED_MAX_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1000;
-const MAX_REVIEW_REQUEST_DISMISSALS: usize = 200;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,7 +86,6 @@ pub(crate) fn empty_state() -> WtState {
         "automationsPaused": false,
         "attentionSeenTs": 0,
         "removed": [],
-        "reviewRequestDismissals": [],
         "branchTips": {},
         "edges": []
     })
@@ -106,7 +104,6 @@ pub(crate) fn normalize_state(value: Value) -> WtState {
         ("foldedSections", json!([])),
         ("pausedStacks", json!([])),
         ("removed", json!([])),
-        ("reviewRequestDismissals", json!([])),
         ("branchTips", json!({})),
         ("edges", json!([])),
     ] {
@@ -395,19 +392,6 @@ impl Store {
             .collect();
         entries.sort_by(|a, b| b.removed_at.cmp(&a.removed_at));
         Ok(entries)
-    }
-
-    pub fn read_review_request_dismissals(
-        &mut self,
-    ) -> Result<Vec<ReviewRequestDismissal>, StoreError> {
-        let state = self.read_wt_state()?;
-        Ok(state
-            .get("reviewRequestDismissals")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flat_map(|items| items.iter())
-            .filter_map(|item| serde_json::from_value(item.clone()).ok())
-            .collect())
     }
 
     pub fn is_section_folded(&mut self, section_key: &str) -> Result<bool, StoreError> {
@@ -2011,33 +1995,6 @@ impl Store {
         })
     }
 
-    pub fn add_review_request_dismissal(
-        &mut self,
-        dismissal: &ReviewRequestDismissal,
-    ) -> Result<(), StoreError> {
-        let mut dismissal = serde_json::to_value(dismissal)?;
-        self.mutate_wt_state(|state| {
-            let dismissals = array_mut(state, "reviewRequestDismissals");
-            if let Some(previous) = dismissals
-                .iter()
-                .find(|existing| existing.get("url") == dismissal.get("url"))
-            {
-                preserve_unknown_fields(
-                    Some(previous),
-                    &mut dismissal,
-                    &["url", "updatedAt", "dismissedAt"],
-                );
-            }
-            dismissals.retain(|existing| existing.get("url") != dismissal.get("url"));
-            dismissals.push(dismissal);
-            if dismissals.len() > MAX_REVIEW_REQUEST_DISMISSALS {
-                let remove = dismissals.len() - MAX_REVIEW_REQUEST_DISMISSALS;
-                dismissals.drain(0..remove);
-            }
-            Ok(((), true))
-        })
-    }
-
     pub fn toggle_global_automations_paused(&mut self, now_ms: i64) -> Result<bool, StoreError> {
         Ok(self
             .toggle_global_automations_paused_seen(None, now_ms)?
@@ -2389,7 +2346,6 @@ impl Store {
                     previous.filter(|_| incoming.work.is_none()),
                 );
                 crate::owed::move_to_removed(state, &mut next);
-                crate::watches::owner_removed(state, &next, now_ms);
                 by_slug.insert(incoming.slug.clone(), Value::Object(next));
             }
             let cutoff = now_ms.saturating_sub(REMOVED_MAX_AGE_MS);

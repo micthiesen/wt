@@ -571,7 +571,7 @@ mod tests {
             "headRefName": "feature/one", "baseRefName": "main", "title": "A PR",
             "isDraft": false, "state": "OPEN", "checks": checks, "failedChecks": ["tests"],
             "review": "pending", "reviewRequests": 0, "requestedReviewers": [],
-            "suggestedReviewers": [], "comments": [], "unresolvedThreads": 0,
+            "comments": [], "unresolvedThreads": 0,
             "unresolvedThreadsTotal": 0
         }))
         .unwrap()

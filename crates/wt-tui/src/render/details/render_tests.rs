@@ -120,7 +120,6 @@ fn the_pane_reads_the_same_at_every_width_and_scrolls_to_its_end() {
             at("\u{f10c} merged"),
             at("\u{f468} before merge"),
             at("clears when"),
-            at("tells you when"),
             at("Won't rebase cleanly"),
         ];
         assert!(order.is_sorted(), "{order:?}\n{}", lines.join("\n"));
@@ -205,13 +204,6 @@ fn the_pane_orders_header_note_facts_then_what_is_owed() {
         OwedState::Waiting,
         "Look. STEPS: 1. open /health",
     )];
-    waiting.watches = vec![WatchView {
-        id: "tell44".into(),
-        by: "human".into(),
-        conditions: vec![waits("merged", "merged", WatchTruth::NotYet)],
-        actions: vec![WatchActionKind::Notify],
-        ..Default::default()
-    }];
     let lines = screen(waiting, 70, 40);
     let at = |needle: &str| {
         lines
@@ -228,19 +220,8 @@ fn the_pane_orders_header_note_facts_then_what_is_owed() {
         at("feature/eng-12"),
         at("\u{f10c} staging"),
         at("1. open /health"),
-        at("tells you when"),
     ];
     assert!(order.is_sorted(), "{order:?}\n{}", lines.join("\n"));
-    // A row with no saved status still shows what it waits for.
-    let mut bare = row();
-    bare.work = None;
-    bare.watches = vec![WatchView {
-        actions: vec![WatchActionKind::Notify],
-        conditions: vec![waits("ready", "ready", WatchTruth::NotYet)],
-        ..Default::default()
-    }];
-    let lines = screen(bare, 70, 40);
-    assert!(find(&lines, "tells you when").contains("ready"));
 }
 
 /// The cells each link covers, by URL, in screen order.

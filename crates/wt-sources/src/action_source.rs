@@ -1251,22 +1251,6 @@ fn compose(
     }
     data.attention
         .retain(|line| !matches!(line.event, FeedEvent::Action { .. }));
-    for event in &tracker.attention {
-        if !data.activity.iter().any(|line| {
-            line.at_ms == event.at_ms && line.source == event.source && line.text == event.text
-        }) {
-            data.activity.push(wt_board::ActivityLine {
-                id: None,
-                at_ms: event.at_ms,
-                level: "INFO".into(),
-                channel: "attention".into(),
-                source: event.source.clone(),
-                text: event.text.clone(),
-                event: Some(event.event.clone()),
-                folded: 0,
-            });
-        }
-    }
     data.attention.extend(tracker.attention.iter().cloned());
     wt_app_core::feeds::bound_feeds(&mut data);
     data.pending_views.extend(tracker.pending.views());

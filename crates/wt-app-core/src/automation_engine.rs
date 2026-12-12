@@ -2105,7 +2105,7 @@ fn cost_class(
     if is_wake(fire) {
         return CostClass::Heavy;
     }
-    // A watch's other actions write a gate or send a notification.
+    // A watch's other action writes a gate.
     if fire.watch.is_some() {
         return CostClass::Light;
     }
@@ -3593,7 +3593,7 @@ mod tests {
         let rows = [row()];
         let context = watching(
             ["aaaaaa", "bbbbbb", "cccccc"]
-                .map(|id| met(id, &[(WatchAction::Notify, "")]))
+                .map(|id| met(id, &[(WatchAction::Unblock, "")]))
                 .to_vec(),
         );
         let (requirements, quiescence, activity) =
@@ -3623,7 +3623,7 @@ mod tests {
         assert_eq!(delivered, ["aaaaaa", "bbbbbb", "cccccc"]);
         let snapshot = ledger.snapshot().await.unwrap();
         for id in &delivered {
-            assert!(snapshot.has_handled(&action_key(id, WatchAction::Notify), start + 3));
+            assert!(snapshot.has_handled(&action_key(id, WatchAction::Unblock), start + 3));
         }
         assert!(engine.queued().is_empty());
     }
@@ -3645,7 +3645,7 @@ mod tests {
         let rows = [named("held"), named("kept")];
         let wake = |id: &str, slug: &str| MetWatch {
             slug: slug.into(),
-            ..met(id, &[(WatchAction::Notify, "")])
+            ..met(id, &[(WatchAction::Unblock, "")])
         };
         let start = now_ms();
         let pause = wt_core::GlobalPause {
@@ -3703,13 +3703,13 @@ mod tests {
         let rows = [row()];
         let context = watching(vec![met(
             "aaaaaa",
-            &[(WatchAction::Notify, ""), (WatchAction::Wake, "go")],
+            &[(WatchAction::Unblock, ""), (WatchAction::Wake, "go")],
         )]);
         let (requirements, activity) = (BTreeMap::new(), RuntimeActivity::default());
         let busy = busy_session();
         let start = now_ms();
         let keys =
-            [WatchAction::Notify, WatchAction::Wake].map(|action| action_key("aaaaaa", action));
+            [WatchAction::Unblock, WatchAction::Wake].map(|action| action_key("aaaaaa", action));
 
         let mut paused = input(&[], &rows, &context, &requirements, &busy, &activity, start);
         paused.globally_paused = true;
@@ -3718,8 +3718,8 @@ mod tests {
         let snapshot = ledger.snapshot().await.unwrap();
         assert!(keys.iter().all(|key| !snapshot.has_handled(key, start)));
 
-        // Resumed: the notification goes out although the session is busy,
-        // and the wake waits for it.
+        // Resumed: the gate clears although the session is busy, and the
+        // wake waits for it.
         let tick = engine
             .tick(input(
                 &[],
@@ -3738,6 +3738,20 @@ mod tests {
             .finish(&tick.claims[0], DONE, start + 1)
             .await
             .unwrap();
+        let context = watching(vec![met("aaaaaa", &[(WatchAction::Wake, "go")])]);
+        let tick = engine
+            .tick(input(
+                &[],
+                &rows,
+                &context,
+                &requirements,
+                &busy,
+                &activity,
+                start + 1,
+            ))
+            .await
+            .unwrap();
+        assert!(tick.claims.is_empty());
         let queued = engine.queued();
         assert_eq!(queued.len(), 1);
         assert_eq!(
@@ -4268,7 +4282,7 @@ mod tests {
         let ledger = AutomationLedger::new(dir.path().join("automations.json"));
         let mut engine = AutomationEngine::new(ledger.clone(), CancellationToken::new());
         let rows = [row()];
-        let context = watching(vec![met("aaaaaa", &[(WatchAction::Notify, "")])]);
+        let context = watching(vec![met("aaaaaa", &[(WatchAction::Unblock, "")])]);
         let (requirements, quiescence, activity) =
             (BTreeMap::new(), BTreeMap::new(), RuntimeActivity::default());
         let start = now_ms();
@@ -4303,7 +4317,7 @@ mod tests {
             tick.settled_watches,
             [SettledWatch {
                 id: "aaaaaa".into(),
-                action: WatchAction::Notify,
+                action: WatchAction::Unblock,
                 landing: wt_core::OwnerLanding::NotLanded,
                 unconfirmed: false,
             }]

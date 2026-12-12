@@ -38,7 +38,7 @@ pub(super) fn row_lines(row: &BoardRow, model: &Model, width: usize) -> Vec<Line
     }
 
     // What the row owes follows its facts, in full: the pane scrolls.
-    let owes = owes_block_with(row, times, width, model.details_expanded);
+    let owes = owes_block(row, times, width);
     if !owes.is_empty() {
         if lines.last().is_some_and(|line| line.width() > 0) {
             lines.push(Line::default());

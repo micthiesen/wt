@@ -838,16 +838,6 @@ async fn a_pending_wake_keeps_its_worktree_until_removal_is_forced() {
             .collect()
     };
     let later = &targets[0];
-    // Telling the person outlives the worktree, so it holds nothing back.
-    watch(
-        "later",
-        wt_core::watch::WatchActions {
-            notify: Some(String::new()),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
     for landed in [false, true] {
         let hazards = service
             .removal_hazards(later, landed, &cancellation)

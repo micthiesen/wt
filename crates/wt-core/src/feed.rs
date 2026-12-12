@@ -1,4 +1,4 @@
-//! What the attention and activity feeds say, as data rather than strings.
+//! What the attention feed and the app log say, as data rather than strings.
 //!
 //! A producer builds a [`FeedEvent`]; the log line's text is derived from it
 //! ([`FeedEvent::text`]) and the event itself rides along as JSON, so the

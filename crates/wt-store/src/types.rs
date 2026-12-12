@@ -386,16 +386,6 @@ pub struct RemovedWorktree {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReviewRequestDismissal {
-    pub url: String,
-    pub updated_at: String,
-    pub dismissed_at: String,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct MergeEdge {
     pub from: String,
     pub to: String,

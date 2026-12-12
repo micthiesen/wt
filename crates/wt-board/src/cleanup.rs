@@ -876,7 +876,7 @@ pub fn checkout_hold_reason(row: &BoardRow, landing_required: bool) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GitPresentation, LandingKind, OwedView, WatchActionKind, WorkPresentation};
+    use crate::{GitPresentation, LandingKind, OwedView, WorkPresentation};
     use wt_core::{OwedKind, OwedState, WorkState};
 
     fn landed(slug: &str) -> BoardRow {
@@ -1264,13 +1264,6 @@ mod tests {
         assert_eq!(keep_reason(&gated), None);
         gated.owes[0].wakes = true;
         assert_eq!(keep_reason(&gated).as_deref(), Some("still owes: QA"));
-        let mut telling = landed("telling");
-        telling.watches = vec![crate::WatchView {
-            id: "abc234".into(),
-            actions: vec![WatchActionKind::Notify],
-            ..Default::default()
-        }];
-        assert_eq!(keep_reason(&telling), None);
     }
 
     #[test]

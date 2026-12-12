@@ -33,7 +33,6 @@ pub(super) fn sections() -> Vec<(&'static str, Shape, BTreeSet<String>)> {
             keys::<EnvironmentConfig>(),
         ),
         ("checks", Array, keys::<CheckConfig>()),
-        ("notify", Table, keys::<NotifyConfig>()),
         ("history", Table, keys::<HistoryConfig>()),
         ("lifecycle", Table, keys::<LifecycleConfig>()),
         ("dev_server", Table, keys::<DevServerConfig>()),

@@ -321,16 +321,15 @@ def main():
         ) + "\n[lifecycle]\ndestroy_command = " + json.dumps(shlex.join([sys.executable, str(hook)])) + "\n")
     feed_log = app_logs / "wt-native.fixture.log"
 
-    def append_feed(text, channel="activity"):
+    def append_feed(text):
         record = dict(timestamp=datetime.now(timezone.utc).isoformat(), level="INFO",
-                      target="fixture", fields=dict(message=text, event_channel=channel))
+                      target="fixture", fields=dict(message=text, event_channel="attention"))
         with feed_log.open("a") as stream:
             stream.write(json.dumps(record) + "\n")
 
     if args.feeds:
         # Use contiguous glyphs: Ratatui may skip blank cells with cursor moves.
-        append_feed("Retained-attention-fixture", "attention")
-        append_feed("Retained-activity-fixture")
+        append_feed("Retained-attention-fixture")
     tools = root / "tools"
     tools.mkdir()
     delay = root / "delay-git"
@@ -494,11 +493,9 @@ def main():
         idle_clock_frames = assert_idle_frames(idle_screen, bytes(capture[before:]))
         if args.feeds:
             wait_for(lambda _: b"Retained-attention-fixture" in capture)
-            os.write(master, b'"')
-            wait_for(lambda data: b"Retained-activity-fixture" in data)
-            append_feed("Live-log-fixture")
-            wait_for(lambda data: b"Live-log-fixture" in data)
-            os.write(master, b'"x')
+            append_feed("Live-attention-fixture")
+            wait_for(lambda data: b"Live-attention-fixture" in data)
+            os.write(master, b"x")
 
             def seen_persisted():
                 with sqlite3.connect(f"file:{root / 'state/wt.sqlite'}?mode=ro", uri=True) as state:

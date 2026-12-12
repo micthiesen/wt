@@ -660,7 +660,7 @@ mod tests {
                 "headRefName": "feature/one", "baseRefName": "main", "mergeCommitOid": null,
                 "title": "Feature", "isDraft": draft, "state": "OPEN",
                 "checks": "pass", "failedChecks": [], "review": "none",
-                "reviewRequests": 0, "requestedReviewers": [], "suggestedReviewers": [],
+                "reviewRequests": 0, "requestedReviewers": [],
                 "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
             }))
             .unwrap()

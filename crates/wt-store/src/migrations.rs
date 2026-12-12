@@ -1,6 +1,6 @@
 use serde_json::{Map, Number, Value};
 
-pub const CURRENT_WT_STATE_VERSION: u64 = 18;
+pub const CURRENT_WT_STATE_VERSION: u64 = 19;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MigrationOutcome {
@@ -53,13 +53,10 @@ pub fn migrate_wt_state(raw: Value) -> MigrationOutcome {
                     .entry("remoteLayouts")
                     .or_insert_with(|| Value::Object(Map::new()));
             }
-            16 => {
-                value
-                    .entry("reviewRequestDismissals")
-                    .or_insert_with(|| Value::Array(Vec::new()));
-            }
-            // v4-v14, v17 and v18 are compatibility boundaries with no data
-            // transform. Their version steps still matter for downgrade
+            19 => drop_notify_watches(&mut value),
+            // v4-v14 and v16-v18 are compatibility boundaries with no data
+            // transform (v16 added review-request dismissals, which wt no
+            // longer reads). Their version steps still matter for downgrade
             // detection, just as they do in the original TypeScript chain.
             // v18: sections are explicit. The host adopts them once
             // (`explicitSections`); a v17 binary writing this state would
@@ -76,6 +73,25 @@ pub fn migrate_wt_state(raw: Value) -> MigrationOutcome {
         from,
         to: CURRENT_WT_STATE_VERSION,
     }
+}
+
+/// Watches lost their `notify` action. One that does nothing else is
+/// cancelled; the rest keep their other actions.
+fn drop_notify_watches(state: &mut Map<String, Value>) {
+    let Some(watches) = state.get_mut("watches").and_then(Value::as_array_mut) else {
+        return;
+    };
+    watches.retain_mut(|watch| {
+        let Some(then) = watch.get_mut("then").and_then(Value::as_object_mut) else {
+            return true;
+        };
+        if then.remove("notify").is_none() {
+            return true;
+        }
+        ["unblock", "wake"]
+            .iter()
+            .any(|action| then.get(*action).is_some_and(|text| !text.is_null()))
+    });
 }
 
 fn as_object_or_empty(value: Value) -> Map<String, Value> {

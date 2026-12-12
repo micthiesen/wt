@@ -315,7 +315,6 @@ fn wtstate_migrations_preserve_unknown_fields_and_do_not_downgrade() {
     assert_eq!(migrated.value["version"], CURRENT_WT_STATE_VERSION);
     assert_eq!(migrated.value["slugs"]["task"]["future"], 7);
     assert_eq!(migrated.value["futureRoot"]["value"], "kept");
-    assert_eq!(migrated.value["reviewRequestDismissals"], json!([]));
 
     let newer = json!({"version": 22, "future": {"field": true}});
     let result = migrate_wt_state(newer.clone());
@@ -342,7 +341,6 @@ fn a_legacy_payload_gains_every_collection_and_keeps_what_it_had() {
     assert_eq!(migrated.value["attentionSeenTs"], 0);
     assert_eq!(migrated.value["edges"], json!([]));
     assert_eq!(migrated.value["remoteLayouts"], json!({}));
-    assert_eq!(migrated.value["reviewRequestDismissals"], json!([]));
     let kept = migrate_wt_state(json!({
         "version": 1,
         "attentionSeenTs": 5,
@@ -389,7 +387,6 @@ fn first_read_migrates_old_payload_once_but_preserves_newer_payloads() {
     )
     .unwrap();
     assert_eq!(migrated["version"], CURRENT_WT_STATE_VERSION);
-    assert_eq!(migrated["reviewRequestDismissals"], json!([]));
     assert_eq!(migrated["unknown"]["x"], 1);
 
     let newer = r#"{"version":99,"unknownFuture":{"keep":true}}"#;
@@ -426,7 +423,6 @@ fn reading_the_state_migrates_only_an_older_payload_and_only_when_writable() {
 
     let state = store.read_wt_state().unwrap();
     assert_eq!(state["version"], CURRENT_WT_STATE_VERSION);
-    assert_eq!(state["reviewRequestDismissals"], json!([]));
     assert_eq!(state["unknown"]["x"], 1);
     let stored: serde_json::Value =
         serde_json::from_str(&store.read_repository_state_json().unwrap().unwrap()).unwrap();
@@ -625,19 +621,12 @@ fn typed_record_updates_keep_unknown_nested_fields() {
         extra: Map::new(),
     };
     store.set_merge_edge(&edge).unwrap();
-    store
-        .add_review_request_dismissal(&crate::ReviewRequestDismissal {
-            url: "https://example.test/pr/1".to_owned(),
-            updated_at: "new".to_owned(),
-            dismissed_at: "new".to_owned(),
-            extra: Map::new(),
-        })
-        .unwrap();
 
     let state: serde_json::Value =
         serde_json::from_str(&store.read_repository_state_json().unwrap().unwrap()).unwrap();
     assert_eq!(state["slugs"]["task"]["examined"]["futureExamined"], 1);
     assert_eq!(state["edges"][0]["futureEdge"], 2);
+    // A key no build reads any more stays as written.
     assert_eq!(state["reviewRequestDismissals"][0]["futureDismissal"], 3);
 }
 

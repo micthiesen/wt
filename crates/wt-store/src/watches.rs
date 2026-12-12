@@ -12,12 +12,12 @@ use serde_json::{Map, Value};
 use wt_core::{
     OwedRecord, OwnerLanding, WatchChange, WorktreeEventKind,
     watch::{
-        Condition, OwnerRemoval, WATCHES_MAX, WATCHES_PER_SLUG_MAX, Watch, WatchAction,
-        WatchActions, WatchCondition, WatchStamps,
+        Condition, WATCHES_MAX, WATCHES_PER_SLUG_MAX, Watch, WatchAction, WatchActions,
+        WatchCondition, WatchStamps,
     },
 };
 
-use crate::{RemovedWorktree, Store, StoreError, WakeCompletion, WtState, events::EventLog};
+use crate::{Store, StoreError, WakeCompletion, WtState, events::EventLog};
 
 const KEY: &str = "watches";
 const ID_ALPHABET: &[u8; 32] = b"abcdefghjkmnopqrstuvwxyz23456789";
@@ -59,8 +59,6 @@ pub enum WatchRefusal {
     GateChanged {
         current: Option<String>,
     },
-    /// The worktree the setter saw is not the one that has the slug now.
-    OwnerChanged,
     /// This exact watch is already pending.
     AlreadySet {
         watch: Box<Watch>,
@@ -86,7 +84,6 @@ impl std::fmt::Display for WatchRefusal {
             Self::GateChanged {
                 current: Some(current),
             } => write!(f, "the gate now reads: {current}"),
-            Self::OwnerChanged => f.write_str("the worktree was removed or created again"),
             Self::AlreadySet { watch } => write!(f, "watch {} already waits for that", watch.id),
         }
     }
@@ -101,8 +98,6 @@ pub enum MoveRefusal {
     Met,
     /// The watch clears a gate; what clears a gate is set with its status.
     ClearsGate,
-    /// The watch wakes no session.
-    NoWake,
 }
 
 impl std::fmt::Display for MoveRefusal {
@@ -110,7 +105,6 @@ impl std::fmt::Display for MoveRefusal {
         f.write_str(match self {
             Self::Met => "its conditions have held and its wake is being delivered",
             Self::ClearsGate => "it clears a gate, which wt status --until sets",
-            Self::NoWake => "it wakes no session",
         })
     }
 }
@@ -154,29 +148,9 @@ impl Store {
         new: NewWatch,
         now_ms: i64,
     ) -> Result<Result<Watch, WatchRefusal>, StoreError> {
-        self.add_watch_checked(new, now_ms, None)
-    }
-
-    /// Set a watch from a menu that showed the worktree as `incarnation`
-    /// (its `createdAt`). Refused when the slug names another worktree now.
-    pub fn add_watch_seen(
-        &mut self,
-        new: NewWatch,
-        now_ms: i64,
-        incarnation: Option<&str>,
-    ) -> Result<Result<Watch, WatchRefusal>, StoreError> {
-        self.add_watch_checked(new, now_ms, Some(incarnation))
-    }
-
-    fn add_watch_checked(
-        &mut self,
-        new: NewWatch,
-        now_ms: i64,
-        seen: Option<Option<&str>>,
-    ) -> Result<Result<Watch, WatchRefusal>, StoreError> {
         let candidates = candidate_ids()?;
         self.mutate_wt_state_logged(|state, log| {
-            let set = insert_watch(state, log, new, now_ms, seen, &candidates)?;
+            let set = insert_watch(state, log, new, now_ms, &candidates)?;
             let changed = set.is_ok();
             Ok((set, changed))
         })
@@ -210,8 +184,6 @@ impl Store {
             };
             let refusal = if watch.then.unblock.is_some() {
                 Some(MoveRefusal::ClearsGate)
-            } else if !watch.wakes_owner() {
-                Some(MoveRefusal::NoWake)
             } else if watch.is_met() {
                 Some(MoveRefusal::Met)
             } else {
@@ -277,36 +249,6 @@ impl Store {
         })
     }
 
-    /// Cancel one watch from a menu that showed it on the worktree
-    /// `incarnation` names, set by `by`. `None` when that watch is no longer
-    /// there to cancel: it fired, was cancelled, or its slug names another
-    /// worktree now. Recorded as cancelled by the person.
-    pub fn cancel_watch_seen(
-        &mut self,
-        id: &str,
-        slug: &str,
-        by: &str,
-        incarnation: Option<&str>,
-    ) -> Result<Option<Watch>, StoreError> {
-        self.mutate_wt_state_logged(|state, log| {
-            if created_at(state, slug) != incarnation {
-                return Ok((None, false));
-            }
-            let removed = remove_where(state, |entry| {
-                text(entry, "id") == Some(id)
-                    && text(entry, "slug") == Some(slug)
-                    && text(entry, "by") == Some(by)
-            });
-            let cancelled = removed.first().and_then(read);
-            crate::owed::forget_kept(state, cancelled.iter().map(|watch| watch.id.as_str()));
-            log.best_effort(|log| match &cancelled {
-                Some(watch) => record(log, watch, WatchChange::Cancelled, None, None),
-                None => Ok(()),
-            });
-            Ok((cancelled, !removed.is_empty()))
-        })
-    }
-
     /// Store what evaluations found. Writes only when a record changes, and
     /// returns whether it wrote. A watch met by this call gets its history
     /// event here, once.
@@ -346,12 +288,14 @@ impl Store {
 
     /// Record that one action of a watch is done: it is no longer owed, and
     /// a watch that owes nothing more is deleted. Returns whether the action
-    /// was still owed, so a second call changes nothing.
-    ///
-    /// A wake completed here closes on delivery whatever its worktree has
-    /// landed. Whoever delivers a wake uses [`Self::complete_wake`], which
-    /// keeps it owed after landing.
-    pub fn complete_action(&mut self, id: &str, action: WatchAction) -> Result<bool, StoreError> {
+    /// was still owed, so a second call changes nothing. A wake completed
+    /// here closes whatever its worktree has landed.
+    #[cfg(test)]
+    pub(crate) fn complete_action(
+        &mut self,
+        id: &str,
+        action: WatchAction,
+    ) -> Result<bool, StoreError> {
         Ok(self.finish_action(id, action, false, None)? != WakeCompletion::NotOwed)
     }
 
@@ -403,9 +347,7 @@ impl Store {
                     crate::owed::kept_due_since(state, &watch.id)
                         .map_or(now_ms, |since| since.min(now_ms))
                 });
-            // A watch that outlived its worktree has no row left to owe it.
             let step = due_at_ms
-                .filter(|_| !watch.owner_gone)
                 .and_then(|due_at_ms| OwedRecord::from_wake(&watch, due_at_ms, unconfirmed));
             let Some(text) = watch.then.take(action) else {
                 return Ok((WakeCompletion::NotOwed, false));
@@ -423,7 +365,6 @@ impl Store {
             }
             let change = match action {
                 WatchAction::Unblock => WatchChange::ClearedGate,
-                WatchAction::Notify => WatchChange::Notified,
                 WatchAction::Wake => WatchChange::Woken,
             };
             let Some(step) = step else {
@@ -512,14 +453,9 @@ impl Store {
 
     /// Settle the watches whose worktree is gone. `live` maps every live
     /// worktree's slug to its `createdAt` and must come from a confirmed
-    /// inventory: a slug missing from it is treated as removed.
-    /// `landing_commits` gives, per removed slug, the commit that carried
-    /// its work onto the base branch, where one is known.
-    ///
-    /// A watch that only tells the person outlives an owner whose removal
-    /// record says it landed, with its own-row conditions rewritten onto the
-    /// landing commit. Every other ownerless watch is dropped, with a
-    /// history event saying why. Returns the dropped watches.
+    /// inventory: a slug missing from it is treated as removed. Every
+    /// ownerless watch is dropped, with a history event. Returns the dropped
+    /// watches.
     ///
     /// A due step whose worktree is gone moves onto that worktree's removal
     /// record, where it can still be closed; with no such record retained
@@ -527,47 +463,23 @@ impl Store {
     pub fn drop_orphans(
         &mut self,
         live: &BTreeMap<String, Option<String>>,
-        landing_commits: &BTreeMap<String, String>,
-        now_ms: i64,
     ) -> Result<Vec<Watch>, StoreError> {
         self.mutate_wt_state_logged(|state, log| {
-            let removed: Vec<RemovedWorktree> = state
-                .get("removed")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
-                .collect();
             let mut dropped = Vec::new();
             let mut changed = false;
             let mut kept = Vec::new();
             for entry in entries(state) {
                 let orphan = read(entry).filter(|watch| {
-                    !watch.owner_gone
-                        && !live
-                            .get(&watch.slug)
-                            .is_some_and(|created_at| watch.owned_by(created_at.as_deref()))
+                    !live
+                        .get(&watch.slug)
+                        .is_some_and(|created_at| watch.owned_by(created_at.as_deref()))
                 });
                 let Some(watch) = orphan else {
                     kept.push(entry.clone());
                     continue;
                 };
                 changed = true;
-                // A record older than the watch is an earlier incarnation's.
-                let landed = removed.iter().any(|record| {
-                    record.slug == watch.slug
-                        && wt_core::parse_iso_millis(&record.removed_at)
-                            .is_some_and(|removed_at| removed_at >= watch.created_at_ms)
-                        && crate::is_merged_removal(record)
-                });
-                let removal = OwnerRemoval {
-                    landed,
-                    landing_commit: landing_commits.get(&watch.slug).map(String::as_str),
-                };
-                match watch.without_owner(removal, now_ms) {
-                    Ok(next) => kept.push(serde_json::to_value(&next)?),
-                    Err(reason) => dropped.push((watch, reason)),
-                }
+                dropped.push(watch);
             }
             if changed {
                 *entries_mut(state) = kept;
@@ -579,18 +491,17 @@ impl Store {
                 dropped
                     .iter()
                     // The slug's history now belongs to a later worktree.
-                    .filter(|(watch, _)| !live.contains_key(&watch.slug))
-                    .try_for_each(|(watch, reason)| {
+                    .filter(|watch| !live.contains_key(&watch.slug))
+                    .try_for_each(|watch| {
                         record(
                             log,
                             watch,
                             WatchChange::Dropped,
                             None,
-                            Some(reason.as_str()),
+                            Some("its worktree was removed"),
                         )
                     })
             });
-            let dropped = dropped.into_iter().map(|(watch, _)| watch).collect();
             Ok((dropped, changed))
         })
     }
@@ -623,17 +534,15 @@ pub(crate) fn wake_pending(state: &WtState, id: &str) -> bool {
 }
 
 /// Add a watch to `state` after every check [`Store::add_watch`] makes; the
-/// one place a watch is created. `seen` is the incarnation a menu showed,
-/// when the watch comes from one. Nothing is written when it refuses.
+/// one place a watch is created. Nothing is written when it refuses.
 pub(crate) fn insert_watch(
     state: &mut WtState,
     log: &EventLog<'_>,
     new: NewWatch,
     now_ms: i64,
-    seen: Option<Option<&str>>,
     candidates: &[String],
 ) -> Result<Result<Watch, WatchRefusal>, StoreError> {
-    insert_watch_marked(state, log, new, now_ms, seen, candidates, false)
+    insert_watch_marked(state, log, new, now_ms, candidates, false)
 }
 
 /// [`insert_watch`] for a wake that stays owed once delivered whatever its
@@ -643,7 +552,6 @@ pub(crate) fn insert_watch_marked(
     log: &EventLog<'_>,
     mut new: NewWatch,
     now_ms: i64,
-    seen: Option<Option<&str>>,
     candidates: &[String],
     owed_on_delivery: bool,
 ) -> Result<Result<Watch, WatchRefusal>, StoreError> {
@@ -653,11 +561,6 @@ pub(crate) fn insert_watch_marked(
     }
     if new.then.is_empty() {
         return refuse(WatchRefusal::NoActions);
-    }
-    if let Some(incarnation) = seen
-        && created_at(state, &new.slug) != incarnation
-    {
-        return refuse(WatchRefusal::OwnerChanged);
     }
     if new.then.unblock.is_some() && new.then.wake.is_none() {
         new.then.wake = entries(state)
@@ -670,7 +573,6 @@ pub(crate) fn insert_watch_marked(
     let same = entries(state).iter().filter_map(read).find(|watch| {
         watch.slug == new.slug
             && watch.by == new.by
-            && !watch.owner_gone
             && watch.owned_by(incarnation)
             && watch.then == new.then
             && watch
@@ -726,7 +628,6 @@ pub(crate) fn insert_watch_marked(
         then: new.then,
         met_at_ms: None,
         last_error: None,
-        owner_gone: false,
         extra: Map::new(),
     };
     watch.set_before_release(new.before_release);
@@ -747,35 +648,6 @@ pub(crate) fn insert_watch_marked(
         record(log, &watch, WatchChange::Set, Some(&watch.by), None)
     });
     Ok(Ok(watch))
-}
-
-/// A removal is being recorded. When its record says the branch landed, the
-/// owner's own `merged` conditions are held for good, so they stay true once
-/// the row that showed it is gone.
-pub(crate) fn owner_removed(state: &mut WtState, record: &Map<String, Value>, now_ms: i64) {
-    let Ok(record) = serde_json::from_value::<RemovedWorktree>(Value::Object(record.clone()))
-    else {
-        return;
-    };
-    if !crate::is_merged_removal(&record) {
-        return;
-    }
-    let incarnation = created_at(state, &record.slug).map(str::to_owned);
-    let removed_at = wt_core::parse_iso_millis(&record.removed_at);
-    for entry in stored_mut(state) {
-        let Some(mut watch) = read(entry).filter(|watch| {
-            watch.slug == record.slug
-                && watch.owned_by(incarnation.as_deref())
-                && removed_at.is_none_or(|removed_at| removed_at >= watch.created_at_ms)
-        }) else {
-            continue;
-        };
-        if watch.latch_own_merged(now_ms)
-            && let Ok(next) = serde_json::to_value(&watch)
-        {
-            *entry = next;
-        }
-    }
 }
 
 /// A worktree's status was written: its gate read `previous` and now reads
@@ -895,15 +767,6 @@ fn record_event(
     reason: Option<&str>,
     unconfirmed: bool,
 ) -> Result<(), StoreError> {
-    // The slug may name a new worktree by now; an outlived owner's watch is
-    // not part of that one's history.
-    if watch.owner_gone
-        && log
-            .lifecycle(&watch.slug)?
-            .is_some_and(|latest| !latest.removed)
-    {
-        return Ok(());
-    }
     log.append(
         &watch.slug,
         &WorktreeEventKind::Watch {

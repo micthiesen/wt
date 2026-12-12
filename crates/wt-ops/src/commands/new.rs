@@ -256,7 +256,7 @@ pub struct InstallWorkerArgs {
 /// Install one worktree's dependencies as the body of its install action.
 /// At most a few installs run on the machine at once (see
 /// `wt_lifecycle::slots::DEPENDENCY_INSTALLS`); the rest wait here, and say
-/// so in the action's log and the activity feed. Exits with the package
+/// so in the action's log and the app log. Exits with the package
 /// manager's status.
 pub async fn run_install_worker(ctx: &AppContext, args: &InstallWorkerArgs) -> Result<i32> {
     let rows = ctx.repository.inventory(&ctx.cancellation).await?;

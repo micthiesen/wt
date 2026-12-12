@@ -60,14 +60,6 @@ pub struct ReviewBotStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SuggestedReviewer {
-    pub login: String,
-    pub is_author: bool,
-    pub is_commenter: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PrComment {
     pub author: String,
     pub body: String,
@@ -145,7 +137,6 @@ pub struct PullRequest {
     pub review: PrReview,
     pub review_requests: u32,
     pub requested_reviewers: Vec<String>,
-    pub suggested_reviewers: Vec<SuggestedReviewer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_bot: Option<ReviewBotStatus>,
     pub auto_merge: Option<AutoMerge>,
@@ -266,7 +257,6 @@ mod coverage_tests {
                     "review": "none",
                     "reviewRequests": 0,
                     "requestedReviewers": [],
-                    "suggestedReviewers": [],
                     "comments": [],
                     "unresolvedThreads": 0,
                     "unresolvedThreadsTotal": 0
@@ -286,29 +276,6 @@ mod coverage_tests {
         assert!(matches!(data.covered_pr("feature"), CoveredPr::Present(_)));
         assert!(matches!(data.covered_pr("new-branch"), CoveredPr::Absent));
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewRequestPr {
-    pub number: u64,
-    pub url: String,
-    pub title: String,
-    pub repo_name_with_owner: String,
-    pub head_ref_name: Option<String>,
-    /// Immutable commit identity for safe checkout of a review request.
-    #[serde(default)]
-    pub head_ref_oid: Option<String>,
-    pub author: Option<String>,
-    pub is_draft: bool,
-    pub checks: PrChecks,
-    pub review_decision: Option<String>,
-    pub additions: u64,
-    pub deletions: u64,
-    pub changed_files: u64,
-    pub comment_count: u64,
-    pub created_at: String,
-    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,13 +360,6 @@ impl GhActionResult {
     pub fn is_ok(&self) -> bool {
         self.ok
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Contributor {
-    pub login: String,
-    pub contributions: u64,
 }
 
 #[derive(Debug, Error)]

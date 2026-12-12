@@ -1,4 +1,4 @@
-//! One feed line (the attention and activity panes) from a [`FeedEvent`].
+//! One line of the attention feed from a [`FeedEvent`].
 //!
 //! Three columns that cannot go ragged: a dim time, the line's kind glyph
 //! then the worktree's two-character ID, as the list draws a row's prefix
@@ -890,21 +890,6 @@ pub(crate) fn fold_key<'a>(
     }
 }
 
-/// What makes two lines of all activity the same report: the same words
-/// from the same source, except that every origin fetch is one routine
-/// fact. All activity keeps each state an MCP rule, a deploy probe or a
-/// credential went through.
-pub(crate) fn activity_fold_key<'a>(
-    event: &FeedEvent,
-    source: &'a str,
-    text: &'a str,
-) -> (&'a str, &'a str) {
-    match event {
-        FeedEvent::OriginFetched { .. } => (source, "origin fetched"),
-        _ => (source, text),
-    }
-}
-
 /// One entry of a feed, ready to lay out.
 pub(crate) struct FeedEntry<'a> {
     pub time: String,
@@ -990,7 +975,7 @@ impl FeedLayout {
 
     /// The entry's rows: one, or for a failure or an ask that does not fit,
     /// its text continued on indented rows below.
-    pub(crate) fn lines(&self, entry: &FeedEntry<'_>, may_wrap: bool) -> Vec<Line<'static>> {
+    pub(crate) fn lines(&self, entry: &FeedEntry<'_>) -> Vec<Line<'static>> {
         let shown = shown(entry.event, entry.label);
         let who = worktree_name(entry.row, entry.id, entry.label);
         let id = match who {
@@ -1025,7 +1010,7 @@ impl FeedLayout {
         tokens.extend(shown.facts);
         // An entry that wraps shows every word: a fact that does not fit
         // its row starts the next one whole, rather than being cut.
-        let wrapping = may_wrap && wraps(entry.event);
+        let wrapping = wraps(entry.event);
         let indent = CONTINUATION.min(self.width - 1);
         let rest = self.width.saturating_sub(indent).max(1);
         let mut lines = Vec::new();
@@ -1184,21 +1169,11 @@ pub(crate) fn fold_repeats<T>(
     lines: &[T],
     key: impl Fn(&T) -> (&str, &str),
 ) -> Vec<(usize, usize)> {
-    fold_counted(lines, key, |_| 1)
-}
-
-/// [`fold_repeats`] over lines that may each stand for several reports
-/// already (`reports`), as all activity's folded fetches do.
-pub(crate) fn fold_counted<T>(
-    lines: &[T],
-    key: impl Fn(&T) -> (&str, &str),
-    reports: impl Fn(&T) -> usize,
-) -> Vec<(usize, usize)> {
     let mut entries: Vec<Option<(usize, usize)>> = Vec::with_capacity(lines.len());
     let mut latest: HashMap<&str, usize> = HashMap::new();
     for (index, line) in lines.iter().enumerate() {
         let (source, text) = key(line);
-        let mut repeats = reports(line);
+        let mut repeats = 1;
         if let Some(&at) = latest.get(source)
             && let Some((previous, count)) = entries[at]
             && key(&lines[previous]).1 == text

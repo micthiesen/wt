@@ -706,8 +706,6 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::PrepareCreate { .. } => "prepare worktree creation",
         A::PrepareRemove { .. } => "prepare worktree removal",
         A::PrepareGithub { .. } => "prepare GitHub action",
-        A::PrepareReviewers { .. } => "prepare reviewer picker",
-        A::PrepareReviewCheckout { .. } => "prepare review checkout",
         A::PrepareRestoreRemoved { .. } => "prepare worktree restore",
         A::PrepareHardRefresh => "prepare cache refresh",
         A::PrepareActions { .. } => "prepare action palette",
@@ -716,8 +714,6 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::PrepareDeleteSection { .. } => "prepare section delete",
         A::PrepareStatus { .. } => "prepare status picker",
         A::PrepareBase { .. } => "prepare fork base picker",
-        A::PrepareNotify { .. } => "prepare notify picker",
-        A::SetNotify { .. } => "save notification",
         A::PrepareSessions { .. } => "prepare session picker",
         A::DiscoverSessions { .. } => "discover sessions",
         A::ReadPullRequest { .. } => "read pull request",
@@ -745,9 +741,6 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::GithubMarkReady { .. } => "mark pull request ready",
         A::GithubSetAutoMerge { .. } => "change pull request auto-merge",
         A::GithubShip { .. } => "ship pull request",
-        A::SubmitReviewers { .. } => "request reviewers",
-        A::DismissReviewRequest { .. } => "dismiss review request",
-        A::ReviewCheckout { .. } => "check out review",
         A::RestoreRemoved { .. } => "restore worktree",
         A::Restack { .. } => "restack",
         A::KillAction { .. } => "stop action",
@@ -783,7 +776,6 @@ fn action_pr(action: &wt_tui::UiAction) -> Option<u64> {
         A::GithubMarkReady { pin, .. }
         | A::GithubSetAutoMerge { pin, .. }
         | A::GithubShip { pin, .. } => pin.as_ref().map(|pin| pin.number),
-        A::SubmitReviewers { pr_number, .. } => Some(*pr_number),
         _ => None,
     }
 }
@@ -818,8 +810,6 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::SetIssueOverride { key, .. }
         | A::SetBase { key, .. }
         | A::PrepareBase { key }
-        | A::SetNotify { key, .. }
-        | A::PrepareNotify { key }
         | A::EnterHarness { key, .. }
         | A::PrepareHarnesses { key }
         | A::StopTerminal { key, .. }
@@ -829,8 +819,6 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::GithubShip { key, .. }
         | A::GithubFailedChecks { key }
         | A::PrepareGithub { key, .. }
-        | A::SubmitReviewers { key, .. }
-        | A::PrepareReviewers { key }
         | A::Restack { key }
         | A::RestoreRemoved { key, .. }
         | A::PrepareRestoreRemoved { key }
@@ -877,9 +865,6 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
                 units => Some(format!("{} stacks", units.len())),
             };
         }
-        A::ReviewCheckout { branch, .. } | A::PrepareReviewCheckout { branch, .. } => {
-            return Some(branch.clone());
-        }
         A::OpenSlotEditor { target } => return Some(slot_label(target).to_owned()),
         // Section keys, URLs, inputs and device controls name no checkout.
         A::PrepareCreate { .. }
@@ -893,7 +878,6 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::SetPerf { .. }
         | A::OpenLink { .. }
         | A::PerfInvestigate { .. }
-        | A::DismissReviewRequest { .. }
         | A::KillAction { .. }
         | A::FoldSection { .. }
         | A::PrepareSection { .. }
@@ -1287,11 +1271,6 @@ fn sanitize_reply(mut reply: UiReply) -> UiReply {
     if let Some(modal) = &mut reply.modal {
         let clean = wt_core::sanitize_terminal_text;
         match modal {
-            wt_tui::UiModal::Reviewers { candidates, .. } => {
-                for option in candidates {
-                    option.label = wt_core::sanitize_terminal_text(&option.label);
-                }
-            }
             wt_tui::UiModal::Confirm { title, lines, .. }
             | wt_tui::UiModal::Log { title, lines, .. } => {
                 *title = clean(title);

@@ -140,7 +140,7 @@ impl UpdateRestarts {
         })
     }
 
-    /// Record what one restart did: a restart on the activity feed, a
+    /// Record what one restart did: a restart in the log, a
     /// failure once on the attention feed, a kept session only in the log
     /// (its settle time starts again), an error once while it lasts.
     pub(crate) fn finish(&mut self, due: Due, outcome: Result<UpdateRestart, String>, now_ms: i64) {

@@ -612,11 +612,11 @@ fn show_event(
         } => {
             use wt_core::WatchChange as Change;
             // The headline and the first metadata read as one phrase:
-            // "will wake the session  at 05:00PM", "told you  merged".
+            // "will wake the session  at 05:00PM", "woke the session  merged".
             let words = match change {
                 Change::Set => Some(wt_core::watch_set_words(then, what)),
                 // Folded into its watch's line everywhere a timeline is drawn.
-                Change::ClearedGate | Change::Woken | Change::Notified => {
+                Change::ClearedGate | Change::Woken => {
                     Some(wt_core::watch_fired_words(&[*change], *unconfirmed, what))
                 }
                 Change::Held | Change::Cancelled | Change::Dropped => None,
@@ -1712,19 +1712,6 @@ mod tests {
                 "review",
             ]
         );
-
-        // Told as soon as it was set: one line.
-        let instant = [
-            at(0, watch_set("merged", None, &["notify"])),
-            at(1_000, watch(Change::Held, "merged")),
-            at(2_000, watch(Change::Notified, "merged")),
-        ];
-        assert_eq!(said(&instant), ["told you  merged · as soon as it was set"]);
-        // Held with nothing done yet says so.
-        assert_eq!(
-            said(&instant[..2]),
-            ["will tell you  when merged", "held  merged"]
-        );
     }
 
     #[test]
@@ -1868,7 +1855,6 @@ mod tests {
             (Change::Held, "held  merged", theme::OK),
             (Change::ClearedGate, "cleared the gate  merged", theme::OK),
             (Change::Woken, "woke the session  merged", theme::OK),
-            (Change::Notified, "told you  merged", theme::OK),
             (
                 Change::Cancelled,
                 "stopped waiting  for merged",

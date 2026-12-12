@@ -3,7 +3,7 @@
 wt runs one long-lived process per repository, the **wt service**, that does
 everything except draw the board: it reads Git, GitHub and the sessions,
 keeps the state database, runs the action controller, evaluates automations
-and watches (`wt wake`, `wt notify`, `--until`), runs the daily maintenance
+and watches (`wt wake`, `--until`), runs the daily maintenance
 pass and hosts the GitHub events listener. The board
 (`wt` with no subcommand) is a client of it over a private Unix socket.
 

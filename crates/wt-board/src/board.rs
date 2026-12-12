@@ -19,7 +19,6 @@ pub struct Board {
     #[serde(default)]
     pub full_width_activity: bool,
     pub rows: Vec<BoardRow>,
-    pub activity: Vec<ActivityLine>,
     #[serde(default)]
     pub attention: Vec<AttentionLine>,
     #[serde(default)]
@@ -30,8 +29,6 @@ pub struct Board {
     pub local_times: std::collections::BTreeMap<u64, String>,
     #[serde(default)]
     pub removed_history: RemovedHistorySnapshot,
-    #[serde(default)]
-    pub review_requests: Vec<ReviewRequestRow>,
     #[serde(default)]
     pub perf: Vec<String>,
     /// Typed local perf sample for the `P` overlay; `perf` stays the plain
@@ -115,13 +112,6 @@ pub struct Board {
     /// entry even with no terminal, so a missing one means not read yet.
     #[serde(default)]
     pub terminals: std::collections::BTreeMap<String, Vec<TerminalSlotView>>,
-    /// Who can review a pull request here: this host's last read of the
-    /// repository's contributors. `None` until one has been read.
-    #[serde(default)]
-    pub reviewers: Option<ReviewerPool>,
-    /// Each remote host's reviewer pool, keyed by `BoardRow::host`.
-    #[serde(default)]
-    pub host_reviewers: std::collections::BTreeMap<String, ReviewerPool>,
     /// What this host's action source publishes for its palettes: recent
     /// argument values, active runs and unavailable slots.
     #[serde(default)]
@@ -213,34 +203,6 @@ pub struct TerminalSlotView {
     pub retained: bool,
 }
 
-/// The people a reviewer picker offers besides those a pull request names:
-/// the repository's recent contributors, read about once a day.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct ReviewerPool {
-    /// The signed-in GitHub login, which is never offered as a reviewer.
-    pub viewer: String,
-    pub contributors: Vec<ContributorView>,
-    /// When GitHub was read (epoch ms).
-    pub fetched_at_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct ContributorView {
-    pub login: String,
-    pub contributions: u64,
-}
-
-/// Someone GitHub suggests as a reviewer of one pull request.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct SuggestedReviewerView {
-    pub login: String,
-    pub author: bool,
-    pub commenter: bool,
-}
-
 /// One prepared perf sample. CPU values are `ps` percentages (100 per core);
 /// memory values are KiB of RSS unless named otherwise.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -307,46 +269,6 @@ pub struct PerfProcessView {
     /// Command with the directory of argv[0] removed.
     pub command: String,
     pub session: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ActivityLine {
-    pub at_ms: u64,
-    pub level: String,
-    pub channel: String,
-    pub source: String,
-    /// The ID of the worktree `source` names, as its producer logged it.
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "number")]
-    pub id: Option<wt_core::WorktreeId>,
-    pub text: String,
-    /// What the line says as data, when its producer logged it; see
-    /// [`ActivityLine::feed_event`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event: Option<wt_core::feed::FeedEvent>,
-    /// Earlier origin fetches the activity source folded into this one, so
-    /// its window of lines holds days of activity rather than fetches.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub folded: usize,
-}
-
-fn is_zero(value: &usize) -> bool {
-    *value == 0
-}
-
-impl ActivityLine {
-    /// The line's event: the one its producer logged, or the one its
-    /// words describe.
-    pub fn feed_event(&self) -> wt_core::feed::FeedEvent {
-        self.event
-            .clone()
-            .unwrap_or_else(|| wt_core::feed::FeedEvent::classify(&self.level, &self.text))
-    }
-
-    /// How many reports the line stands for: itself and the earlier ones
-    /// folded into it.
-    pub fn reports(&self) -> usize {
-        1 + self.folded
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -479,12 +401,6 @@ impl WatchView {
     pub fn timed(&self) -> bool {
         matches!(self.conditions.as_slice(), [only] if only.at_ms.is_some())
     }
-
-    /// A watch that only tells the person, set by the person: what the
-    /// notify menu offers to cancel.
-    pub fn is_human_notify(&self) -> bool {
-        self.by == "human" && self.actions == [WatchActionKind::Notify]
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -492,8 +408,6 @@ impl WatchView {
 pub enum WatchActionKind {
     /// Clear the merge gate.
     Unblock,
-    /// Tell the person.
-    Notify,
     /// Send the worktree's session its prompt.
     Wake,
 }
@@ -747,23 +661,6 @@ pub struct HostChoice {
     /// Providers a managed host still needs a sign-in for, by label.
     #[serde(default)]
     pub sign_in_needed: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ReviewRequestRow {
-    pub host: Option<String>,
-    pub url: String,
-    pub updated_at: String,
-    pub branch: String,
-    pub title: String,
-    pub number: u64,
-    pub author: String,
-    pub details: Vec<String>,
-    pub issue_url: Option<String>,
-    #[serde(default)]
-    pub draft: bool,
-    #[serde(default)]
-    pub checks: CheckState,
 }
 
 /// A section no row is drawn in, offered by the move picker.
@@ -1143,8 +1040,6 @@ pub struct PrPresentation {
     pub failed_checks: Vec<String>,
     pub review: ReviewState,
     pub reviewers: Vec<String>,
-    /// The reviewers GitHub suggests for this pull request.
-    pub suggested_reviewers: Vec<SuggestedReviewerView>,
     pub review_bot: Option<ReviewBotView>,
     pub unresolved_threads: u32,
     /// GitHub has more threads than were read, so the count is a lower bound.
@@ -1556,8 +1451,7 @@ pub struct BoardRow {
     #[serde(default)]
     pub watches: Vec<WatchView>,
     /// Everything the worktree owes, most urgent first: what is due, the
-    /// merge gate, then what waits. Watches that only tell the person are
-    /// not owed and stay in `watches`.
+    /// merge gate, then what waits.
     #[serde(default)]
     pub owes: Vec<OwedView>,
     /// Where a landed row stands with what it owes; `None` until its own

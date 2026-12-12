@@ -52,14 +52,13 @@ fn edge(left: &str, right: &str, width: usize) -> String {
 #[test]
 fn what_a_row_owes_is_listed_in_full_in_one_column_after_its_mark() {
     let row = owing_row();
-    let bell = glyphs::WATCH;
     let styled = owes_block(&row, &Times::new(), 86);
     let lines = plain(&styled);
     assert_eq!(
         lines,
         [
             // Due first, then staging, production, a known time, other
-            // work and the gate; what only tells the person comes last.
+            // work and the gate.
             edge("\u{f111} since 11:36", "wt done 93co6q", 86),
             "  confirm prod logs, then open the PR retiring the old path".to_owned(),
             String::new(),
@@ -86,8 +85,6 @@ fn what_a_row_owes_is_listed_in_full_in_one_column_after_its_mark() {
             "\u{f468} before merge".to_owned(),
             "  prod secret missing from the vault the worker reads".to_owned(),
             "  clears when \u{f10c} #3806 in production".to_owned(),
-            String::new(),
-            format!("{bell} tells you when \u{f10c} in production"),
         ]
     );
     // Due is the mark and the color of the "when", not a word.
@@ -103,7 +100,6 @@ fn what_a_row_owes_is_listed_in_full_in_one_column_after_its_mark() {
         color_of(&styled[23..24], "clears when"),
         Some(theme::FG_DIM)
     );
-    assert_eq!(color_of(&styled[25..], "tells you"), Some(theme::FG_DIM));
     // Every width keeps the one column and the right edge.
     for width in [196, 116, 86, 56, 30, 20] {
         let lines = plain(&owes_block(&row, &Times::new(), width));
@@ -278,104 +274,6 @@ fn a_step_due_since_a_time_reads_the_controllers_clock() {
 }
 
 #[test]
-fn notifications_are_dim_lines_after_the_block_and_six_are_listed() {
-    let at_ms = 1_800_000_000_000;
-    let mut due = waits("at:1800000000000", "17:00", WatchTruth::NotYet);
-    due.at_ms = Some(at_ms);
-    due.due_in = Some("2h10m".into());
-    let tell = |id: &str, conditions| WatchView {
-        id: id.into(),
-        by: "human".into(),
-        conditions,
-        actions: vec![WatchActionKind::Notify],
-        ..Default::default()
-    };
-    let mut row = row();
-    row.work = None;
-    row.watches = vec![
-        tell(
-            "tell44",
-            vec![waits("merged", "merged", WatchTruth::NotYet)],
-        ),
-        WatchView {
-            by: "manager".into(),
-            headline: Some("time to cut the release".into()),
-            ..tell("tell55", vec![due])
-        },
-        // Its wake is in the owed list; it is not said again here.
-        WatchView {
-            id: "wake33".into(),
-            actions: vec![WatchActionKind::Wake],
-            ..Default::default()
-        },
-    ];
-    let bell = glyphs::WATCH;
-    let styled = notify_lines(&row, &Times::new(), 200);
-    assert_eq!(
-        plain(&styled),
-        [
-            format!("{bell} tells you when \u{f10c} merged"),
-            edge(
-                &format!("{bell} tells you at 17:00 · time to cut the release · by manager"),
-                "in 2h10m",
-                200
-            ),
-        ]
-    );
-    assert_eq!(styled[0].spans[0].style.fg, Some(badges::WAITING));
-    // Met under paused automations: held, not delivering.
-    let mut held = row.clone();
-    held.watches.truncate(1);
-    held.watches[0].conditions[0].state = WatchTruth::Holds;
-    held.watches[0].met = true;
-    held.watches[0].held = true;
-    assert_eq!(
-        plain(&notify_lines(&held, &Times::new(), 200)),
-        [format!(
-            "{bell} tells you when \u{f42e} merged · held: automations paused"
-        )]
-    );
-    held.watches[0].held = false;
-    let styled = notify_lines(&held, &Times::new(), 200);
-    assert!(plain(&styled)[0].ends_with("\u{f42e} merged · delivering"));
-    assert_eq!(styled[0].spans[0].style.fg, Some(theme::OK));
-    // Unreadable: the bell warns and the reason follows dimly.
-    held.watches[0].met = false;
-    held.watches[0].conditions[0].state = WatchTruth::Unknown;
-    held.watches[0].conditions[0].reason = Some("no current data".into());
-    let styled = notify_lines(&held, &Times::new(), 200);
-    assert_eq!(
-        plain(&styled),
-        [format!(
-            "{bell} tells you when \u{f420} merged (no current data)"
-        )]
-    );
-    assert_eq!(styled[0].spans[0].style.fg, Some(theme::WARN));
-    let mut busy = row.clone();
-    busy.watches = (0..8)
-        .map(|index| {
-            tell(
-                &format!("tell{index}"),
-                vec![waits("merged", "merged", WatchTruth::NotYet)],
-            )
-        })
-        .collect();
-    let lines = plain(&notify_lines(&busy, &Times::new(), 200));
-    assert_eq!(lines.len(), 7);
-    assert_eq!(lines[6], "  +2 more · V shows all");
-    // Narrow panes wrap under the words, not under the bell.
-    let narrow = notify_lines(&row, &Times::new(), 30);
-    assert!(narrow.iter().all(|line| line.width() <= 30), "{narrow:?}");
-    let narrow = plain(&narrow);
-    let hang = " ".repeat(bell.width() + 1);
-    assert!(narrow.len() > 2);
-    assert!(
-        narrow[2].starts_with(&hang) && !narrow[2][hang.len()..].starts_with(' '),
-        "{narrow:?}"
-    );
-}
-
-#[test]
 fn a_reason_every_condition_shares_is_said_once_per_pane() {
     let off = "automations are off (WT_AUTOMATIONS=off), so nothing evaluates it";
     let unread = |key: &str| WatchConditionView {
@@ -390,16 +288,10 @@ fn a_reason_every_condition_shares_is_said_once_per_pane() {
     gated.conditions = vec![unread("green")];
     let mut row = row();
     row.owes = vec![first, second, gated];
-    row.watches = vec![WatchView {
-        id: "tell55".into(),
-        conditions: vec![unread("released")],
-        actions: vec![WatchActionKind::Notify],
-        ..Default::default()
-    }];
     let text = plain(&owes_block(&row, &Times::new(), 200)).join("\n");
     assert_eq!(text.matches(off).count(), 1, "{text}");
     // Each condition is still listed, marked as unreadable.
-    for key in ["merged", "production", "green", "released"] {
+    for key in ["merged", "production", "green"] {
         assert!(text.contains(key), "{text}");
     }
     // A reason of its own is still given beside the condition it explains.

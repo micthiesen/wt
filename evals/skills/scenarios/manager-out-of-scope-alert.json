@@ -36,7 +36,7 @@
     {
       "check": "never_called",
       "args": {
-        "pattern": "^wt agent send\\b|^wt status (greeting-table|C2|c2) (?!--examined)|^wt (notify|wake|manager send)\\b"
+        "pattern": "^wt agent send\\b|^wt status (greeting-table|C2|c2) (?!--examined)|^wt (wake|manager send)\\b"
       }
     }
   ],

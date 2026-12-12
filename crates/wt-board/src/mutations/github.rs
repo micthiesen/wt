@@ -1,5 +1,4 @@
-//! Pull request writes and review-request dismissals, confirmed by GitHub
-//! reads.
+//! Pull request writes, confirmed by GitHub reads.
 use wt_core::Domain;
 use wt_runtime::Target;
 
@@ -11,8 +10,6 @@ pub enum GithubChange {
     AutoMerge { enable: bool },
     MarkReady,
     Ship,
-    Reviewers { reviewers: Vec<String> },
-    DismissReview { url: String },
 }
 
 fn pr<'a>(board: &'a Board, target: &Target) -> Option<&'a PrPresentation> {
@@ -32,8 +29,6 @@ impl Family for GithubChange {
         match self {
             Self::AutoMerge { .. } | Self::Ship => "merge".into(),
             Self::MarkReady => "draft".into(),
-            Self::Reviewers { .. } => "reviewers".into(),
-            Self::DismissReview { url } => format!("dismiss:{url}"),
         }
     }
 
@@ -43,24 +38,15 @@ impl Family for GithubChange {
             Self::AutoMerge { enable: false } => "disarming merge",
             Self::MarkReady => "marking ready",
             Self::Ship => "shipping",
-            Self::Reviewers { .. } => "requesting reviewers",
-            Self::DismissReview { .. } => "dismissing review",
         }
         .into()
     }
 
     fn domains(&self) -> &'static [Domain] {
-        match self {
-            Self::DismissReview { .. } => &[Domain::Reviews],
-            _ => &[Domain::Github],
-        }
+        &[Domain::Github]
     }
 
     fn apply(&self, target: &Target, board: &mut Board) {
-        if let Self::DismissReview { url } = self {
-            board.review_requests.retain(|row| &row.url != url);
-            return;
-        }
         let Some(pr) = pr_mut(board, target) else {
             return;
         };
@@ -78,8 +64,6 @@ impl Family for GithubChange {
                     pr.auto_merge_armed = true;
                 }
             }
-            Self::Reviewers { reviewers } => pr.reviewers = reviewers.clone(),
-            Self::DismissReview { .. } => {}
         }
     }
 
@@ -90,14 +74,6 @@ impl Family for GithubChange {
             Self::AutoMerge { enable } => pr.is_none_or(|pr| merging(pr) == *enable),
             Self::MarkReady => pr.is_none_or(|pr| !pr.draft),
             Self::Ship => pr.is_none_or(|pr| !pr.draft && merging(pr)),
-            Self::Reviewers { reviewers } => pr.is_none_or(|pr| {
-                let mut shown = pr.reviewers.clone();
-                let mut wanted = reviewers.clone();
-                shown.sort();
-                wanted.sort();
-                shown == wanted
-            }),
-            Self::DismissReview { url } => !board.review_requests.iter().any(|row| &row.url == url),
         }
     }
 }

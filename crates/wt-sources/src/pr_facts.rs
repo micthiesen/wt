@@ -1,37 +1,29 @@
 //! What the board says about a pull request that the pull request alone
-//! does not: who can review it, and why GitHub took it out of the merge
-//! queue. The first needs the repository's contributors, the second the
+//! does not: why GitHub took it out of the merge queue, which needs the
 //! arming wt stored.
 
 use std::sync::Arc;
 
-use wt_app_core::feeds::FailureClock;
-use wt_board::{Board, ReviewerPool};
+use wt_board::Board;
 use wt_core::Domain;
 use wt_github::GithubData;
-use wt_runtime::{SourceHandle, SourceSnapshot, SourceState, TaskScope, derived_channel};
+use wt_runtime::{SourceHandle, SourceSnapshot, TaskScope, derived_channel};
 
 use crate::local_source::Metadata;
 
-/// `github` and `reviewers` are display data (callers pass views). The
-/// reviewer pool is read about once a day by its own source, so a refresh
-/// of this stage is passed on to it only while there is no pool at all:
-/// that is when the picker cannot open and asks for one.
+/// `github` is display data (callers pass a view).
 pub fn overlay(
     scope: &TaskScope,
     board: SourceHandle<Board>,
     github: SourceHandle<GithubData>,
     metadata: SourceHandle<Metadata>,
-    reviewers: SourceHandle<ReviewerPool>,
 ) -> SourceHandle<Board> {
     let (source, mut publisher) = derived_channel(scope, "pr-facts");
     let cancellation = scope.token();
     scope.spawn(async move {
-        let mut failures = FailureClock::default();
         let mut board_updates = board.subscribe();
         let mut github_updates = github.subscribe();
         let mut metadata_updates = metadata.subscribe();
-        let mut reviewer_updates = reviewers.subscribe();
         board_updates.mark_changed();
         loop {
             tokio::select! {
@@ -41,22 +33,16 @@ pub fn overlay(
                     if request.is_none() { break; }
                     let demand = publisher.take_demand();
                     board.forward(&demand);
-                    if reviewer_updates.borrow().data().is_none() {
-                        reviewers.forward(&demand);
-                    }
                     continue;
                 },
                 changed = board_updates.changed() => if changed.is_err() { break; },
                 changed = github_updates.changed() => if changed.is_err() { break; },
                 changed = metadata_updates.changed() => if changed.is_err() { break; },
-                changed = reviewer_updates.changed() => if changed.is_err() { break; },
             }
             let prepared = compose(
-                &mut failures,
                 board_updates.borrow_and_update().clone(),
                 &github_updates.borrow_and_update(),
                 &metadata_updates.borrow_and_update(),
-                &reviewer_updates.borrow_and_update(),
             );
             publisher.publish_if_changed(prepared);
         }
@@ -65,28 +51,14 @@ pub fn overlay(
 }
 
 fn compose(
-    failures: &mut FailureClock,
     source: SourceSnapshot<Board>,
     github: &SourceSnapshot<GithubData>,
     metadata: &SourceSnapshot<Metadata>,
-    reviewers: &SourceSnapshot<ReviewerPool>,
 ) -> SourceSnapshot<Board> {
     let Some(prepared) = source.data() else {
-        // This compose reports nothing, so every tracked failure has cleared.
-        failures.sweep();
         return source;
     };
     let mut board = prepared.as_ref().clone();
-    // The saved pool is as good a list of names as a fresh one; what a
-    // commit does with a name is checked by its host.
-    board.reviewers = reviewers.data().map(|pool| pool.as_ref().clone());
-    // With no pool the picker cannot open, and only this says why. A failed
-    // daily read of a pool that exists costs nothing and is tried again.
-    if let (None, SourceState::Failed(error)) = (&board.reviewers, reviewers.state()) {
-        let text = format!("Reviewer list: {}", wt_core::sanitize_terminal_text(error));
-        failures.attention(&mut board, "Reviewer list", &text);
-    }
-    failures.sweep();
     // "Not queued now" is only true of a read made by this process: a saved
     // one may predate a later arming.
     let read_live = github
@@ -120,8 +92,6 @@ fn compose(
             }
         }
     }
-    // The pool carries no provenance the board uses, and a saved one must
-    // not make the board's GitHub data read as restored.
     source
         .with_data(Some(Arc::new(board)))
         .with_input(github)
@@ -132,13 +102,14 @@ fn compose(
 mod tests {
     use super::*;
     use wt_board::{BoardRow, PrPresentation};
+    use wt_runtime::SourceState;
 
     fn pr(removed_at_ms: Option<u64>, auto_merge: bool) -> wt_github::PullRequest {
         let mut value = serde_json::json!({
             "number": 7, "url": "https://github.com/o/r/pull/7", "headRefName": "feature/one",
             "baseRefName": "main", "title": "A PR", "isDraft": false, "state": "OPEN",
             "checks": "pass", "failedChecks": [], "review": "none", "reviewRequests": 0,
-            "requestedReviewers": [], "suggestedReviewers": [], "comments": [],
+            "requestedReviewers": [], "comments": [],
             "unresolvedThreads": 0, "unresolvedThreadsTotal": 0
         });
         if let Some(at_ms) = removed_at_ms {
@@ -196,29 +167,13 @@ mod tests {
         github: SourceSnapshot<GithubData>,
         metadata: &SourceSnapshot<Metadata>,
     ) -> Option<String> {
-        let composed = stage(board(), &github, metadata, &SourceSnapshot::default());
+        let composed = compose(board(), &github, metadata);
         composed.data().unwrap().rows[0]
             .pr
             .as_ref()
             .unwrap()
             .queue_removal
             .clone()
-    }
-
-    /// One pass of the stage with no failure remembered from an earlier one.
-    fn stage(
-        source: SourceSnapshot<Board>,
-        github: &SourceSnapshot<GithubData>,
-        metadata: &SourceSnapshot<Metadata>,
-        reviewers: &SourceSnapshot<ReviewerPool>,
-    ) -> SourceSnapshot<Board> {
-        compose(
-            &mut FailureClock::default(),
-            source,
-            github,
-            metadata,
-            reviewers,
-        )
     }
 
     fn live(data: GithubData) -> SourceSnapshot<GithubData> {
@@ -278,72 +233,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_pool_reaches_the_board_without_lending_it_provenance() {
-        let pool = ReviewerPool {
-            viewer: "me".into(),
-            fetched_at_ms: 9,
-            ..Default::default()
-        };
-        // Restored from disk, days old: still the list the picker opens with.
-        let saved = SourceSnapshot::test_restored(pool.clone(), Domain::Github, 1);
-        let composed = stage(board(), &live(GithubData::default()), &armed(1_000), &saved);
-        assert_eq!(composed.data().unwrap().reviewers, Some(pool));
-        assert!(
-            composed.domains()[&Domain::Github].is_live(),
-            "a saved pool made the board's GitHub data read as restored"
-        );
-        // No pool yet, and no board yet: both pass through.
-        let composed = stage(
-            board(),
-            &SourceSnapshot::default(),
-            &SourceSnapshot::default(),
-            &SourceSnapshot::default(),
-        );
-        assert_eq!(composed.data().unwrap().reviewers, None);
-        assert!(
-            stage(
-                SourceSnapshot::default(),
-                &SourceSnapshot::default(),
-                &SourceSnapshot::default(),
-                &SourceSnapshot::default(),
-            )
-            .data()
-            .is_none()
-        );
-    }
-
-    /// The picker says only that the list is not there. Why a read that
-    /// never succeeded failed is said on the attention feed, and not at all
-    /// while an earlier pool still serves the picker.
-    #[test]
-    fn a_pool_that_could_not_be_read_at_all_is_said_on_the_attention_feed() {
-        let failed = |pool: Option<ReviewerPool>| {
-            let snapshot = match pool {
-                Some(pool) => SourceSnapshot::test_restored(pool, Domain::Github, 1),
-                None => SourceSnapshot::default(),
-            };
-            snapshot.with_state(SourceState::Failed("gh: not signed in\u{1b}[31m".into()))
-        };
-        let nothing = SourceSnapshot::default();
-        let composed = stage(board(), &nothing, &SourceSnapshot::default(), &failed(None));
-        let [line] = composed.data().unwrap().attention.as_slice() else {
-            panic!("{:?}", composed.data().unwrap().attention)
-        };
-        assert_eq!(line.source, "Reviewer list");
-        assert_eq!(line.text, "Reviewer list: gh: not signed in");
-        let saved = failed(Some(ReviewerPool::default()));
-        let composed = stage(board(), &nothing, &SourceSnapshot::default(), &saved);
-        assert!(composed.data().unwrap().attention.is_empty());
-    }
-
     /// A merge a person armed that fell out of the queue is theirs to act
     /// on, as a failing check is: the row asks for attention for as long as
     /// the reason is shown, and for no longer.
     #[test]
     fn a_row_dropped_from_the_merge_queue_needs_attention_while_it_says_so() {
         let attention = |github: SourceSnapshot<GithubData>, metadata| {
-            let composed = stage(board(), &github, &metadata, &SourceSnapshot::default());
+            let composed = compose(board(), &github, &metadata);
             let row = &composed.data().unwrap().rows[0];
             (
                 row.needs_attention,

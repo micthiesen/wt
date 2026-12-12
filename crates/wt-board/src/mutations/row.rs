@@ -5,10 +5,7 @@ use wt_core::Domain;
 use wt_runtime::Target;
 
 use super::{Family, target_row, target_row_mut};
-use crate::{
-    Board, NotifyChange, WatchActionKind, WatchConditionView, WatchView,
-    menus::notify::{set_for, state_words},
-};
+use crate::Board;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowChange {
@@ -32,10 +29,6 @@ pub enum RowChange {
     /// The controller chooses the next harness; the reply names it.
     Primary {
         harness: Option<String>,
-    },
-    /// A watch that tells the person, set or cancelled from the notify menu.
-    Notify {
-        change: NotifyChange,
     },
     /// The harness a row or slot uses from now on (`; Tab`), keyed like
     /// `Board::session_harness`.
@@ -62,8 +55,6 @@ impl Family for RowChange {
             Self::Primary { .. } => "primary",
             Self::SessionHarness { .. } => "session-harness",
             Self::FullPermissions { .. } => "full-permissions",
-            // Each watch is its own change: two can be pending at once.
-            Self::Notify { change } => return format!("notify:{}", change.value()),
         }
         .into()
     }
@@ -80,12 +71,6 @@ impl Family for RowChange {
             Self::SessionHarness { .. } => "switching harness".into(),
             Self::FullPermissions { on: true, .. } => "turning on full permissions".into(),
             Self::FullPermissions { on: false, .. } => "turning off full permissions".into(),
-            Self::Notify {
-                change: NotifyChange::Add { .. },
-            } => "setting notification".into(),
-            Self::Notify {
-                change: NotifyChange::Cancel { .. },
-            } => "cancelling notification".into(),
         }
     }
 
@@ -152,26 +137,6 @@ impl Family for RowChange {
                         let held = *paused || paused_everywhere;
                         row.watches.iter_mut().for_each(|watch| watch.held = held);
                     }
-                    Self::Notify {
-                        change: NotifyChange::Add { state },
-                    } => {
-                        if set_for(row, state).is_none() {
-                            // No id until the host has stored it.
-                            row.watches.push(WatchView {
-                                by: "human".into(),
-                                conditions: vec![WatchConditionView {
-                                    key: state.clone(),
-                                    text: state_words(state).to_owned(),
-                                    ..Default::default()
-                                }],
-                                actions: vec![WatchActionKind::Notify],
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    Self::Notify {
-                        change: NotifyChange::Cancel { id },
-                    } => row.watches.retain(|watch| watch.id != *id),
                     Self::Primary { .. }
                     | Self::SessionHarness { .. }
                     | Self::FullPermissions { .. } => {}
@@ -205,12 +170,6 @@ impl Family for RowChange {
             Self::Primary { harness } => harness
                 .as_deref()
                 .is_none_or(|h| h.eq_ignore_ascii_case(&board.display.primary_harness)),
-            Self::Notify {
-                change: NotifyChange::Add { state },
-            } => row.is_none_or(|row| set_for(row, state).is_some()),
-            Self::Notify {
-                change: NotifyChange::Cancel { id },
-            } => row.is_none_or(|row| row.watches.iter().all(|watch| watch.id != *id)),
             Self::SessionHarness { menu_key, harness } => {
                 board.session_harness.get(menu_key) == Some(harness)
             }

@@ -8,7 +8,7 @@ license.workspace = true
 
 # Crate name `wt` keeps module paths, and with them tracing targets such as
 # `wt::freshness`, identical to when this code was the `wt` binary. Logs,
-# the activity feed and native checks match on those targets.
+# the attention feed and native checks match on those targets.
 [lib]
 name = "wt"
 

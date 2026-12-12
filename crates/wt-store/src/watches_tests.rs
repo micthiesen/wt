@@ -3,22 +3,21 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 use tempfile::{TempDir, tempdir};
 use wt_core::{
-    OwedChange, VerifyStage, WatchChange, WorktreeEventKind,
+    OwedChange, WatchChange, WorktreeEventKind,
     watch::{
-        Condition, LocalClock, PrFacts, PrLife, RowFacts, WATCHES_MAX, WATCHES_PER_SLUG_MAX, Watch,
+        Condition, LocalClock, PrFacts, PrLife, WATCHES_MAX, WATCHES_PER_SLUG_MAX, Watch,
         WatchAction, WatchActions, WatchFacts, evaluate, parse,
     },
 };
 
 use crate::{
-    MoveRefusal, NewWatch, RemovedWorktree, RepositoryIdentity, Store, UnblockDelivery,
-    WatchRefusal, WatchSelector, WorkStatusRecord,
+    MoveRefusal, NewWatch, RepositoryIdentity, Store, UnblockDelivery, WatchRefusal, WatchSelector,
+    WorkStatusRecord,
 };
 
 /// 2026-11-24 12:00:00 UTC.
 const NOON: i64 = 1_795_521_600_000;
 const CREATED: &str = "2026-11-01T00:00:00Z";
-const SHA: &str = "0123abcdef0123abcdef0123abcdef0123abcdef";
 
 fn store() -> (TempDir, Store) {
     let temp = tempdir().unwrap();
@@ -35,10 +34,6 @@ fn then(set: impl FnOnce(&mut WatchActions)) -> WatchActions {
     let mut then = WatchActions::default();
     set(&mut then);
     then
-}
-
-fn notify() -> WatchActions {
-    then(|then| then.notify = Some(String::new()))
 }
 
 fn wake() -> WatchActions {
@@ -82,19 +77,6 @@ fn status(blocked_on: Option<&str>) -> WorkStatusRecord {
         verify_after_merge: None,
         verify_in: None,
         extra: Map::new(),
-    }
-}
-
-fn removed(slug: &str, landed: &str) -> RemovedWorktree {
-    RemovedWorktree {
-        slug: slug.into(),
-        branch: format!("feature/{slug}"),
-        removed_at: "2026-11-24T12:00:01Z".into(),
-        work: None,
-        automations_paused: None,
-        extra: [("landedOnAtRemoval".to_owned(), json!(landed))]
-            .into_iter()
-            .collect(),
     }
 }
 
@@ -190,7 +172,7 @@ fn a_watch_is_stored_with_an_id_and_its_owners_incarnation() {
         )]
     );
     // A worktree with no recorded creation still gets a watch.
-    let unrecorded = add(&mut store, "old", &["merged"], notify());
+    let unrecorded = add(&mut store, "old", &["merged"], wake());
     assert_eq!(unrecorded.incarnation, None);
     assert_ne!(unrecorded.id, watch.id);
 }
@@ -199,7 +181,7 @@ fn a_watch_is_stored_with_an_id_and_its_owners_incarnation() {
 fn a_watch_with_nothing_to_wait_for_or_to_do_is_refused() {
     let (_temp, mut store) = store();
     assert_eq!(
-        store.add_watch(new("one", &[], notify()), NOON).unwrap(),
+        store.add_watch(new("one", &[], wake()), NOON).unwrap(),
         Err(WatchRefusal::NoConditions)
     );
     assert_eq!(
@@ -214,13 +196,13 @@ fn a_watch_with_nothing_to_wait_for_or_to_do_is_refused() {
 #[test]
 fn watches_are_capped_per_worktree_and_per_repository() {
     let (_temp, mut store) = store();
-    // Each tells the person something else: the same watch twice is one.
-    let telling = |index: usize| then(|then| then.notify = Some(format!("news {index}")));
+    // Each wakes for something else: the same watch twice is one.
+    let telling = |index: usize| then(|then| then.wake = Some(format!("news {index}")));
     for index in 0..WATCHES_PER_SLUG_MAX {
         add(&mut store, "one", &["merged"], telling(index));
     }
     let refusal = store
-        .add_watch(new("one", &["merged"], notify()), NOON)
+        .add_watch(new("one", &["merged"], wake()), NOON)
         .unwrap()
         .unwrap_err();
     assert_eq!(refusal, WatchRefusal::TooManyForSlug { slug: "one".into() });
@@ -237,7 +219,7 @@ fn watches_are_capped_per_worktree_and_per_repository() {
     }
     assert_eq!(
         store
-            .add_watch(new("fresh", &["merged"], notify()), NOON)
+            .add_watch(new("fresh", &["merged"], wake()), NOON)
             .unwrap(),
         Err(WatchRefusal::TooMany)
     );
@@ -254,7 +236,7 @@ fn watches_are_capped_per_worktree_and_per_repository() {
             .len(),
         1
     );
-    add(&mut store, "fresh", &["merged"], notify());
+    add(&mut store, "fresh", &["merged"], wake());
 }
 
 #[test]
@@ -271,7 +253,7 @@ fn keys_and_entries_from_a_newer_build_survive_every_write() {
                         "id": "aaaaaa", "slug": "one", "incarnation": CREATED, "by": "one",
                         "createdAtMs": NOON, "utcOffsetMinutes": 0, "futureTop": {"x": 1},
                         "when": [{"cond": "#7", "futureCond": 2}, {"cond": "moon:full"}],
-                        "then": {"notify": "", "wake": "go", "futureAction": true}
+                        "then": {"wake": "go", "futureAction": true}
                     },
                     unreadable
                 ]
@@ -285,12 +267,7 @@ fn keys_and_entries_from_a_newer_build_survive_every_write() {
 
     let stamps = evaluate(&watch, &pr_merged(7), NOON).stamps.unwrap();
     assert!(store.apply_evaluation(&[stamps]).unwrap());
-    assert!(
-        store
-            .complete_action("aaaaaa", WatchAction::Notify)
-            .unwrap()
-    );
-    add(&mut store, "one", &["merged"], notify());
+    add(&mut store, "one", &["merged"], wake());
     store.set_branch_tip("trunk", "new-sha").unwrap();
 
     let state = raw(&store);
@@ -307,14 +284,8 @@ fn keys_and_entries_from_a_newer_build_survive_every_write() {
     assert_eq!(state["watches"][1], unreadable);
 
     // Only an explicit cancel of its id removes what this build cannot read.
-    assert!(
-        !store
-            .complete_action("zzzzzz", WatchAction::Notify)
-            .unwrap()
-    );
-    store
-        .drop_orphans(&BTreeMap::new(), &BTreeMap::new(), NOON)
-        .unwrap();
+    assert!(!store.complete_action("zzzzzz", WatchAction::Wake).unwrap());
+    store.drop_orphans(&BTreeMap::new()).unwrap();
     assert_eq!(raw(&store)["watches"], json!([unreadable]));
     let ids = ["zzzzzz".to_owned()];
     assert_eq!(
@@ -324,6 +295,54 @@ fn keys_and_entries_from_a_newer_build_survive_every_write() {
         []
     );
     assert_eq!(raw(&store)["watches"], json!([]));
+}
+
+/// Watches lost their `notify` action. A state written before that keeps
+/// each watch's other actions; one that only notified is cancelled.
+#[test]
+fn a_watch_that_only_notified_is_cancelled_on_first_read() {
+    let (_temp, mut store) = store();
+    let watch = |id: &str, then: Value| {
+        json!({
+            "id": id, "slug": "one", "incarnation": CREATED, "by": "human",
+            "createdAtMs": NOON, "utcOffsetMinutes": 0,
+            "when": [{"cond": "merged"}], "then": then
+        })
+    };
+    store
+        .write_repository_state_json(
+            &json!({
+                "version": 18,
+                "slugs": {"one": {"createdAt": CREATED}},
+                "watches": [
+                    watch("tell22", json!({"notify": ""})),
+                    watch("both22", json!({"notify": "it merged", "wake": "go"})),
+                    watch("wake22", json!({"wake": "go"})),
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let watches = store.list_watches(None).unwrap();
+    assert_eq!(
+        watches
+            .iter()
+            .map(|watch| (
+                watch.id.as_str(),
+                watch.then.remaining().collect::<Vec<_>>()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("both22", vec![WatchAction::Wake]),
+            ("wake22", vec![WatchAction::Wake])
+        ]
+    );
+    let state = raw(&store);
+    assert_eq!(state["version"], crate::CURRENT_WT_STATE_VERSION);
+    assert_eq!(state["watches"][0]["then"], json!({"wake": "go"}));
+    // The engine's next pass keeps the rest: their owner is live.
+    assert_eq!(store.drop_orphans(&live(&[("one", CREATED)])).unwrap(), []);
+    assert_eq!(store.list_watches(None).unwrap().len(), 2);
 }
 
 #[test]
@@ -350,7 +369,7 @@ fn a_build_that_predates_watches_does_not_lose_them() {
 #[test]
 fn storing_an_evaluation_twice_writes_once() {
     let (_temp, mut store) = store();
-    let watch = add(&mut store, "one", &["#7"], notify());
+    let watch = add(&mut store, "one", &["#7"], wake());
     assert!(!store.apply_evaluation(&[]).unwrap());
     let stamps = evaluate(&watch, &pr_merged(7), NOON + 5).stamps.unwrap();
     assert!(
@@ -389,7 +408,7 @@ fn storing_an_evaluation_twice_writes_once() {
 #[test]
 fn a_probe_error_is_written_when_it_changes_and_not_again() {
     let (_temp, mut store) = store();
-    let watch = add(&mut store, "one", &["check:secret=FOO"], notify());
+    let watch = add(&mut store, "one", &["check:secret=FOO"], wake());
     let key = wt_core::watch::CheckKey {
         slug: "one".into(),
         id: "secret".into(),
@@ -418,7 +437,6 @@ fn a_finished_action_is_no_longer_owed_and_the_last_one_ends_the_watch() {
         &["#7"],
         then(|then| {
             then.unblock = Some("after #7".into());
-            then.notify = Some("it merged".into());
             then.wake = Some("test it".into());
         }),
     );
@@ -436,27 +454,17 @@ fn a_finished_action_is_no_longer_owed_and_the_last_one_ends_the_watch() {
     let left = store.list_watches(None).unwrap().remove(0);
     assert_eq!(
         left.then.remaining().collect::<Vec<_>>(),
-        [WatchAction::Notify, WatchAction::Wake]
+        [WatchAction::Wake]
     );
     assert!(store.complete_action(&watch.id, WatchAction::Wake).unwrap());
-    assert!(
-        store
-            .complete_action(&watch.id, WatchAction::Notify)
-            .unwrap()
-    );
     assert_eq!(store.list_watches(None).unwrap(), []);
-    assert!(
-        !store
-            .complete_action(&watch.id, WatchAction::Notify)
-            .unwrap()
-    );
+    assert!(!store.complete_action(&watch.id, WatchAction::Wake).unwrap());
     assert_eq!(
         changes(&store, "one"),
         [
             WatchChange::Set,
             WatchChange::ClearedGate,
-            WatchChange::Woken,
-            WatchChange::Notified
+            WatchChange::Woken
         ]
     );
 }
@@ -516,7 +524,7 @@ fn a_gate_watch_lives_and_dies_with_the_gate_text_it_witnessed() {
             current: Some("after #7".into())
         })
     );
-    let reminder = add(&mut store, "one", &["#7"], notify());
+    let reminder = add(&mut store, "one", &["#7"], wake());
     let first = add(&mut store, "one", &["#7"], gate("after #7"));
     // The gate has one watch: setting it again replaces the pending one.
     let second = add(&mut store, "one", &["#7:production"], gate("after #7"));
@@ -610,11 +618,11 @@ fn a_gate_watch_lives_and_dies_with_the_gate_text_it_witnessed() {
 #[test]
 fn watches_are_cancelled_by_id_or_by_who_set_them() {
     let (_temp, mut store) = store();
-    let mine = add(&mut store, "one", &["merged"], notify());
-    let mut human = new("one", &["green"], notify());
+    let mine = add(&mut store, "one", &["merged"], wake());
+    let mut human = new("one", &["green"], wake());
     human.by = "human".into();
     let human = store.add_watch(human, NOON).unwrap().unwrap();
-    let other = add(&mut store, "two", &["merged"], notify());
+    let other = add(&mut store, "two", &["merged"], wake());
     assert_eq!(
         store
             .cancel_watches(
@@ -660,10 +668,7 @@ fn a_watch_does_not_pass_to_the_next_worktree_with_its_slug() {
     // recorded, keep their watches.
     let mut same = live(&[("one", CREATED)]);
     same.insert("old".to_owned(), None);
-    assert_eq!(
-        store.drop_orphans(&same, &BTreeMap::new(), NOON).unwrap(),
-        []
-    );
+    assert_eq!(store.drop_orphans(&same).unwrap(), []);
     assert_eq!(store.list_watches(None).unwrap().len(), 2);
 
     // A worktree created later has a recorded creation: it is not the
@@ -672,180 +677,13 @@ fn a_watch_does_not_pass_to_the_next_worktree_with_its_slug() {
         ("one", "2026-11-24T13:00:00Z"),
         ("old", "2026-11-24T13:00:00Z"),
     ]);
-    let dropped = store.drop_orphans(&reborn, &BTreeMap::new(), NOON).unwrap();
+    let dropped = store.drop_orphans(&reborn).unwrap();
     assert_eq!(dropped, [old, unrecorded]);
     assert_eq!(store.list_watches(None).unwrap(), []);
     // The new worktree's history does not report the old one's watch.
     assert_eq!(changes(&store, "one"), [WatchChange::Set]);
     assert_eq!(changes(&store, "old"), [WatchChange::Set]);
-    assert_eq!(
-        store.drop_orphans(&reborn, &BTreeMap::new(), NOON).unwrap(),
-        []
-    );
-}
-
-#[test]
-fn removal_keeps_what_tells_the_person_about_a_landing() {
-    let (_temp, mut store) = store();
-    let tells = add(
-        &mut store,
-        "one",
-        &["merged", "production+1h", "#7"],
-        notify(),
-    );
-    let wakes = add(&mut store, "one", &["merged"], wake());
-    let stuck = add(&mut store, "one", &["green"], notify());
-
-    // Recording the landed removal holds the owner's own "merged" for good,
-    // while the row may still be on the board.
-    store
-        .record_removed_worktrees(&[removed("one", "base")], NOON + 1_000)
-        .unwrap();
-    let after_record = store.list_watches(None).unwrap();
-    assert_eq!(after_record.len(), 3);
-    for watch in &after_record[..2] {
-        assert!(watch.when[0].latched && !watch.owner_gone);
-        assert_eq!(watch.when[0].first_held_at_ms, Some(NOON + 1_000));
-    }
-    assert!(!after_record[2].when[0].latched);
-
-    // The row is gone: only the watch that tells the person goes on, on the
-    // landing commit.
-    let commits: BTreeMap<_, _> = [("one".to_owned(), SHA.to_owned())].into();
-    let dropped = store
-        .drop_orphans(&BTreeMap::new(), &commits, NOON + 2_000)
-        .unwrap();
-    assert_eq!(
-        dropped.iter().map(|watch| &watch.id).collect::<Vec<_>>(),
-        [&wakes.id, &stuck.id]
-    );
-    let kept = store.list_watches(None).unwrap();
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].id, tells.id);
-    assert!(kept[0].owner_gone);
-    assert_eq!(
-        kept[0].when[1].cond,
-        Condition::Commit {
-            oid: SHA.into(),
-            stage: VerifyStage::Production
-        }
-    );
-    assert_eq!(kept[0].when[2], tells.when[2]);
-    let reasons: Vec<_> = watch_events(&store, "one")
-        .into_iter()
-        .filter(|(change, ..)| *change == WatchChange::Dropped)
-        .map(|(_, what, reason)| (what, reason.unwrap()))
-        .collect();
-    assert_eq!(
-        reasons,
-        [
-            ("merged".to_owned(), "its worktree was removed".to_owned()),
-            (
-                "PR checks green".to_owned(),
-                "its worktree was removed and can no longer become green".to_owned()
-            ),
-        ]
-    );
-
-    // It survives later passes and a new worktree taking the slug, and is
-    // judged without the owner's row.
-    let reborn = live(&[("one", "2026-11-25T00:00:00Z")]);
-    assert_eq!(
-        store.drop_orphans(&reborn, &BTreeMap::new(), NOON).unwrap(),
-        []
-    );
-    let facts = WatchFacts {
-        rows: [(
-            "one".to_owned(),
-            RowFacts {
-                exists: true,
-                ..RowFacts::default()
-            },
-        )]
-        .into(),
-        commits: [((SHA.to_owned(), VerifyStage::Production), true)].into(),
-        ..pr_merged(7)
-    };
-    let at = NOON + 2 * 3_600_000;
-    store
-        .apply_evaluation(&[evaluate(&kept[0], &facts, at).stamps.unwrap()])
-        .unwrap();
-    let held = store.list_watches(None).unwrap().remove(0);
-    store
-        .apply_evaluation(&[evaluate(&held, &facts, at + 3_600_000).stamps.unwrap()])
-        .unwrap();
-    assert!(store.list_watches(None).unwrap()[0].is_met());
-    assert!(
-        store
-            .complete_action(&tells.id, WatchAction::Notify)
-            .unwrap()
-    );
-    assert_eq!(store.list_watches(None).unwrap(), []);
-}
-
-#[test]
-fn a_removal_that_did_not_land_or_has_no_landing_commit_drops_the_watch() {
-    let (_temp, mut store) = store();
-    add(&mut store, "one", &["production"], notify());
-    store.record_slug_created("two", CREATED).unwrap();
-    add(&mut store, "two", &["merged"], notify());
-    store.record_slug_created("three", CREATED).unwrap();
-    let kept = add(&mut store, "three", &["merged"], notify());
-    store
-        .record_removed_worktrees(
-            &[
-                removed("one", "base"),
-                removed("two", "unlanded"),
-                removed("three", "production"),
-            ],
-            NOON + 1_000,
-        )
-        .unwrap();
-    assert!(!store.list_watches(Some("two")).unwrap()[0].when[0].latched);
-    let dropped = store
-        .drop_orphans(&BTreeMap::new(), &BTreeMap::new(), NOON + 2_000)
-        .unwrap();
-    assert_eq!(
-        dropped
-            .iter()
-            .map(|watch| watch.slug.as_str())
-            .collect::<Vec<_>>(),
-        ["one", "two"]
-    );
-    assert_eq!(
-        watch_events(&store, "one").last().unwrap().2.as_deref(),
-        Some("its worktree was removed and no landing commit is known")
-    );
-    assert_eq!(
-        watch_events(&store, "two").last().unwrap().2.as_deref(),
-        Some("its worktree was removed before landing")
-    );
-    // A landed "merged" needs no commit.
-    let left = store.list_watches(None).unwrap();
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].id, kept.id);
-    assert!(left[0].owner_gone && left[0].when[0].latched);
-}
-
-#[test]
-fn an_earlier_incarnations_removal_record_says_nothing_about_a_later_watch() {
-    let (_temp, mut store) = store();
-    // Removed and landed before the watch below was set.
-    let mut earlier = removed("one", "base");
-    earlier.removed_at = "2026-11-24T11:00:00Z".into();
-    store
-        .record_removed_worktrees(&[earlier.clone()], NOON - 3_600_000)
-        .unwrap();
-    add(&mut store, "one", &["merged"], notify());
-    // The old record is written again, as a confirmation does.
-    store
-        .record_removed_worktrees(&[earlier], NOON + 1_000)
-        .unwrap();
-    assert!(!store.list_watches(None).unwrap()[0].when[0].latched);
-    let dropped = store
-        .drop_orphans(&BTreeMap::new(), &BTreeMap::new(), NOON + 2_000)
-        .unwrap();
-    assert_eq!(dropped.len(), 1);
+    assert_eq!(store.drop_orphans(&reborn).unwrap(), []);
 }
 
 #[test]
@@ -984,125 +822,6 @@ fn a_gate_watch_set_again_without_a_wake_keeps_the_one_it_had() {
     assert_eq!(store.list_watches(None).unwrap(), [replaced]);
 }
 
-#[test]
-fn a_menu_sets_and_cancels_only_on_the_worktree_it_showed() {
-    let (_temp, mut store) = store();
-    let human = |conditions: &[&str]| NewWatch {
-        by: "human".into(),
-        ..new("one", conditions, notify())
-    };
-    // The menu showed another worktree with this slug, or one never recorded.
-    for stale in [Some("2026-01-01T00:00:00Z"), None] {
-        assert_eq!(
-            store
-                .add_watch_seen(human(&["ready"]), NOON, stale)
-                .unwrap(),
-            Err(WatchRefusal::OwnerChanged)
-        );
-    }
-    let watch = store
-        .add_watch_seen(human(&["ready"]), NOON, Some(CREATED))
-        .unwrap()
-        .unwrap();
-    assert_eq!(watch.incarnation.as_deref(), Some(CREATED));
-    assert_eq!(
-        store
-            .add_watch_seen(human(&["ready"]), NOON, Some(CREATED))
-            .unwrap(),
-        Err(WatchRefusal::AlreadySet {
-            watch: Box::new(watch.clone())
-        })
-    );
-    // An agent waiting for the same thing is not the person's watch.
-    let agents = add(&mut store, "one", &["ready"], notify());
-    for (id, by, incarnation) in [
-        (&agents.id, "human", Some(CREATED)),
-        (&watch.id, "one", Some(CREATED)),
-        (&watch.id, "human", None),
-    ] {
-        assert_eq!(
-            store.cancel_watch_seen(id, "one", by, incarnation).unwrap(),
-            None
-        );
-    }
-    let cancelled = store
-        .cancel_watch_seen(&watch.id, "one", "human", Some(CREATED))
-        .unwrap();
-    assert_eq!(cancelled.map(|watch| watch.id), Some(watch.id.clone()));
-    assert_eq!(
-        store
-            .cancel_watch_seen(&watch.id, "one", "human", Some(CREATED))
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        changes(&store, "one"),
-        [WatchChange::Set, WatchChange::Set, WatchChange::Cancelled]
-    );
-    // The person is not named, and the event says what the watch will do.
-    let events = store.read_worktree_events("one", 500).unwrap();
-    let set = events
-        .iter()
-        .find(|event| matches!(event.event, WorktreeEventKind::Watch { .. }))
-        .unwrap();
-    assert!(matches!(
-        &set.event,
-        WorktreeEventKind::Watch { then, by: None, .. } if then == &["notify".to_owned()]
-    ));
-}
-
-/// The engine stamps a landed row's commit onto the watch that follows it.
-/// A process started after that, which never saw the row landed, still
-/// carries the watch past the worktree's removal.
-#[test]
-fn a_landing_commit_stamped_before_a_restart_carries_the_watch_past_removal() {
-    use wt_core::watch::WatchStamps;
-    let temp = tempdir().unwrap();
-    let path = temp.path().join("wt.sqlite");
-    let open = || Store::open(&path, RepositoryIdentity::new("repo", "/repo")).unwrap();
-    let mut store = open();
-    store.record_slug_created("one", CREATED).unwrap();
-    let tells = add(&mut store, "one", &["production"], notify());
-    let stamp = WatchStamps {
-        landing_commit: Some(SHA.into()),
-        evaluated_at_ms: Some(NOON),
-        ..WatchStamps::new(&tells.id)
-    };
-    assert!(
-        store
-            .apply_evaluation(std::slice::from_ref(&stamp))
-            .unwrap()
-    );
-    // Written only when it changes.
-    assert!(!store.apply_evaluation(&[stamp]).unwrap());
-    assert_eq!(raw(&store)["watches"][0]["landingCommit"], SHA);
-    assert_eq!(raw(&store)["watches"][0]["evaluatedAtMs"], NOON);
-    drop(store);
-
-    let mut store = open();
-    store
-        .record_removed_worktrees(&[removed("one", "base")], NOON + 1_000)
-        .unwrap();
-    // This process knows no landing commits of its own.
-    assert_eq!(
-        store
-            .drop_orphans(&BTreeMap::new(), &BTreeMap::new(), NOON + 2_000)
-            .unwrap(),
-        []
-    );
-    let kept = store.list_watches(None).unwrap();
-    assert_eq!(kept.len(), 1);
-    assert!(kept[0].owner_gone);
-    assert_eq!(kept[0].evaluated_at_ms(), Some(NOON));
-    assert_eq!(
-        kept[0].when[0].cond,
-        Condition::Commit {
-            oid: SHA.into(),
-            stage: VerifyStage::Production
-        }
-    );
-}
-
 /// Two engines (the service and a board, or two boards) see the same gap
 /// after a sleep, each from its own last pass: one claims the notice. A
 /// later gap is a new one.
@@ -1216,7 +935,6 @@ fn a_pending_wake_moves_to_a_time_and_keeps_the_rest() {
     }));
 
     // Only a wake still waiting moves.
-    let told = add(&mut store, "one", &["pr:9:merged"], notify());
     let fired = add(
         &mut store,
         "one",
@@ -1239,7 +957,6 @@ fn a_pending_wake_moves_to_a_time_and_keeps_the_rest() {
         }),
     );
     for (id, refusal) in [
-        (&told.id, MoveRefusal::NoWake),
         (&fired.id, MoveRefusal::Met),
         (&gate.id, MoveRefusal::ClearsGate),
     ] {

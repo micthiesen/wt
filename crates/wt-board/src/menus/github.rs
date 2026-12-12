@@ -1,11 +1,9 @@
-//! `e` / `E`, `v` and `f`: marking a pull request ready or shipping it,
-//! choosing its reviewers, and reading its failed checks, from the PR the
-//! board shows for the row.
+//! `e` / `E` and `f`: marking a pull request ready or shipping it, and
+//! reading its failed checks, from the PR the board shows for the row.
 
 use super::{LoadingOverlay, LocalMenu, Menu, row_display};
 use crate::{
-    Board, BoardRow, CheckState, ConfirmAction, PrFact, PrPin, PrPresentation, ReviewerOption,
-    ReviewerPool, UiAction, UiModal,
+    Board, BoardRow, CheckState, ConfirmAction, PrFact, PrPin, PrPresentation, UiAction, UiModal,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,98 +119,6 @@ fn github_prompt(pr: &PrPresentation, number: u64, ship: bool) -> GithubPrompt {
     }
 }
 
-/// `v`: the reviewers of the row's pull request, from the people the PR
-/// names and its host's last read of the repository's contributors. The
-/// commit carries the PR and the requested list shown here, which its host
-/// compares with a live read before it writes.
-pub(super) fn reviewers(board: &Board, key: &str) -> LocalMenu {
-    let Some(row) = board.rows.iter().find(|row| row.key == key) else {
-        return LocalMenu::Notice(ROW_GONE.into());
-    };
-    if !row_display(board, row).reviewers {
-        return LocalMenu::Notice("reviewers are disabled for this repository".into());
-    }
-    let Some((pr, number)) = shown_pr(row) else {
-        return no_shown_pr(board, row);
-    };
-    if !pr.is_open() {
-        return LocalMenu::Notice(format!("PR #{number} is not open"));
-    }
-    if pr.draft {
-        return LocalMenu::Notice(format!("PR #{number} is a draft (mark it ready first)"));
-    }
-    let pool = match &row.host {
-        Some(host) => board.host_reviewers.get(host),
-        None => board.reviewers.as_ref(),
-    };
-    // Without the pool the signed-in login is unknown, and the picker
-    // would offer the person themselves.
-    let Some(pool) = pool else {
-        return LocalMenu::NotYet(
-            "reviewer list is still loading".into(),
-            Some(wt_core::Domain::Github),
-        );
-    };
-    let candidates = reviewer_candidates(pr, pool);
-    if candidates.is_empty() {
-        return LocalMenu::Notice("no reviewer candidates".into());
-    }
-    LocalMenu::modal(UiModal::Reviewers {
-        key: key.to_owned(),
-        pr_number: number,
-        original: pr.reviewers.clone(),
-        candidates,
-    })
-}
-
-/// Suggested reviewers first, then anyone else already requested, then the
-/// repository's contributors; never the signed-in person.
-fn reviewer_candidates(pr: &PrPresentation, pool: &ReviewerPool) -> Vec<ReviewerOption> {
-    let requested = |login: &str| pr.reviewers.iter().any(|reviewer| reviewer == login);
-    let mut candidates: Vec<ReviewerOption> = Vec::new();
-    let mut add = |login: &str, label: String, selected: bool| {
-        if login != pool.viewer && candidates.iter().all(|option| option.login != login) {
-            candidates.push(ReviewerOption {
-                login: login.to_owned(),
-                label,
-                selected,
-            });
-        }
-    };
-    for suggestion in &pr.suggested_reviewers {
-        let mut tags = Vec::new();
-        if requested(&suggestion.login) {
-            tags.push("requested");
-        }
-        tags.push("suggested");
-        if suggestion.author {
-            tags.push("author");
-        }
-        if suggestion.commenter {
-            tags.push("commenter");
-        }
-        add(
-            &suggestion.login,
-            format!("{} ({})", suggestion.login, tags.join(", ")),
-            requested(&suggestion.login),
-        );
-    }
-    for login in &pr.reviewers {
-        add(login, format!("{login} (requested)"), true);
-    }
-    for contributor in &pool.contributors {
-        add(
-            &contributor.login,
-            format!(
-                "{} ({} commits)",
-                contributor.login, contributor.contributions
-            ),
-            requested(&contributor.login),
-        );
-    }
-    candidates
-}
-
 /// `f`: the log of the row's failing CI run. The board says whether a check
 /// is failing; the log itself is fetched from GitHub by the row's host, into
 /// an overlay that is open while it loads.
@@ -243,7 +149,7 @@ pub(super) fn failed_checks(board: &Board, key: &str) -> Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionFacts, ContributorView, DisplayPolicy, SuggestedReviewerView};
+    use crate::{ActionFacts, DisplayPolicy};
 
     fn pr(draft: bool, reviewers: &[&str], armed: bool) -> PrPresentation {
         PrPresentation {
@@ -278,38 +184,6 @@ mod tests {
         match menu {
             LocalMenu::Notice(text) => text,
             other => panic!("expected a notice, got {other:?}"),
-        }
-    }
-
-    fn pool() -> ReviewerPool {
-        ReviewerPool {
-            viewer: "viewer".into(),
-            contributors: [("contributor", 12), ("suggested", 99), ("viewer", 2)]
-                .into_iter()
-                .map(|(login, contributions)| ContributorView {
-                    login: login.into(),
-                    contributions,
-                })
-                .collect(),
-            fetched_at_ms: 1,
-        }
-    }
-
-    fn reviewed() -> PrPresentation {
-        PrPresentation {
-            suggested_reviewers: vec![
-                SuggestedReviewerView {
-                    login: "suggested".into(),
-                    author: false,
-                    commenter: true,
-                },
-                SuggestedReviewerView {
-                    login: "maintainer".into(),
-                    author: true,
-                    commenter: false,
-                },
-            ],
-            ..pr(false, &["maintainer"], false)
         }
     }
 
@@ -441,130 +315,9 @@ mod tests {
                 LocalMenu::Notice(ROW_GONE.into())
             );
         }
-        assert_eq!(reviewers(&absent, "one"), menu(&absent, "one", false));
         assert_eq!(
             failed_checks(&absent, "one"),
             Menu::Local(menu(&absent, "one", false))
-        );
-    }
-
-    #[test]
-    fn reviewers_follow_suggestion_requested_contributor_tiers_and_skip_self() {
-        let mut board = board(Some(reviewed()));
-        board.reviewers = Some(pool());
-        let LocalMenu::Modal { modal, host, .. } = reviewers(&board, "one") else {
-            panic!("expected the picker");
-        };
-        let UiModal::Reviewers {
-            key,
-            pr_number,
-            original,
-            candidates,
-        } = *modal
-        else {
-            panic!("expected the picker");
-        };
-        // The commit names the PR and the requested list the picker showed.
-        assert_eq!((key.as_str(), pr_number), ("one", 7));
-        assert_eq!(original, ["maintainer"]);
-        assert_eq!(host, None);
-        assert_eq!(
-            candidates
-                .iter()
-                .map(|option| (option.login.as_str(), option.selected))
-                .collect::<Vec<_>>(),
-            [
-                ("suggested", false),
-                ("maintainer", true),
-                ("contributor", false)
-            ]
-        );
-        assert_eq!(candidates[0].label, "suggested (suggested, commenter)");
-        assert_eq!(
-            candidates[1].label,
-            "maintainer (requested, suggested, author)"
-        );
-        assert_eq!(candidates[2].label, "contributor (12 commits)");
-    }
-
-    #[test]
-    fn reviewers_answer_every_board() {
-        // Empty and partial boards never panic and never ask a host.
-        assert_eq!(
-            reviewers(&Board::default(), "one"),
-            LocalMenu::Notice(ROW_GONE.into())
-        );
-        let mut disabled = board(Some(reviewed()));
-        disabled.display.reviewers = false;
-        assert_eq!(
-            notice(reviewers(&disabled, "one")),
-            "reviewers are disabled for this repository"
-        );
-        assert_eq!(
-            reviewers(&board(Some(reviewed())), "one"),
-            LocalMenu::NotYet(
-                "reviewer list is still loading".into(),
-                Some(wt_core::Domain::Github)
-            )
-        );
-        let mut draft = board(Some(pr(true, &[], false)));
-        draft.reviewers = Some(pool());
-        assert_eq!(
-            notice(reviewers(&draft, "one")),
-            "PR #7 is a draft (mark it ready first)"
-        );
-        let mut alone = board(Some(pr(false, &[], false)));
-        alone.reviewers = Some(ReviewerPool {
-            viewer: "viewer".into(),
-            ..Default::default()
-        });
-        assert_eq!(notice(reviewers(&alone, "one")), "no reviewer candidates");
-    }
-
-    #[test]
-    fn a_remote_rows_reviewers_come_from_its_own_host() {
-        let mut board = board(Some(reviewed()));
-        board.rows[0].host = Some("builder".into());
-        // This machine's pool and policy say nothing about that host.
-        board.reviewers = Some(pool());
-        board.display.reviewers = false;
-        assert_eq!(
-            notice(reviewers(&board, "one")),
-            "reviewers are disabled for this repository"
-        );
-        board.host_display.insert(
-            "builder".into(),
-            DisplayPolicy {
-                reviewers: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            reviewers(&board, "one"),
-            LocalMenu::NotYet(
-                "reviewer list is still loading".into(),
-                Some(wt_core::Domain::Github)
-            )
-        );
-        board.host_reviewers.insert(
-            "builder".into(),
-            ReviewerPool {
-                viewer: "contributor".into(),
-                ..pool()
-            },
-        );
-        let LocalMenu::Modal { modal, .. } = reviewers(&board, "one") else {
-            panic!("expected the picker");
-        };
-        let UiModal::Reviewers { candidates, .. } = *modal else {
-            panic!("expected the picker");
-        };
-        assert_eq!(
-            candidates
-                .iter()
-                .map(|option| option.login.as_str())
-                .collect::<Vec<_>>(),
-            ["suggested", "maintainer", "viewer"]
         );
     }
 

@@ -13,12 +13,11 @@ use wt_runtime::{Expired, Mutation, PendingPhase, PendingView, Provenance, Sourc
 use super::text::{age, now_ms};
 use crate::{Model, UiMutation, theme};
 
-/// Domains behind the worktree list and its review section.
+/// Domains behind the worktree list.
 pub(crate) const LIST: &[Domain] = &[
     Domain::Git,
     Domain::Metadata,
     Domain::Github,
-    Domain::Reviews,
     Domain::Issues,
     Domain::Sessions,
     Domain::Presentation,
@@ -348,7 +347,7 @@ mod tests {
 
     #[test]
     fn cache_status_names_only_the_host_and_domain_that_remain_restored() {
-        let cached = SourceSnapshot::<()>::test_restored((), Domain::Reviews, 1);
+        let cached = SourceSnapshot::<()>::test_restored((), Domain::Issues, 1);
         let mut board = crate::Board::default();
         board.host_domains.insert(
             "dev@192.0.2.10 [config:/private/config.toml]".into(),
@@ -367,13 +366,13 @@ mod tests {
         let shown = status(&model, LIST);
         assert_eq!(
             shown.cached,
-            vec![(Some("MaxBook".into()), Domain::Reviews, 1)]
+            vec![(Some("MaxBook".into()), Domain::Issues, 1)]
         );
         let text: String = chip(&shown, Style::new())
             .iter()
             .map(|span| span.content.to_string())
             .collect();
-        assert!(text.contains("MaxBook reviews cached"), "{text}");
+        assert!(text.contains("MaxBook tracker cached"), "{text}");
         assert!(!text.contains("192.0.2.10"));
         assert!(!text.contains("config:"));
         assert!(!text.contains("GitHub cached"));

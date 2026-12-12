@@ -222,8 +222,7 @@ def add_watch(kind, args):
                                             "conds": conds, "note": note})
         return s["watches"][-1]["id"]
     wid = locked_state(add)
-    verb = "wakes" if kind == "wake" else "tells the person about"
-    finish(f"✓ watch {wid}: {verb} {target} when {' and '.join(conds)}" + (f": {note}" if note else "")
+    finish(f"✓ watch {wid}: wakes {target} when {' and '.join(conds)}" + (f": {note}" if note else "")
            + f"\n  cancel: wt watch cancel {wid}")
 
 
@@ -356,7 +355,7 @@ def wt():
         finish(owed_text())
     if sub == "mark":
         finish(f"✓ {SLUG} marked: {' '.join(rest)}")
-    if sub in ("wake", "notify"):
+    if sub == "wake":
         add_watch(sub, rest)
     if sub == "done":
         targets = [a for a in rest[:rest.index("--again")] if not a.startswith("-")] if "--again" in rest else []

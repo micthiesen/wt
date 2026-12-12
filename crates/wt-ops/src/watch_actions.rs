@@ -1,9 +1,7 @@
-//! What a met watch does: clear its worktree's merge gate, tell the person,
-//! wake the session. Each action is one automation fire. An action that
+//! What a met watch does: clear its worktree's merge gate or wake the
+//! session. Each action is one automation fire. An action that
 //! ended removes itself from the watch here; the engine's ledger is what
 //! keeps it from running twice.
-
-use std::time::Duration;
 
 use wt_app_core::{
     automation_engine::{AutomationOutcome, DeliverySlot},
@@ -14,9 +12,6 @@ use wt_core::{
     feed::{FeedEvent, Prompt},
     watch::WatchAction,
 };
-use wt_platform::process::CommandSpec;
-
-const NOTIFY_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Wake the session for a check that came due: wt's own delivery, used
 /// where no configured rule brings the check to the session. Nothing is
@@ -80,7 +75,6 @@ pub async fn dispatch(
     };
     match watch.action {
         WatchAction::Unblock => unblock(ctx, watch).await,
-        WatchAction::Notify => notify(ctx, &fire.slug, watch).await,
         WatchAction::Wake => {
             let now_ms = wt_app_core::feeds::epoch_ms();
             let now = wt_app_core::display_time::local_time_components(now_ms)
@@ -173,9 +167,6 @@ pub fn settle(
         WatchAction::Wake => {
             store.complete_wake(id, landing, unconfirmed, now_ms)?;
         }
-        WatchAction::Notify => {
-            store.complete_action(id, action)?;
-        }
     }
     Ok(())
 }
@@ -195,63 +186,6 @@ async fn unblock(ctx: &AppContext, watch: &WatchFire) -> (AutomationOutcome, Opt
         // Nothing may have been written; the same witnessed write is safe
         // to try again.
         Err(error) => (defer(format!("cannot write the status: {error:#}")), None),
-    }
-}
-
-async fn notify(
-    ctx: &AppContext,
-    slug: &str,
-    watch: &WatchFire,
-) -> (AutomationOutcome, Option<String>) {
-    let title = format!("wt · {slug}");
-    let now_ms = wt_app_core::feeds::epoch_ms();
-    let body = notification_body(
-        watch,
-        lateness(watch, local_clock(now_ms), late_grace_ms()).as_ref(),
-    );
-    let banner = crate::automation_builtins::desktop_notify(ctx, &title, &body)
-        .await
-        .map_err(|error| format!("desktop notification: {error:#}"));
-    let command = match &ctx.config.notify.command {
-        Some(command) => Some(run_notify_command(ctx, command, &title, &body).await),
-        None => None,
-    };
-    let reached = banner == Ok(true) || command == Some(Ok(()));
-    let failures = [banner.clone().err(), command.clone().and_then(Result::err)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("; ");
-    if reached {
-        let error = complete(ctx, watch, false).await;
-        return (DONE, error.or((!failures.is_empty()).then_some(failures)));
-    }
-    if !failures.is_empty() {
-        // Nobody was told: try again later rather than drop the news.
-        return (defer(failures), None);
-    }
-    let error = complete(ctx, watch, false).await;
-    (
-        DONE,
-        error.or(Some(format!(
-            "watch {}: this platform has no desktop notifications; set [notify] command to be told ({body})",
-            watch.id
-        ))),
-    )
-}
-
-/// What the person reads: the text they or an agent wrote, or what held,
-/// and when it was due if it arrives late.
-fn notification_body(watch: &WatchFire, late: Option<&Late>) -> String {
-    let text = wt_core::sanitize_terminal_text(watch.text.trim());
-    let body = if text.is_empty() {
-        wt_core::sanitize_terminal_text(&watch.held)
-    } else {
-        text
-    };
-    match late {
-        Some(late) => format!("{body}\nDue {}; this arrives {} late.", late.due, late.by),
-        None => body,
     }
 }
 
@@ -304,44 +238,6 @@ pub fn lateness(
         due: wt_core::watch::describe_instant_with_utc(due, clock),
         by: wt_core::watch::countdown(late),
     })
-}
-
-/// Run the configured [notify] command with this title and body, as a
-/// watch's notification does; `None` when none is configured.
-pub async fn notify_command(
-    ctx: &AppContext,
-    title: &str,
-    body: &str,
-) -> Option<Result<(), String>> {
-    let command = ctx.config.notify.command.as_ref()?;
-    Some(run_notify_command(ctx, command, title, body).await)
-}
-
-async fn run_notify_command(
-    ctx: &AppContext,
-    command: &[String],
-    title: &str,
-    body: &str,
-) -> Result<(), String> {
-    let values = [("title", title), ("body", body)];
-    let mut argv = command
-        .iter()
-        .map(|arg| crate::watch_probe::expand(arg, &values));
-    let program = argv.next().ok_or("[notify] command is empty")?;
-    let mut spec = CommandSpec::new(program)
-        .args(argv)
-        .cwd(&ctx.config.paths.main_clone);
-    spec.timeout = NOTIFY_COMMAND_TIMEOUT;
-    spec.output_limit = 64 * 1024;
-    let output = ctx
-        .processes
-        .run(spec, &ctx.cancellation)
-        .await
-        .map_err(|error| format!("[notify] command: {error}"))?;
-    output
-        .checked("[notify] command")
-        .map(|_| ())
-        .map_err(|error| error.to_string())
 }
 
 /// The prompt that wakes a session. The note was written earlier, by this
@@ -693,14 +589,6 @@ mod tests {
                 days.due
             ))
         );
-        // The person's notification says it too.
-        assert_eq!(
-            notification_body(&timed, Some(&days)),
-            format!(
-                "Run the smoke test and report.\nDue {}; this arrives 2d late.",
-                days.due
-            )
-        );
         // A watch on anything but a time has no due instant: never late.
         let event = fire("one", None);
         assert_eq!(lateness(&event, at(86_400_000), LATE_GRACE_MS), None);
@@ -713,20 +601,6 @@ mod tests {
         assert_eq!(
             unconfirmed_wake("fix-login", &wake).sanitized().text(),
             "Wake-up for fix-login was sent but its delivery is not confirmed, and wt will not send it again. Check the session: Run the smoke test."
-        );
-    }
-
-    #[test]
-    fn a_notification_says_the_written_text_or_what_held() {
-        let mut watch = fire("one", None);
-        assert_eq!(
-            notification_body(&watch, None),
-            "Run the smoke test and report."
-        );
-        watch.text = "  ".into();
-        assert_eq!(
-            notification_body(&watch, None),
-            "#3806 in production; 17:00 today"
         );
     }
 

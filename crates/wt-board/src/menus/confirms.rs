@@ -1,5 +1,5 @@
 //! Confirmations and prompts built from the board: clearing caches, restoring
-//! removed worktrees, checking out a review request, and creating a worktree.
+//! removed worktrees, and creating a worktree.
 
 use super::{LocalMenu, Menu};
 use crate::{Board, ConfirmAction, PickerAction, PickerOption, TextAction, UiAction, UiModal};
@@ -36,42 +36,6 @@ pub(super) fn restore_removed(board: &Board, key: &str) -> LocalMenu {
         },
         cancel_key: None,
     })
-}
-
-/// Check out a review request at the PR head the user saw.
-pub(super) fn review_checkout(
-    board: &Board,
-    url: &str,
-    updated_at: &str,
-    branch: &str,
-    host: Option<&str>,
-) -> LocalMenu {
-    let Some(row) = board.review_requests.iter().find(|row| {
-        row.url == url
-            && row.updated_at == updated_at
-            && row.branch == branch
-            && row.host.as_deref() == host
-    }) else {
-        return LocalMenu::Notice("review request changed; refresh and select it again".into());
-    };
-    LocalMenu::Modal {
-        modal: Box::new(UiModal::Confirm {
-            title: format!("Check out PR #{} for review?", row.number),
-            lines: vec![
-                row.title.clone(),
-                branch.to_owned(),
-                "Create a worktree in Reviews at the verified PR head.".into(),
-            ],
-            action: ConfirmAction::ReviewCheckout {
-                url: url.to_owned(),
-                updated_at: updated_at.to_owned(),
-                branch: branch.to_owned(),
-            },
-            cancel_key: Some('w'),
-        }),
-        warm: None,
-        host: row.host.clone(),
-    }
 }
 
 /// `Ctrl+N`: choose a host when remote hosts are configured, then name the
@@ -128,7 +92,7 @@ pub fn new_worktree_prompt(initial: &str, placement: Option<crate::CreatePlaceme
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HostChoice, RemovedHistoryRow, ReviewRequestRow};
+    use crate::{HostChoice, RemovedHistoryRow};
 
     fn confirm(menu: LocalMenu) -> (String, ConfirmAction, Vec<String>, Option<char>) {
         let LocalMenu::Modal { modal, .. } = menu else {
@@ -182,54 +146,6 @@ mod tests {
         );
         assert!(matches!(
             restore_removed(&Board::default(), "one"),
-            LocalMenu::Notice(_)
-        ));
-    }
-
-    #[test]
-    fn review_checkout_matches_the_request_it_describes() {
-        let board = Board {
-            review_requests: vec![ReviewRequestRow {
-                url: "https://example.test/pull/7".into(),
-                updated_at: "t1".into(),
-                branch: "feature/review".into(),
-                title: "Review me".into(),
-                number: 7,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let (title, action, lines, cancel_key) = confirm(review_checkout(
-            &board,
-            "https://example.test/pull/7",
-            "t1",
-            "feature/review",
-            None,
-        ));
-        assert_eq!(title, "Check out PR #7 for review?");
-        assert_eq!(lines[0], "Review me");
-        assert_eq!(cancel_key, Some('w'));
-        assert_eq!(
-            action,
-            ConfirmAction::ReviewCheckout {
-                url: "https://example.test/pull/7".into(),
-                updated_at: "t1".into(),
-                branch: "feature/review".into(),
-            }
-        );
-        // A moved request no longer matches what the user selected.
-        assert!(matches!(
-            review_checkout(
-                &board,
-                "https://example.test/pull/7",
-                "t2",
-                "feature/review",
-                None,
-            ),
-            LocalMenu::Notice(_)
-        ));
-        assert!(matches!(
-            review_checkout(&Board::default(), "u", "t", "b", None),
             LocalMenu::Notice(_)
         ));
     }

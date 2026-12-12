@@ -35,7 +35,6 @@ pub const SETTLING_DOMAINS: &[Domain] = &[
     Domain::Git,
     Domain::Metadata,
     Domain::Github,
-    Domain::Reviews,
     Domain::Sessions,
     Domain::Actions,
 ];

@@ -83,7 +83,7 @@ pub const SEND: &str = "\u{F1D8}"; // paper plane: a message to the agent
 pub const SKILL: &str = "\u{F120}"; // terminal prompt: a skill or slash command ran
 pub const NOTE: &str = "\u{F249}"; // sticky note: a mark someone added
 
-// Feed lines (the attention and activity panes) that no board fact covers.
+// Feed lines that no board fact covers.
 // Octicons, like the list's right group: Font Awesome's lettered circles
 // draw their letters too small to read at cell size.
 pub const SECTION: &str = "\u{F413}"; // folder: moved to a section

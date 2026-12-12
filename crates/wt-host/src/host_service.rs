@@ -216,7 +216,6 @@ impl HostService {
                     }
                     _ => self.sources.github_refresh.refresh(),
                 },
-                Domain::Reviews => self.sources.review_requests.refresh(),
                 Domain::Sessions => {
                     self.sources.sessions.inventory.refresh();
                     self.sources.sessions.discoveries.refresh();
@@ -333,26 +332,6 @@ impl HostService {
         // that has been failing, say): its PR and head checks need a recent
         // read. Landing evidence for cleanup stays valid at any age.
         let github_for_writes = github.filter(|github| github.fresh_within(WRITE_EVIDENCE_AGE));
-        if let UiAction::SubmitReviewers {
-            key,
-            pr_number,
-            original,
-            selected,
-        } = &command
-        {
-            let board = board.ok_or_else(|| anyhow::anyhow!("worktree board is still loading"))?;
-            return Box::pin(self.sources.github_pickers.submit_reviewers(
-                wt_sources::github_pickers::ReviewerSubmission {
-                    key,
-                    pr_number: *pr_number,
-                    original,
-                    selected,
-                    board,
-                    github: github_for_writes,
-                },
-            ))
-            .await;
-        }
         let github_action = match &command {
             UiAction::GithubMarkReady { key, pin } => Some(GithubAction::MarkReady {
                 key: key.clone(),
@@ -382,42 +361,6 @@ impl HostService {
             .await;
         }
         let reply = match command {
-            UiAction::ReviewCheckout {
-                url,
-                updated_at,
-                branch,
-            } => {
-                let created = Box::pin(self.sources.review_requests.checkout(
-                    wt_sources::review_requests::ReviewCheckout {
-                        url,
-                        updated_at,
-                        branch,
-                    },
-                ))
-                .await?;
-                UiReply {
-                    message: format!(
-                        "Created {} for review",
-                        wt_ops::commands::resolve::worktree_label(
-                            &self.context,
-                            created.target.slug()
-                        )
-                        .await
-                    ),
-                    select_when_visible: Some(wt_core::worktree_target_key(&created.target)),
-                    ..Default::default()
-                }
-            }
-            UiAction::DismissReviewRequest { url, updated_at } => {
-                self.sources
-                    .review_requests
-                    .dismiss(&url, &updated_at)
-                    .await?;
-                UiReply {
-                    message: "Dismissed the review request until it changes".into(),
-                    ..Default::default()
-                }
-            }
             UiAction::RestoreRemoved {
                 key,
                 removed_at,
@@ -499,8 +442,7 @@ impl HostService {
         self.action_requires_pr(command)
             || matches!(
                 command,
-                UiAction::SubmitReviewers { .. }
-                    | UiAction::GithubMarkReady { .. }
+                UiAction::GithubMarkReady { .. }
                     | UiAction::GithubSetAutoMerge { .. }
                     | UiAction::GithubShip { .. }
                     | UiAction::GithubFailedChecks { .. }
@@ -519,8 +461,7 @@ impl HostService {
                     _ => return None,
                 }
             }
-            UiAction::SubmitReviewers { key, .. }
-            | UiAction::GithubMarkReady { key, .. }
+            UiAction::GithubMarkReady { key, .. }
             | UiAction::GithubSetAutoMerge { key, .. }
             | UiAction::GithubShip { key, .. }
             | UiAction::GithubFailedChecks { key } => key.as_str(),
@@ -664,7 +605,6 @@ mod tests {
                 key: "one".into(),
                 target: wt_tui::SessionTarget::Shell,
             },
-            UiAction::PrepareReviewers { key: "one".into() },
             UiAction::PrepareGithub {
                 key: "one".into(),
                 ship: true,

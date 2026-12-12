@@ -686,15 +686,15 @@ fn retired_settings_load_as_unknown_keys() {
     text.push_str(
         "\n[ai]\nmodel = 'x'\n[codex]\nanimations = false\n[naming]\nharness = 'codex'\n\
          [browser]\nchrome_profile = 'Default'\n[remote]\nhost = 'legacy'\n\
-         [[remotes]]\nhost = 'worker'\n[instance]\nrole = 'worker'\n\
-         [github]\ndefault_reviewer = 'ana'\npr_target = 'linear'\n[service]\nenabled = false\n\
+         [[remotes]]\nhost = 'worker'\n[instance]\nrole = 'worker'\n[notify]\ncommand = ['push']\n\
+         [github]\ndefault_reviewer = 'ana'\npr_target = 'linear'\nignored_review_repositories = ['o/r']\n[service]\nenabled = false\n\
          [issue_tracker]\n[issue_tracker.linear]\nworkspace = 'acme'\n\
          [[automations]]\nid='old'\non='rabbit.unresolved'\nrun='builtin:notify'\n",
     );
     text = text.replace("[paths]\n", "[paths]\nwezterm_cli = '/bin/wezterm'\n");
     let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
 
-    for retired in ["[remote]", "[remotes]", "[instance]"] {
+    for retired in ["[remote]", "[remotes]", "[instance]", "[notify]"] {
         assert!(
             config
                 .warnings
@@ -723,6 +723,7 @@ fn retired_settings_load_as_unknown_keys() {
         "issue_tracker.linear",
         "github.default_reviewer",
         "github.pr_target",
+        "github.ignored_review_repositories",
         "service.enabled",
     ] {
         assert!(
@@ -1162,7 +1163,7 @@ delivery='auto'
 }
 
 #[test]
-fn checks_and_notify_are_argv_and_the_watch_trigger_is_reserved() {
+fn checks_are_argv_and_the_watch_trigger_is_reserved() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     fs::create_dir_all(&home).unwrap();
@@ -1173,12 +1174,10 @@ fn checks_and_notify_are_argv_and_the_watch_trigger_is_reserved() {
     };
     let config = load("").unwrap();
     assert!(config.checks.is_empty());
-    assert_eq!(config.notify.command, None);
 
     let config = load(
         "\n[[checks]]\nid = 'secret'\ndescription = 'a secret is set'\nrun = ['vault', 'has', '{{arg}}']\n\
-         [[checks]]\nid = 'flag.on'\nrun = ['flag']\nevery_seconds = 30\ntimeout_seconds = 5\n\
-         [notify]\ncommand = ['push', '{{title}}', '{{body}}']\n",
+         [[checks]]\nid = 'flag.on'\nrun = ['flag']\nevery_seconds = 30\ntimeout_seconds = 5\n",
     )
     .unwrap();
     assert_eq!(config.checks[0].id, "secret");
@@ -1197,10 +1196,6 @@ fn checks_and_notify_are_argv_and_the_watch_trigger_is_reserved() {
             config.checks[1].timeout_seconds
         ),
         (30, 5)
-    );
-    assert_eq!(
-        config.notify.command.as_deref().unwrap(),
-        ["push", "{{title}}", "{{body}}"]
     );
 
     for (extra, expected) in [
@@ -1242,11 +1237,6 @@ fn checks_and_notify_are_argv_and_the_watch_trigger_is_reserved() {
             "\n[[checks]]\nid = 'a'\nrun = ['x']\ntimeout_seconds = 0\n",
             "checks[0].timeout_seconds must be a positive integer",
         ),
-        (
-            "\n[notify]\ncommand = []\n",
-            "notify.command must be an array of nonempty strings",
-        ),
-        ("\n[notify]\ncommand = 'push it'\n", "notify: "),
         (
             "\n[[automations]]\nid = 'w'\non = 'watch.met'\nrun = 'builtin:notify'\n",
             "automations[0].on \"watch.met\" is wt's own trigger for watches",

@@ -190,15 +190,6 @@ fn pr_presentation(pr: &PullRequest) -> wt_board::PrPresentation {
             .iter()
             .map(|login| sanitize_terminal_text(login))
             .collect(),
-        suggested_reviewers: pr
-            .suggested_reviewers
-            .iter()
-            .map(|reviewer| wt_board::SuggestedReviewerView {
-                login: sanitize_terminal_text(&reviewer.login),
-                author: reviewer.is_author,
-                commenter: reviewer.is_commenter,
-            })
-            .collect(),
         review_bot: pr.review_bot.as_ref().map(|bot| wt_board::ReviewBotView {
             state: sanitize_terminal_text(&bot.state).to_ascii_lowercase(),
             unresolved: bot.unresolved,

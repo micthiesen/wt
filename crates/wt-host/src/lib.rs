@@ -19,4 +19,3 @@ pub mod terminal_client;
 pub mod terminal_hub;
 pub mod terminal_palette;
 pub mod terminal_server;
-mod watch_actions;

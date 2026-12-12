@@ -32,7 +32,7 @@ other `@skill-id` references. See [OpenCode sessions](opencode.md).
 | `start` skill | kick off work inside a prepared worktree (brief → research → build → review → test → status hand-off) |
 | `operate` skill | run a worktree whose deliverable is a hosted operation (migration cutover, backfill, infrastructure change, release step) rather than a PR: a runbook marking each step read or write with its expected result and rollback, unattended read-only prep, writes only on a human go recorded verbatim with its time and held by a gate rather than a timer, checks timed from the actual event, a numbered guide for console steps only a person can do, and `wt status verified` with the evidence. The `start` skill points at it; the worker protocol does not, to stay within its budget |
 | `handoff` skill | move a distinct follow-up into a new worktree, write its `prompt.txt`, and start the configured primary agent |
-| `shepherd` skill | the fleet sweep behind `/shepherd`: drive every row toward mergeable on a loop, arm the merge for each ready row, and keep watching until it lands, re-arming after an eviction. One-off waits go to `wt wake --slug` / `wt notify --slug`, and an observable gate gets `--until`, rather than staying in the loop |
+| `shepherd` skill | the fleet sweep behind `/shepherd`: drive every row toward mergeable on a loop, arm the merge for each ready row, and keep watching until it lands, re-arming after an eviction. One-off waits go to `wt wake --slug`, and an observable gate gets `--until`, rather than staying in the loop |
 | `babysit` skill | the single-worktree counterpart behind `/babysit`: see your own branch through the review bot's findings and its follow-up reviews, then merge it — the one place an agent lands a PR, and only on the human's explicit invocation. It stays in the session until the PR has merged, blocking on `wt wait --any ...` between passes (`reviewed`, `settled`, then `merged`, `evicted`, `closed` once armed), and hands a wait to a wake only when what remains is genuinely long; the landing itself sets no wake, since one delivered after the merge would be an owed step with nothing to do, and wt wakes it for an owed check |
 | `triage` skill | turn a pasted task batch into prioritized, ready-to-work worktrees |
 
@@ -40,7 +40,7 @@ other `@skill-id` references. See [OpenCode sessions](opencode.md).
 
 The rules for an agent working in a wt worktree (work status, decision
 ownership and the `needs-human` refusal test, manual testing, the dev server,
-shared-checkout safety, waiting through `wt wait` / `wt wake` / `wt notify`
+shared-checkout safety, waiting through `wt wait` / `wt wake`
 instead of sleeping or polling, what is owed, the ready note) are the
 **worker protocol**, `skills/protocol.md`. The binary bundles it, and wt
 gives it to each session it starts in a worktree, as standing instructions
@@ -150,8 +150,9 @@ what's installed.
 An **intact copy wt installed** (the *outdated* state below) is updated
 without a question: you said yes to that copy once, and asking again on every
 release stops a board that relaunches after an update at a prompt. The update
-appears in all activity as `updated agent skills: manager, wt`. If it cannot
-be written, the board starts anyway and the failure is logged there instead.
+appears on the attention feed as `updated agent skills: manager, wt`. If it
+cannot be written, the board starts anyway and the failure is reported there
+instead.
 `[skills] auto_update = false` asks about these too.
 
 Everything else is asked **y/n once per pending change**: a unit that is not

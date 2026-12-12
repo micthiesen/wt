@@ -84,8 +84,8 @@ human or another owner does next.
   for a go for it.
 - Report milestones, not chatter: a status note per phase
   (`wt status working -m "cutover done 14:05; checks at +15m, +1h, +4h"`)
-  and `wt notify` when the human asked to be told. No step-by-step
-  narration.
+  and, when the human asked to be told, a `wt wake` whose note says what
+  to tell them. No step-by-step narration.
 
 ## 6. Checks after the event
 

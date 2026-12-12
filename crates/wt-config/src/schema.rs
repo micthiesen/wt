@@ -127,7 +127,6 @@ impl Default for GithubEventsConfig {
 pub struct GithubConfig {
     /// Off unless the repository uses human code review.
     pub reviewers: bool,
-    pub ignored_review_repositories: Vec<String>,
     pub ignored_checks: Vec<String>,
     pub events: Option<GithubEventsConfig>,
 }
@@ -526,15 +525,6 @@ impl Default for CheckConfig {
     }
 }
 
-/// How a watch tells the person, besides the desktop banner.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NotifyConfig {
-    /// Argv, run in the main clone with no shell. `{{title}}` and
-    /// `{{body}}` are replaced inside each argument.
-    pub command: Option<Vec<String>>,
-}
-
 /// What a worktree's history records beyond wt's own events.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -771,8 +761,6 @@ pub struct Config {
     pub environments: EnvironmentsConfig,
     /// `[[checks]]`: probes a watch can wait on.
     pub checks: Vec<CheckConfig>,
-    /// `[notify]`: an extra command for watch notifications.
-    pub notify: NotifyConfig,
     /// `[history]`: which skill uses a worktree's history records.
     pub history: HistoryConfig,
     pub lifecycle: LifecycleConfig,

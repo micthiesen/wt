@@ -3243,10 +3243,9 @@ mod tests {
         let mut context = AutomationEvalContext {
             watches: vec![
                 met_watch("aaaaaa", "one", &WatchAction::ALL),
-                met_watch("bbbbbb", "one", &[WatchAction::Notify]),
-                // Its worktree is gone: telling the person still happens,
-                // waking a session cannot.
-                met_watch("cccccc", "gone", &[WatchAction::Notify, WatchAction::Wake]),
+                met_watch("bbbbbb", "one", &[WatchAction::Unblock]),
+                // Its worktree is gone: there is no session to wake.
+                met_watch("cccccc", "gone", &[WatchAction::Wake]),
             ],
             ..AutomationEvalContext::default()
         };
@@ -3260,12 +3259,7 @@ mod tests {
         // The wake waits until the same watch has cleared its gate.
         assert_eq!(
             seen(&fires),
-            [
-                "wt.watch:aaaaaa:unblock",
-                "wt.watch:aaaaaa:notify",
-                "wt.watch:bbbbbb:notify",
-                "wt.watch:cccccc:notify",
-            ]
+            ["wt.watch:aaaaaa:unblock", "wt.watch:bbbbbb:unblock"]
         );
         assert!(fires.iter().all(|fire| fire.quiesce_slugs.is_empty()));
         let identities: BTreeSet<_> = fires.iter().map(fire_identity).collect();
@@ -3278,14 +3272,14 @@ mod tests {
         // fires, so its delivery can say how late it is.
         context.watches[0].due_at_ms = Some(1_000);
         let fires = evaluate(&[], std::slice::from_ref(&live), &context);
-        assert_eq!(fires[1].fire_keys, ["wt.watch:aaaaaa:wake"]);
-        assert_eq!(fires[1].watch.as_ref().unwrap().due_at_ms, Some(1_000));
-        assert_eq!(fires[2].watch.as_ref().unwrap().due_at_ms, None);
+        assert_eq!(fires[0].fire_keys, ["wt.watch:aaaaaa:wake"]);
+        assert_eq!(fires[0].watch.as_ref().unwrap().due_at_ms, Some(1_000));
+        assert_eq!(fires[1].watch.as_ref().unwrap().due_at_ms, None);
         let stored: crate::types::WatchFire =
-            serde_json::from_value(serde_json::to_value(fires[1].watch.as_ref().unwrap()).unwrap())
+            serde_json::from_value(serde_json::to_value(fires[0].watch.as_ref().unwrap()).unwrap())
                 .unwrap();
         assert_eq!(stored.due_at_ms, Some(1_000));
-        assert_eq!(fires[1].quiesce_slugs, ["one"]);
+        assert_eq!(fires[0].quiesce_slugs, ["one"]);
         let removing = AutomationRow {
             removing: true,
             ..live.clone()
@@ -3297,9 +3291,6 @@ mod tests {
 
         // A paused worktree holds everything of its watches.
         context.pauses.slugs.insert("one".into());
-        assert_eq!(
-            seen(&evaluate(&[], &[live], &context)),
-            ["wt.watch:cccccc:notify"]
-        );
+        assert!(evaluate(&[], &[live], &context).is_empty());
     }
 }

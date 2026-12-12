@@ -916,20 +916,15 @@ def main():
 
     def late_wake_part():
         # A wake whose time passes while the service is stopped arrives
-        # late and says so, the gap raises one notice (attention feed and
-        # [notify] command), and [service] keep_awake holds one idle-sleep
-        # assertion that an in-place restart does not double.
+        # late and says so, the gap raises one attention notice, and
+        # [service] keep_awake holds one idle-sleep assertion that an
+        # in-place restart does not double.
         received = root / "claude-received.jsonl"
         fake_claude = root / "fixture-bin" / "claude"
         fake_claude.write_text(f"#!{sys.executable}\n" + FAKE_CLAUDE.replace("__RECEIVED__", repr(str(received))))
         fake_claude.chmod(0o755)
-        told = root / "notified.jsonl"
-        notifier = root / "notify.py"
-        notifier.write_text("import json, sys\n"
-                            f"open({str(told)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
         with config.open("a") as edited:
-            edited.write('[service]\nkeep_awake = "1h"\n'
-                         f'[notify]\ncommand = [{json.dumps(sys.executable)}, {json.dumps(str(notifier))}, "{{{{title}}}}", "{{{{body}}}}"]\n')
+            edited.write('[service]\nkeep_awake = "1h"\n')
         late_env = {"WT_AUTOMATIONS": "on", "WT_WAKE_LATE_GRACE_MS": "1000", "WT_MISSED_WAKE_GAP_MS": "4000"}
         wt("service", "start", extra=late_env)
         engine = one_service()
@@ -963,29 +958,23 @@ def main():
         result["late_wake_prompt"] = prompt
         assert expect.LATE_WAKE_PROMPT.match(prompt), prompt
         assert prompt.endswith("native late wake"), prompt
-        notices = wait(lambda: told.exists() and told.read_text().splitlines(), 20,
-                       "the missed wake-ups notice reached [notify] command")
-        notice = json.loads(notices[0])
-        result["missed_notice"] = notice
-        assert notice[0] == "wt · missed wake-ups", notice
-        assert notice[1].startswith("1 timed watch came due while nothing was evaluating watches"), notice
-        assert expect.missed_wake(bench) in notice[1], notice
 
         def attention_lines():
-            found = 0
-            for log in root.rglob("*.log"):
-                for line in log.read_text(errors="replace").splitlines():
-                    if "wt_attention" in line and "came due while nothing was evaluating" in line:
-                        found += 1
-            return found
+            return [line
+                    for log in root.rglob("*.log")
+                    for line in log.read_text(errors="replace").splitlines()
+                    if "wt_attention" in line and "came due while nothing was evaluating" in line]
 
-        wait(attention_lines, 10, "the attention feed has the missed wake-ups notice")
+        notices = wait(attention_lines, 20, "the attention feed has the missed wake-ups notice")
+        result["missed_notice"] = notices[0]
+        assert "1 timed watch came due while nothing was evaluating watches" in notices[0], notices
+        assert expect.missed_wake(bench) in notices[0], notices
         # Started again soon after: no gap, no second notice.
         wt("service", "stop")
         wt("service", "start", extra=late_env)
         attached(0)
         time.sleep(4)
-        assert len(told.read_text().splitlines()) == 1, told.read_text()
+        assert len(attention_lines()) == 1, attention_lines()
         assert len(received.read_text().splitlines()) == 1, received.read_text()
         wt("service", "stop")
         return ["late wake says so", "missed wake-ups notice once", "keep_awake one assertion across restart"]

@@ -210,7 +210,6 @@ impl Store {
                 log,
                 new,
                 now_ms,
-                None,
                 &candidates,
                 is_kept,
             )? {
@@ -747,7 +746,6 @@ pub(crate) fn displace_checks(
             log,
             new,
             now_ms,
-            None,
             &candidates,
             true,
         )? {

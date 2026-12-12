@@ -600,7 +600,7 @@ async fn without_a_token_or_a_reachable_api_reads_run_gh() {
 }
 
 /// The thread authors and the thread pages past the first are read at the
-/// same time, and the picker and failed-run reads use the API too.
+/// same time, and the login and failed-run reads use the API too.
 #[tokio::test]
 async fn follow_up_reads_overlap_and_plain_reads_use_the_api() {
     let dir = tempdir().unwrap();
@@ -616,10 +616,6 @@ async fn follow_up_reads_overlap_and_plain_reads_use_the_api() {
         let query = request.query();
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/user") => ok(r#"{"login":"reviewer","id":1}"#),
-            ("GET", path) if path.starts_with("/repos/acme/app/contributors") => {
-                ok(r#"[{"login":"author","contributions":7},{"login":"ci[bot]","contributions":9}]"#)
-            }
-            ("GET", path) if path.starts_with("/repos/acme/app/commits") => ok("[]"),
             ("GET", path) if path.starts_with("/repos/acme/app/actions/runs") => {
                 ok(r#"{"total_count":1,"workflow_runs":[{"id":77}]}"#)
             }
@@ -672,14 +668,6 @@ async fn follow_up_reads_overlap_and_plain_reads_use_the_api() {
     assert!(seen[3].query().contains("PRRT_b"));
 
     assert_eq!(client.viewer_login(&cancel).await.unwrap(), "reviewer");
-    let contributors = client.fetch_repo_contributors(&cancel).await.unwrap();
-    assert_eq!(
-        contributors
-            .iter()
-            .map(|c| c.login.as_str())
-            .collect::<Vec<_>>(),
-        ["author"]
-    );
     let (run, lines) = client
         .fetch_failed_run_log("team/fix#1", &cancel)
         .await

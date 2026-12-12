@@ -13,8 +13,6 @@ pub enum Domain {
     Metadata,
     /// Pull requests and merge queue for board branches.
     Github,
-    /// Pull requests awaiting the viewer's review.
-    Reviews,
     /// External issue-tracker statuses.
     Issues,
     /// tmux sessions and coding-agent discoveries.
@@ -41,11 +39,10 @@ pub enum Domain {
 
 impl Domain {
     /// Every domain, for summaries that must not silently miss one.
-    pub const ALL: [Domain; 15] = [
+    pub const ALL: [Domain; 14] = [
         Self::Git,
         Self::Metadata,
         Self::Github,
-        Self::Reviews,
         Self::Issues,
         Self::Sessions,
         Self::Activity,
@@ -62,7 +59,7 @@ impl Domain {
     /// Reads of this domain go to a remote service whose read model lags
     /// writes and is rate limited, so a change waits longer to be observed.
     pub const fn slow_reads(self) -> bool {
-        matches!(self, Self::Github | Self::Reviews | Self::Issues)
+        matches!(self, Self::Github | Self::Issues)
     }
 
     /// The name shown in pane status, e.g. "GitHub failed".
@@ -71,7 +68,6 @@ impl Domain {
             Self::Git => "Git",
             Self::Metadata => "state",
             Self::Github => "GitHub",
-            Self::Reviews => "reviews",
             Self::Issues => "tracker",
             Self::Sessions => "sessions",
             Self::Activity => "activity",
@@ -100,7 +96,6 @@ mod tests {
                 Domain::Git
                 | Domain::Metadata
                 | Domain::Github
-                | Domain::Reviews
                 | Domain::Issues
                 | Domain::Sessions
                 | Domain::Activity

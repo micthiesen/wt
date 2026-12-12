@@ -47,8 +47,8 @@ post-merge check needs no rule at all: wt wakes the owner when it is due, and
 `wt owed --all` lists what every worktree still owes.
 
 A one-off wait is not a loop either: "do Y when X" for one row is a
-`wt wake --slug`, "tell me when X" a `wt notify --slug`, and a gate wt can
-observe takes `--until` (below).
+`wt wake --slug` (for "tell me when X", its note says what to tell the
+human), and a gate wt can observe takes `--until` (below).
 
 Sweep only for what the engine can't express: composed messages (a static
 prompt telling the owner to compute its own conflict list is cheaper and
@@ -70,7 +70,7 @@ queue order, starting held work), and one-shot resources.
 - On stopping, clear the timer, report what changed and what waits on the
   human, and say plainly that the loop is off. For what waits on an event
   (a deploy, a release, another PR), leave a `wt wake --slug` for its owner
-  or a `wt notify --slug` rather than keeping the loop on.
+  rather than keeping the loop on.
 - A repeated alert with nothing changed is not an action: record the
   `--examined` verdict silently, with no new ask or nudge.
 

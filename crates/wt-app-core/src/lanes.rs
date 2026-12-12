@@ -105,7 +105,6 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::ToggleAutomations { .. }
         | A::CancelAutomations
         | A::ToggleRemovedAutomations { .. }
-        | A::DismissReviewRequest { .. }
         | A::KillAction { .. }
         | A::HardRefresh => Lane::HostControl(host),
         A::DiscoverSessions { .. } | A::ReadPullRequest { .. } => Lane::Prefetch(host),
@@ -126,8 +125,6 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         A::PrepareCreate { .. }
         | A::ResolveCreation { .. }
         | A::PrepareHardRefresh
-        | A::PrepareReviewCheckout { .. }
-        | A::PrepareReviewers { .. }
         | A::PrepareRestoreRemoved { .. }
         | A::PrepareGithub { .. }
         | A::PrepareActions { .. }
@@ -137,7 +134,6 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::PrepareRemove { .. }
         | A::PrepareStatus { .. }
         | A::PrepareBase { .. }
-        | A::PrepareNotify { .. }
         | A::PrepareSessions { .. }
         | A::PrepareHarnesses { .. }
         | A::PrepareStopTerminal { .. }
@@ -148,12 +144,10 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::GithubFailedChecks { .. } => unreachable!("menu declaration handles preparations"),
         A::Create { .. } | A::CreateResolved { .. } => Lane::Creation(host),
         A::Remove { key, .. } | A::DismissFailedRemoval { key, .. } => Lane::Removal(host, key),
-        A::SetTitle { key, .. }
-        | A::SetStatus { key, .. }
-        | A::SetNotify { key, .. }
-        | A::SetIssueOverride { key, .. } => Lane::Metadata(host, key),
-        A::SubmitReviewers { key, .. }
-        | A::GithubMarkReady { key, .. }
+        A::SetTitle { key, .. } | A::SetStatus { key, .. } | A::SetIssueOverride { key, .. } => {
+            Lane::Metadata(host, key)
+        }
+        A::GithubMarkReady { key, .. }
         | A::GithubSetAutoMerge { key, .. }
         | A::GithubShip { key, .. }
         | A::SetBase { key, .. } => Lane::Target(host, key),
@@ -176,9 +170,9 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         // Which checkouts a restack replays is read from the board; without
         // one it owns the host. See [`lane_on_board`].
         A::Restack { .. } => Lane::Host(host),
-        // Each makes one new checkout through the lifecycle service's create
+        // Makes one new checkout through the lifecycle service's create
         // path and touches no existing one, exactly as a creation does.
-        A::ReviewCheckout { .. } | A::RestoreRemoved { .. } => Lane::Creation(host),
+        A::RestoreRemoved { .. } => Lane::Creation(host),
         A::CleanupTargets { .. } => {
             unreachable!("cleanup lanes are resolved before host routing")
         }
@@ -1032,25 +1026,17 @@ mod tests {
     }
 
     #[test]
-    fn a_review_checkout_and_a_restore_are_creations() {
-        for action in [
-            UiAction::ReviewCheckout {
-                url: "u".into(),
-                updated_at: "t".into(),
-                branch: "feature/review".into(),
-            },
-            UiAction::RestoreRemoved {
-                key: "gone".into(),
-                removed_at: "t".into(),
-                branch: "feature/gone".into(),
-            },
-        ] {
-            assert_eq!(
-                lane_for(&action).unwrap(),
-                Lane::Creation(None),
-                "{action:?}"
-            );
-        }
+    fn a_restore_is_a_creation() {
+        let action = UiAction::RestoreRemoved {
+            key: "gone".into(),
+            removed_at: "t".into(),
+            branch: "feature/gone".into(),
+        };
+        assert_eq!(
+            lane_for(&action).unwrap(),
+            Lane::Creation(None),
+            "{action:?}"
+        );
     }
 
     #[test]

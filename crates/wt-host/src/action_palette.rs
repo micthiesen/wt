@@ -289,7 +289,7 @@ mod tests {
             "baseRefName": "main", "mergeCommitOid": null, "title": "t", "isDraft": false,
             "state": "OPEN", "mergeable": null, "mergeStateStatus": null, "checks": "pending",
             "failedChecks": [], "review": "none", "reviewRequests": 0,
-            "requestedReviewers": [], "suggestedReviewers": [], "autoMerge": null,
+            "requestedReviewers": [], "autoMerge": null,
             "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0,
             "mergedAt": null, "closedAt": null,
         }))

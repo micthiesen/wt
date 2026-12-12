@@ -17,7 +17,6 @@
 
 mod base;
 pub mod idle;
-pub mod notify;
 pub mod palette;
 mod remove;
 pub mod restack_idle;
@@ -134,19 +133,6 @@ impl UiAction {
             A::PrepareHardRefresh => Menu::Local(confirms::hard_refresh()),
             A::PrepareRestoreRemoved { key } => Menu::Local(confirms::restore_removed(board, key)),
             A::PrepareGithub { key, ship } => Menu::Local(github::menu(board, key, *ship)),
-            A::PrepareReviewers { key } => Menu::Local(github::reviewers(board, key)),
-            A::PrepareReviewCheckout {
-                url,
-                updated_at,
-                branch,
-                host,
-            } => Menu::Local(confirms::review_checkout(
-                board,
-                url,
-                updated_at,
-                branch,
-                host.as_deref(),
-            )),
             // The CI log is fetched from GitHub when the board shows a
             // failing check.
             A::GithubFailedChecks { key } => github::failed_checks(board, key),
@@ -166,7 +152,6 @@ impl UiAction {
             A::PrepareRemove { key } => remove::menu(board, key),
             A::PrepareStatus { key } => Menu::Local(status::menu(board, key)),
             A::PrepareBase { key } => base::menu(board, key),
-            A::PrepareNotify { key } => Menu::Local(notify::menu(board, key)),
             A::PrepareSessions { key, target } => {
                 Menu::Local(sessions::sessions_menu(board, key.as_deref(), *target))
             }
@@ -197,9 +182,6 @@ impl UiAction {
             | A::OpenSlotEditor { .. }
             | A::PerfInvestigate { .. }
             | A::Restack { .. }
-            | A::ReviewCheckout { .. }
-            | A::DismissReviewRequest { .. }
-            | A::SubmitReviewers { .. }
             | A::GithubMarkReady { .. }
             | A::GithubSetAutoMerge { .. }
             | A::GithubShip { .. }
@@ -220,7 +202,6 @@ impl UiAction {
             | A::CleanupTargets { .. }
             | A::SetStatus { .. }
             | A::SetBase { .. }
-            | A::SetNotify { .. }
             | A::SetIssueOverride { .. }
             | A::OpenUrl { .. }
             | A::Session { .. }

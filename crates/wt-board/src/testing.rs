@@ -3,10 +3,10 @@
 use wt_core::{OwedKind, OwedState, VerifyStage, WorkRisk, WorkState, WorkStatusRecord};
 
 use crate::{
-    ActivityLine, AttentionLine, Board, BoardRow, BoardSection, CheckState, DiffStat,
-    DisplayPolicy, GitPresentation, LANDED_SECTION, OwedView, PrCommentView, PrPresentation,
-    PreparedDetailGroup, SessionView, WatchActionKind, WatchConditionView, WatchView,
-    WorkPresentation, board::INBOX_SECTION,
+    AttentionLine, Board, BoardRow, BoardSection, CheckState, DiffStat, DisplayPolicy,
+    GitPresentation, LANDED_SECTION, OwedView, PrCommentView, PrPresentation, PreparedDetailGroup,
+    SessionView, WatchActionKind, WatchConditionView, WatchView, WorkPresentation,
+    board::INBOX_SECTION,
 };
 
 const NOTE: &str = "Session refresh renews once per tab instead of once per request, and the retry queue drains in order.\nREVERT:   safe\nIF WRONG: sign-in, users bounced to the login page after an expired token\nUNTESTED: the provider's real expiry on production";
@@ -130,7 +130,7 @@ fn busy_row(index: usize) -> BoardRow {
             id: "tell44".into(),
             by: "human".into(),
             conditions: vec![waits("in production")],
-            actions: vec![WatchActionKind::Notify],
+            actions: vec![WatchActionKind::Wake],
             ..Default::default()
         }],
         ..Default::default()
@@ -138,7 +138,7 @@ fn busy_row(index: usize) -> BoardRow {
 }
 
 /// A fleet of `rows` worktrees in the inbox, two named sections, the
-/// Landed block and a folded named section, with full activity and attention feeds.
+/// Landed block and a folded named section, with a full attention feed.
 pub fn busy_board(rows: usize) -> Board {
     let mut board = Board {
         rows: (0..rows).map(busy_row).collect(),
@@ -147,20 +147,6 @@ pub fn busy_board(rows: usize) -> Board {
             automations: true,
             ..Default::default()
         },
-        activity: (0..500)
-            .map(|index| ActivityLine {
-                id: None,
-                at_ms: 1_800_000_000_000 + index * 1000,
-                level: "info".into(),
-                channel: "activity".into(),
-                source: format!("eng-{}-session-refresh", index % 40),
-                text:
-                    "checks passed; review requested from the configured bot and one human reviewer"
-                        .into(),
-                event: None,
-                folded: 0,
-            })
-            .collect(),
         attention: (0..200)
             .map(|index| {
                 // Every structured kind, so a populated board carries each

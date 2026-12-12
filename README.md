@@ -20,7 +20,7 @@ needed to run an installed release.
 
 **Optional, per integration**
 
-- `gh` (GitHub CLI, authenticated) — the PR row and every in-TUI PR action (auto-merge, mark ready, reviewers, CI log tails).
+- `gh` (GitHub CLI, authenticated) — the PR row and every in-TUI PR action (auto-merge, mark ready, CI log tails).
 - An editor — `wt open` and the `o`/`O` keybindings. `[editor] command` takes any launcher (`cursor {{path}}`, `code -n`, …); with the section omitted it drives `zed`, which additionally raises an already-open window rather than spawning a second one.
 - [`revdiff`](https://github.com/umputun/revdiff) — what `[diff].command` defaults to, so F11 needs it installed unless you override the command. `gitu`, `lazygit`, `tig status`, a `delta` pipe or any script work equally well.
 - Issue tracker — no CLI or token; the issue id is parsed from branch slugs and linked via a URL template (`[issue_tracker]`).
@@ -84,7 +84,7 @@ The full reference — every option, default, the `[[actions]]` menu, and `[[aut
 
 `wt` with no arguments launches the TUI; press `n` to create a worktree and `?` for the full keymap and glyph legend. Each row starts with its status glyph and a two-character ID (`B4`), which every command accepts in place of the slug (`wt rm B4`). The board is a client of the repository's [wt service](docs/service.md), a background process it starts on first use that keeps wakes, watches and automations running after you quit it. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
 
-The bottom pane defaults to a curated **attention feed** (status transitions, needs-you signals, errors); `"` toggles it with the full activity feed. `m` attaches the [manager session](docs/manager.md), the singleton fleet coordinator.
+The bottom pane is a curated **attention feed** (status transitions, needs-you signals, errors). `m` attaches the [manager session](docs/manager.md), the singleton fleet coordinator.
 
 wt also distributes the agent skills and instructions that make all of that work: at startup it offers pending updates y/n (declines remembered per version), following your symlinks and rulesync/dotfiles setup to install them durably for every harness on the machine — see [docs/skills.md](docs/skills.md).
 

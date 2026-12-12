@@ -555,7 +555,6 @@ async fn wait(ctx: &AppContext, args: &WaitArgs) -> Result<(i32, Option<Outcome>
         then: WatchActions::default(),
         met_at_ms: None,
         last_error: None,
-        owner_gone: false,
         extra: serde_json::Map::new(),
     };
     if !args.json {

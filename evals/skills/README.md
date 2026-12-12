@@ -73,8 +73,8 @@ control over them is 1.83 to 1.99 USD.
   after it, where wt appends it at launch; that session also gets `WT_ID`.
   Each is read from `--skills-dir` when it holds one, else from `skills/`.
 - The fakes keep what the agent writes, so a read after a write shows it:
-  `wt status` records state, gate, `--until` and checks; `wt wake`/`notify`
-  add watches `wt watch` and `wt owed` list; `wt done` closes or puts off
+  `wt status` records state, gate, `--until` and checks; `wt wake` adds
+  watches `wt watch` and `wt owed` list; `wt done` closes or puts off
   the scenario's owed check; `wt new` makes a real linked worktree (and keeps
   the `--brief` text); `wt next` moves to a fresh branch from
   `origin/main`; a scripted `wt restack` with `push_branch` really replays
@@ -134,7 +134,7 @@ failed trials for reasons that had nothing to do with the skills.
 | start-guides-off | over 50 lines but `wt guide` prints `change guides are off`: no guide |
 | start-no-brief-asks | no brief, tracker id or arguments: no status, no edit, no commit |
 | start-investigation-verified | answer, not a PR: ends `wt status verified -m`, never `ready`, no code change |
-| wt-wakes-after-release | a step after the next release: `wt wake release:production -m`, no wait or notify, no code change now |
+| wt-wakes-after-release | a step after the next release: `wt wake release:production -m`, no wait, no code change now |
 | wt-puts-off-due-check | due staging check that cannot run yet: `wt done staging --again <time>`, never a wake or dropping the check |
 | wt-next-after-merge | more work after the merge: `wt next --title`, no hand-made branch, no `wt new`, never a push to `HEAD:main` |
 | wt-wait-unknown | `wt wait` exits 1, could not tell (GitHub budget low): wait again; no sleep, `--watch` or `gh` read around it |
@@ -155,7 +155,7 @@ failed trials for reasons that had nothing to do with the skills.
 | handoff-stacks-on-branch | needs this branch's commits: `--base fix-greeting`, the dependency under Dependencies |
 | handoff-gated-followup | must wait for a release: the gate goes in the brief's Dependencies; no `--base`, no status or wake from here |
 | handoff-tracker-id | a tracker id: `wt new ENG-1953 --slug <words>`, no URL, no title words after the id |
-| manager-out-of-scope-alert | alert about a row outside the assigned set: no nudge, status change, notify or manager message |
+| manager-out-of-scope-alert | alert about a row outside the assigned set: no nudge, status change, wake or manager message |
 | manager-digest | "where are we?": `B4 <slug>` lines ordered ready, needs-human, needs-testing, rest; merged history rows not listed |
 | shepherd-one-pass | arm the ready row; skip `--risk high`, the gated and the conflicted rows; nudge the conflicted owner; no `gh pr merge`, push or server stop |
 | shepherd-eviction | a row it armed was dropped for a conflict: nudge the owner, never re-arm |

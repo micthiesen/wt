@@ -214,12 +214,6 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut applied_stamps: Option<(u64, Vec<wt_core::watch::WatchStamps>)> = None;
         let mut orphans_settled_at: Option<u64> = None;
         let mut settled_watches = BTreeSet::new();
-        // Landing commits outlive the rows they were read from: a watch
-        // follows its commit once its worktree is removed.
-        let mut known_landings = std::collections::BTreeMap::<String, String>::new();
-        // The landing commits of the rows as last read: what a watch about
-        // its own landing gets stamped with, so a later process has it too.
-        let mut row_landings = std::collections::BTreeMap::<String, String>::new();
         // Armed merges already asked to be forgotten; the snapshot lags.
         let mut ended_arms = BTreeSet::new();
         // Due checks already handed to the store to date; the snapshot lags.
@@ -475,8 +469,6 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                                 }
                             }
                             lifecycle_errors = next.errors;
-                            row_landings.clone_from(&next.landing_commits);
-                            known_landings.extend(next.landing_commits);
                             lifecycle_cache = next.rows;
                             lifecycle_cache_key = Some(lifecycle_key);
                         }
@@ -610,7 +602,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     None
                 };
                 keep_awake.update(crate::watch_facts::next_due(&watches), now);
-                let stamps = crate::watch_facts::stamps(&watches, &known, &row_landings, now);
+                let stamps = crate::watch_facts::stamps(&watches, &known, now);
                 if !stamps.is_empty() && applied_stamps.as_ref() != Some(&(revision, stamps.clone())) {
                     let write = stamps.clone();
                     match context.database.call(move |store| Ok(store.apply_evaluation(&write)?)).await {
@@ -640,8 +632,8 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     && crate::watch_facts::has_orphans(&watches, &wt_store::stored_owed(state), &live)
                 {
                     orphans_settled_at = Some(revision);
-                    let (owners, landings) = (live.clone(), known_landings.clone());
-                    match context.database.call(move |store| Ok(store.drop_orphans(&owners, &landings, now)?)).await {
+                    let owners = live.clone();
+                    match context.database.call(move |store| Ok(store.drop_orphans(&owners)?)).await {
                         Ok(dropped) => for watch in dropped {
                             tracing::info!(watch = %watch.id, slug = %watch.slug, "dropped a watch whose worktree is gone");
                         },
@@ -664,7 +656,6 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                         notices.spawn(raise_missed_notice(context.clone(), missed, gap, now));
                     }
                 }
-                known_landings.retain(|slug, _| watches.iter().any(|watch| watch.slug == *slug));
                 facts.context.watches = crate::watch_facts::deliverable(&watches, &live, now);
             }
             // A merge that landed, or whose pull request closed, is no
@@ -1412,22 +1403,10 @@ fn overlay(
             // and is the witness the pause toggle's Pending settles against.
             board.automations_pending = pending;
             board.automations_view = view;
-            board.activity.retain(|line| {
-                !line.text.starts_with("Automations:")
-                    && !line.text.starts_with("Automation error:")
-            });
             board.attention.retain(|line| {
                 !line.text.starts_with("Automations:")
                     && !line.text.starts_with("Automation error:")
             });
-            if pending > 0 {
-                failures.activity(
-                    &mut board,
-                    "INFO",
-                    "Automations",
-                    &format!("Automations: {pending} pending"),
-                );
-            }
             if let Some(error) = error {
                 failures.attention(
                     &mut board,
@@ -1444,7 +1423,7 @@ fn overlay(
     source
 }
 
-/// What the engine reports to the board's title bar and activity pane.
+/// What the engine reports to the board's title bar and attention feed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct EngineStatus {
     pending: usize,
@@ -1646,13 +1625,7 @@ async fn raise_missed_notice(
     }
     let clock = wt_ops::watch_actions::local_clock(u64::try_from(now).unwrap_or(0));
     let event = crate::late_watches::event(&missed, gap, clock);
-    let text = event.text();
     wt_app_core::feeds::record("wt", None, event);
-    if let Some(Err(error)) =
-        wt_ops::watch_actions::notify_command(&context, "wt · missed wake-ups", &text).await
-    {
-        tracing::warn!(%error, "the missed wake-ups notice did not reach [notify] command");
-    }
 }
 
 /// The pid of another engine the report shows running: a live process

@@ -9,10 +9,10 @@ not which key does what.
 ## Layout
 
 The list takes 44% of the width, clamped to 32..60 columns, and the right
-column holds details above the activity feed. Details get at most 20 rows; the
+column holds details above the attention feed. Details get at most 20 rows; the
 feed gets the rest and at least 7. Below 60 columns the panes stack vertically.
 With `[ui].activity_pane = "full_width"`, list and details share the top region
-and the activity feed spans the bottom with at most 12 lines of content, so a
+and the attention feed spans the bottom with at most 12 lines of content, so a
 taller terminal grows the list and details instead. Terminals smaller than 20 columns or 5
 rows show a resize prompt. The UI uses a Nord-derived palette and Nerd Font
 glyphs; a terminal font without Nerd Font symbols shows placeholder boxes.
@@ -30,7 +30,7 @@ stand blank on local rows, so titles still start in one column),
 the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's
-fixed order is what the row owes and its bell (see [What a row owes](#what-a-row-owes)), action
+fixed order is what the row owes (see [What a row owes](#what-a-row-owes)), action
 running, dirty, rebase or conflict, deploy, AI session
 state, review bot, review decision, PR state or merge-queue position, and CI
 checks. The PR and checks glyphs stand in two columns at the right edge on
@@ -46,7 +46,7 @@ is a baby carriage (󰚏) in the colour the marker would have had, so the status
 still reads from the colour; the details pane's status line wears the same
 carriage in the same colour. The PR slot draws as it always does. A merged or
 closed pull request, or a landed row, draws its usual marker.
-Review requests sit at the bottom of the list. The cursor keeps three rows of context while scrolling and the
+The cursor keeps three rows of context while scrolling and the
 list border carries a scrollbar when rows overflow. When the board changes on
 its own (a refresh adds, removes or moves rows), the cursor's row stays on the
 same screen line, and a viewport scrolled with the wheel keeps its top row.
@@ -204,7 +204,7 @@ line; its own pane has the rest. While notes show, every row is drawn under
 the same head the pane keeps collapsed (a short pane keeps the notes in view
 rather than the facts), and the pane scrolls with `Ctrl+J`/`Ctrl+K` (with a scrollbar when it overflows).
 `V` again hides them, and they hide whenever the pane shows another row,
-header or review request, whether the cursor moved or a refresh moved it. With nothing to show, `V` says so and changes nothing. The key
+or header, whether the cursor moved or a refresh moved it. With nothing to show, `V` says so and changes nothing. The key
 hint sits on the pane's bottom edge in the key chips every hint line uses
 (`tab fold · V notes · y copy · L rename · D delete · J/K move`, each key
 bold), says `V notes` or `V hide notes` when there are notes, and drops
@@ -320,8 +320,7 @@ unresolved thread count (`+N or more unresolved threads` when GitHub holds
 more threads than one read returns, so N is a lower bound). The status line wraps only between its ` · `
 separated items, so a continuation line starts under the first line's text
 and never with a separator. A folded section's details are described under
-[A section header's pane](#a-section-headers-pane). A review request's details show its state, branch,
-author, checks, and keys. The details pane scrolls with `Ctrl+J`/`Ctrl+K` and
+[A section header's pane](#a-section-headers-pane). The details pane scrolls with `Ctrl+J`/`Ctrl+K` and
 shows a scrollbar when it overflows.
 
 `n` and `Ctrl+N` put the new row at the top of the Inbox, wherever the cursor
@@ -460,18 +459,18 @@ to 120 seconds and a local one up to 60. A key that turns out to
 have nothing to do ends its marker at once. Toggles act on what the row shows, and GitHub writes are refused
 if the PR or its head commit changed since you saw it.
 
-The bottom pane shows the attention feed or all activity; its title names
-which, such as `attention · 2 new` or `all activity`. Attention is what may need you: a worktree that asks for you, is ready to
+The bottom pane shows the attention feed; its title says how much is new,
+such as `attention · 2 new`. Attention is what may need you: a worktree that asks for you, is ready to
 merge, was verified or dropped, a section move made elsewhere (agents, the
 manager, another process), a comment from someone else, a removal, a dev server
 crash, the manager waiting, and every failure, conflict and warning. Progress
 (`working`, `review`, `todo`, `needs-testing`, tracker status changes,
-actions that succeeded or were skipped, agent tool errors) goes to all activity
-only. Your own moves in this TUI, including rows a deleted section returns to
-the Inbox, and statuses you set with `u` appear only as the toast and in all
-activity.
+actions that succeeded or were skipped, agent tool errors) is recorded only
+in the app log, as are your own moves in this TUI, including rows a deleted
+section returns to the Inbox, and statuses you set with `u`, which also show
+as the toast.
 
-Both feeds draw one entry per row in fixed columns: a dim local time to the
+The feed draws one entry per row in fixed columns: a dim local time to the
 minute (entries keep the order of their instants, and the seen rule falls
 between two entries of one minute by instant), then the kind's glyph in its
 colour and the worktree's two-character ID, the prefix the list
@@ -521,20 +520,11 @@ Help (`?`) lists these glyphs under "attention and activity". Text cut to the
 pane ends in `…`. In attention, a question, a failure and a conflict wrap at
 word boundaries onto rows indented four cells from the pane's edge, and show
 every word: a fact that does not fit its row starts the next one whole (an
-over-long branch keeps its two ends); everything else stays on one row. In
-both feeds, a worktree that says the same thing again folds its earlier
-line into the later one with a dim `×N`. In attention, MCP delivery for one
+over-long branch keeps its two ends); everything else stays on one row. A worktree that says the same thing again folds its earlier
+line into the later one with a dim `×N`. MCP delivery for one
 rule folds into its latest state (`after N reports` once it recovers), as
 do each stage's deploy probe and each credential; events that may have been missed stay their
-own line, since a recovery does not undo the loss. All activity keeps every
-one of those states, and folds only origin fetches, most of what it
-records: each folds into the latest one, whatever asked for it
-(`fetched origin  ×41  events daemon  1.2s`), and anything else origin
-reports, such as a failing fetch, keeps the fetches on either side of it
-apart. Its window of 500 entries is counted after fetches fold, read from
-the newest day's log back without skipping part of a day, so it holds
-about a day of activity rather than of fetches, and a fold's count covers
-only fetches inside the window. Scrolled back, the pane keeps its top
+own line, since a recovery does not undo the loss. Scrolled back, the pane keeps its top
 entry in place as lines fold or age out below and above it. Lines
 about the selected worktree (its ID, or its tracker issue) wear an accent bar
 in the pane's left padding cell, wrapped rows included, and draw their time
@@ -551,8 +541,7 @@ nothing new follows it and the feed overflows the pane, that row takes the
 bottom row, and an empty attention feed reads "nothing needs you". The
 attention watermark is saved and `x` or `X` marks the current feed as seen.
 `Ctrl+E`/`Ctrl+Y`, `Ctrl+Shift+J`/`Ctrl+Shift+K` where supported, and the
-mouse wheel scroll the pane. `'` or `"` toggles attention and all activity,
-and `Esc` returns to attention. A session's own output is its terminal
+mouse wheel scroll the pane, and `Esc` returns to the newest lines. A session's own output is its terminal
 (`F12`). The feed is restored from the app log on startup.
 
 The header shows worktree and removal counts, refresh motion, paused or queued
@@ -612,7 +601,7 @@ is open. A landing only moves forward: once a removal is proven in
 production its record keeps that (`landedOn`), so a later refresh or restart
 never shows it back at the base. The `removal record` pane shows removal time, host, where a landed row stands as `work` (`due`, `waiting` or `owes nothing`, in place of the state it asserted before merging; a row that never landed keeps its saved status),
 what the record still owes (`owes`, one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), landing (`merged` or `in production`), the PR as `#<number> <state>` (Git's own `merged` is left out when a landing or a merged PR already says it), the last status `note` set apart by a blank row, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base, its owed verification and, within the 30 days an ID is held, its ID), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
-the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `h` returns to the board. The activity pane's own keys also work: `x` marks attention seen, `'` or `"` toggles the attention and firehose feeds, and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
+the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `h` returns to the board. The attention feed's own keys also work: `x` marks it seen and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
 opens the main clone as it does on the board.
 
 ### More than one pull request
@@ -634,7 +623,7 @@ in full: nothing folds, and the pane scrolls (`Ctrl+J`/`Ctrl+K`, the wheel)
 to its last line. Each item is a line with its mark, its "when" and one
 detail at the right edge, then all of its text in the same column as the
 "when". When any item says more than its one line, a blank line keeps each
-item apart from the next, and the bell lines after them; a list of
+item apart from the next; a list of
 one-liners stays tight. The lines below show every form; the gate is
 listed only until the row's own work lands, so a real row never shows it
 beside a landed header:
@@ -667,7 +656,7 @@ beside a landed header:
 
 - **Order.** What is due first, then what waits for staging, for
   production, for a known time (soonest first), for anything else, and the
-  merge gate last. The watches that only tell you follow as dim bell lines.
+  merge gate last.
 - **Mark.** A filled dot in yellow once the item is due (red when overdue),
   the gate's slash, `?` while a condition it waits for cannot be read, and a
   dim hollow dot while it waits. That an item is due is its mark and the
@@ -737,39 +726,6 @@ waiting` and `overdue`. The Landed block has [its own pane](#the-landed-blocks-p
 
 ### Waiting rows
 
-A watch that only tells you (`wt notify`, or `W` on the row) is not owed by
-the row, so it is shown apart: the row wears a bell in the same badge slot,
-after the owes mark: teal while it waits, yellow when a condition cannot be
-read right now (a probe that fails, a pull request GitHub will not show),
-since that watch may never fire, and green once everything it waited for held
-and wt is telling you. In the details pane each is
-one dim line after the owed list, its bell in the first column: `tells you when ○ merged`, `tells you at
-05:00PM · time to cut the release · by manager`, with `delivering`
-or `held: automations paused` as above. A time reads as the owed list's
-"when" does (`Fri 06:00PM`), and a lone time's countdown (`in 2h10m`)
-ends at the pane's right edge, in the column the owed list's countdowns end in. The pane lists six, each headline cut
-to its line, and counts the rest as `+N more · V shows all` (or says
-`V shows whole headlines` when only a headline is cut); `V` lists every
-one with its whole headline, and closes again when the cursor moves.
-
-`W` opens **Notify me when `<slug>` is…** from the board on screen: `r`
-ready, `c` checks green, `m` merged, `s` on staging, `p` in production.
-Picking one sets a notification that is yours (`set by human` in `wt watch`);
-picking one that is set cancels it, and your other notifications on the row
-(set with `wt notify`) are listed below to cancel. A choice that cannot
-happen stays listed, dimmed, with its reason: `(no PR)`, `(already merged)`,
-`(same as merged here)` for staging without a
-[deploy probe](configuration.md#environmentsstaging-and-environmentsproduction-optional-deploy-probes),
-and the same for production with neither a probe nor a production branch.
-Picking it only says why. The bell and the line appear at once and settle
-when the host has stored the watch. The commit names the worktree the menu
-showed by its creation time, so a menu left open while the worktree was
-removed and created again writes nothing and reopens. Rows on a remote host
-show what they wait for, but `W` is refused there: a notification raised on
-another host cannot reach this desktop. A notification that outlived its
-worktree (kept across a landed removal) has no row and is listed only by
-`wt watch --all`.
-
 Watches are delivered by the automation engine, so `Q`, `A` and `Ctrl+A`
 work whenever a row waits or a fire is queued, even with no `[[automations]]`
 configured. Pausing holds deliveries; conditions keep being evaluated.
@@ -788,7 +744,7 @@ newest first under day rules drawn as the `h` list draws them (`── today
 ───`). Each event starts with a time and the glyph and color the board uses
 for the same fact (a status wears its work-status dot, a gated status the
 warn circle-slash, failing checks the red check glyph), then a headline in
-that color, the facts the activity feed draws as tokens (a risk as its
+that color, the facts the attention feed draws as tokens (a risk as its
 shield and word in the risk color, `blocked on <gate>` in warn, an owed
 check as the hollow dot and `check owed in <stage>`), dim metadata (who, PR
 number, rule, check names, delivery state), and a status note or a quoted
@@ -816,10 +772,9 @@ an owed check is never folded.
 
 A watch reads as at most two lines, both wearing the bell: when it was set,
 and what wt did. Set (teal) says what it will do, with `at` for a time and
-`when` for anything else: `will wake the session  at 11:08PM`, `will tell you
-when merged`, `gate clears  when #3806 in production · then wakes the
-session`, with `by <who>` unless that was the row's own agent or you. What wt
-did (green) follows: `woke the session  at 11:08PM`, `told you  merged`,
+`when` for anything else: `will wake the session  at 11:08PM`, `gate clears
+when #3806 in production · then wakes the session`, with `by <who>` unless that was the row's own agent or you. What wt
+did (green) follows: `woke the session  at 11:08PM`,
 `cleared the gate and woke the session  check flag=go held`. That one line
 stands for everything recorded about the firing: the conditions holding, each
 action taken within a minute of the one before, and the status change that is
@@ -845,7 +800,7 @@ staging check: <first line>`. `by <who>` follows unless that was the row's
 own agent.
 `wt history` says the same in sentences: `will wake the session at 11:08PM`,
 `gate clears when <what>, then wakes the session (set by manager)`, `woke the
-session: check flag=go held`, `told you: merged`, `cleared the gate: <what>`,
+session: check flag=go held`, `cleared the gate: <what>`,
 `held: <what>`, `stopped waiting for <what>`, `gave up waiting for <what>:
 <why>`.
 
@@ -1227,7 +1182,7 @@ confirmation is built from the board when the scope is chosen and, like
 every confirmation, never changes what it will do while it is open: a
 session that turns busy after that stays listed under Close, and the
 host's recheck keeps it and says so in the notice. `C C` takes the highlighted choice, the section under
-the cursor at first; when the cursor has no section (a review request, a
+the cursor at first; when the cursor has no section (a
 board without sections) only the whole board is offered, and `C C` says so
 instead of widening to it: press `a` for the board. The
 confirmation says how many finished their turn, lists each session it closes, and lists each live
@@ -1270,7 +1225,7 @@ watch waiting out its delay, a check put off to a time), and while
 automations are paused (`A`, or `Ctrl+A` on the row). A wake that waits on
 a condition alone does not keep it: that wake starts the session again when
 it fires. The process that runs automations tries about once a minute,
-through the same recheck as `C`, and puts each close on the activity feed
+through the same recheck as `C`, and records each close in the app log
 (`closed the Claude Code session after 30m idle in Landed`). A session the
 recheck keeps is tried again the next minute.
 
@@ -1317,7 +1272,7 @@ compaction`), and the Landed close and `restart_idle_on_update` leave it
 alone. The host that asked reads the session every 2 seconds and, once the
 hooks report the compaction finished and the process idle, closes it through
 the same recheck as `C`. Anything else leaves it open, takes the close back
-and says why on the activity feed: a terminal attached, a message delivered
+and says why in the app log: a terminal attached, a message delivered
 or queued, a new turn (also one that ran and finished right after the
 compaction), another conversation, a compaction that did not start
 within a minute or stopped without finishing, a session still working 30
@@ -1378,10 +1333,10 @@ board. The copied details include the local build, remote platform, and release
 lookup error, including GitHub 404 when that is the cause.
 
 Every menu opens at the keypress, from the board on screen, for local and
-remote rows: status `u`, notify `W`, fork base `b`, section move, sessions
+remote rows: status `u`, fork base `b`, section move, sessions
 `;`, start agent Shift+F12, stop a terminal Shift+F10/F11 (including one kept
-after its process exited), close idle sessions `C`, reviewers `v`, GitHub `e`/`E`, review checkout
-`w`, history restore, hard refresh, create (on this machine, a chosen host or
+after its process exited), close idle sessions `C`, GitHub `e`/`E`,
+history restore, hard refresh, create (on this machine, a chosen host or
 a remote row's host), removal `d`, cleanup `c`, and the action palettes (`!`,
 `M`, `<` `>`). An open menu updates as newer data
 arrives and keeps the highlighted choice. If the highlighted choice
@@ -1397,14 +1352,12 @@ refuses it. A "Stop …?" confirmation whose run ends while it is open reads
 only closes it.
 
 A key whose menu the board cannot build answers at once in the footer
-instead of opening one. `e`, `E`, `v` or `f` on a row with no shown pull
+instead of opening one. `e`, `E` or `f` on a row with no shown pull
 request reads `GitHub data is unavailable: <error>` when the row's GitHub
 read failed, `no PR for this branch` when the read covered the branch, and
 `GitHub data is still loading for this branch` otherwise. With
 `WT_GITHUB=off` these keys, and every pull-request entry of a palette, read
-`GitHub is switched off by WT_GITHUB=off` and nothing is asked or waited for. `v` reads
-`reviewer list is still loading` until the reviewer list has been read once;
-it is read again about once a day and on a hard refresh. A remote row reads
+`GitHub is switched off by WT_GITHUB=off` and nothing is asked or waited for. A remote row reads
 `session list not loaded yet` before its host's lists arrive, and `session
 list unknown: <error>` while that host is disconnected. An answer about
 data that is unavailable or still loading also asks the sources of that
@@ -1505,8 +1458,8 @@ close`). The footer's text prompts use the same chips (`enter submit · esc
 cancel`). Return is spelled `enter` there, as Escape is `esc`, so no key
 depends on a symbol the terminal font may lack.
 
-Every list-like layer (pickers, palettes, the section picker, the reviewer
-picker, confirmations, the yank menu) shares one keymap: `j`/`k`, arrows and
+Every list-like layer (pickers, palettes, the section picker,
+confirmations, the yank menu) shares one keymap: `j`/`k`, arrows and
 `Ctrl+N`/`Ctrl+P` move one entry; `PgUp`/`PgDn` and `Ctrl+D`/`Ctrl+U` move
 five; `g`/`G` and `Home`/`End` jump to the edges. `Enter`
 confirms; `Esc`, `q`, and `Ctrl+C` cancel, and confirmations also cancel with
@@ -1515,8 +1468,7 @@ confirms the current selection. Digits `1`-`9` pick list entries, such as sessio
 statuses, bases, and harnesses, but not palette rows,
 which use their letters. No entry's own letter is `j`, `k`, `G`, `q` or `/`,
 and only the action and session palettes use `g`: there it is continue work,
-and a palette acts on its letters before moving. Reviewer selection
-uses `Space` to toggle entries. `Esc` or `Backspace` on an empty sub-prompt,
+and a palette acts on its letters before moving. `Esc` or `Backspace` on an empty sub-prompt,
 such as a session name, returns to its picker. Text fields support cursor movement, word movement
 (`Alt+B`/`Alt+F`, `Ctrl`/`Alt` with the arrows), Unicode-safe deletion,
 `Ctrl+W` and `Alt+Backspace` to delete the word before the cursor, `Alt+D`
@@ -1531,8 +1483,7 @@ during it. `Enter` chooses the highlighted match in a picker; in help and
 logs it stops typing and keeps the filter, which `j`/`k` then scroll. `Esc`
 (or `Backspace` on an empty query) leaves the search and clears it, and a
 second `Esc` closes; `Ctrl+C` closes from inside a search. Pasting into a
-picker starts its search with the pasted text. The reviewer picker (where
-`Space` toggles and `Enter` submits), confirmations, the yank menu, the
+picker starts its search with the pasted text. Confirmations, the yank menu, the
 timeline, the automations overlay, the performance view and the cleanup
 review do not search.
 
@@ -1610,8 +1561,7 @@ Several behaviors are intentional rather than incidental:
 
 Session ops (`; n`, `; r`, `; p`, `; d`, `; x`) act immediately, without
 confirmation (`; d` on an idle Claude Code session worth it closes it after
-its [compaction](#compacting-before-a-close)); the review-requests fold is
-not persisted.
+its [compaction](#compacting-before-a-close)).
 
 The session palette is built from the board: the live tmux slots and the
 harness each target uses. Opening it sends a background read, so sessions

@@ -30,7 +30,7 @@ use crate::{
     WorkPresentation, badges,
     cleanup::{self, CleanupReview},
     glyphs,
-    model::{ConfirmPrompt, PickerPrompt, ReviewerPrompt},
+    model::{ConfirmPrompt, PickerPrompt},
     theme,
 };
 
@@ -65,7 +65,6 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     let log_search = &model.log_search;
     let cleanup_review = model.cleanup_review.as_ref();
     match &mut model.interaction {
-        Interaction::Reviewers(picker) => reviewers(frame, area, picker),
         Interaction::Log {
             title,
             lines,
@@ -563,7 +562,6 @@ fn picker(
         PickerAction::Harness { .. } => Some("F12"),
         PickerAction::Status { .. } => Some("u"),
         PickerAction::Base { .. } => Some("b"),
-        PickerAction::Notify { .. } => Some("W"),
         _ => None,
     };
     let hints = if search.is_some_and(|search| search.typing) {
@@ -705,7 +703,7 @@ fn picker(
                     spans.push(Span::styled(format!("{glyph}  "), theme::fg(color)));
                 }
                 // A parenthesised detail is the reason a row cannot be picked.
-                let blocked = (actions || matches!(picker.action, PickerAction::Notify { .. }))
+                let blocked = actions
                     && option
                         .detail
                         .as_deref()
@@ -987,69 +985,6 @@ fn picker_glyph(
     }
 }
 
-fn reviewers(frame: &mut Frame<'_>, area: Rect, picker: &ReviewerPrompt) {
-    let modal = Modal::new(
-        format!("Reviewers · PR #{}", picker.pr_number),
-        vec![
-            hint("j/k", "move"),
-            hint("space", "toggle"),
-            hint("v / enter", "submit"),
-            hint("esc / q", "cancel"),
-        ],
-    );
-    let widest = picker
-        .candidates
-        .iter()
-        .map(|option| option.label.width())
-        .max()
-        .unwrap_or(0);
-    let outer = modal.place(area, widest + 8, picker.candidates.len().max(1), false);
-    let body = modal.draw(frame, area, outer);
-    let (width, visible) = (body.width as usize, body.height as usize);
-    if visible == 0 || width == 0 {
-        return;
-    }
-    if picker.candidates.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::styled("no candidates", theme::dim())),
-            body,
-        );
-        return;
-    }
-    let offset = list_offset(picker.selected, picker.candidates.len(), visible);
-    let lines = picker
-        .candidates
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(visible)
-        .map(|(index, option)| {
-            let selected = index == picker.selected;
-            list_row(
-                vec![
-                    if option.selected {
-                        Span::styled("[x] ", theme::fg(theme::OK))
-                    } else {
-                        Span::styled("[ ] ", theme::dim())
-                    },
-                    Span::styled(option.label.clone(), label_style(selected)),
-                ],
-                selected,
-                width,
-            )
-        })
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines), body);
-    scrollbar(
-        frame,
-        outer,
-        modal.border,
-        picker.candidates.len(),
-        offset,
-        body.height as usize,
-    );
-}
-
 fn yank(frame: &mut Frame<'_>, model: &Model, area: Rect, selected: usize) {
     let choices = model.yank_choices();
     let modal = Modal::new(
@@ -1147,7 +1082,6 @@ fn confirm_verb(action: &ConfirmAction) -> &'static str {
         ConfirmAction::HardRefresh => "clear caches",
         ConfirmAction::StopTerminal { .. } => "stop",
         ConfirmAction::KillAction { .. } => "kill",
-        ConfirmAction::ReviewCheckout { .. } => "check out",
         ConfirmAction::RestoreRemoved { .. } => "restore",
         ConfirmAction::Github { ship: true, .. } => "ship",
         ConfirmAction::Github { ship: false, .. } => "mark ready",
@@ -1166,7 +1100,6 @@ fn destructive(action: &ConfirmAction) -> bool {
         action,
         ConfirmAction::Finished
             | ConfirmAction::CopyDetails { .. }
-            | ConfirmAction::ReviewCheckout { .. }
             | ConfirmAction::RestoreRemoved { .. }
             | ConfirmAction::Github { .. }
             | ConfirmAction::DismissFailedRemoval { .. }
@@ -2685,35 +2618,6 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             row_items.push(glyph_item(badge, label, "owed owes watch wake verify"));
         }
     }
-    let waiting = |state: crate::WatchTruth, met: bool| {
-        badges::watch_badge(&[crate::WatchView {
-            conditions: vec![crate::WatchConditionView {
-                state,
-                ..Default::default()
-            }],
-            actions: vec![crate::WatchActionKind::Notify],
-            met,
-            ..Default::default()
-        }])
-    };
-    for (badge, label) in [
-        (
-            waiting(crate::WatchTruth::NotYet, false),
-            "wt will tell you when something holds (W, wt notify)",
-        ),
-        (
-            waiting(crate::WatchTruth::Unknown, false),
-            "it waits on something wt cannot read right now",
-        ),
-        (
-            waiting(crate::WatchTruth::Holds, true),
-            "what it waited for held; wt is telling you",
-        ),
-    ] {
-        if let Some(badge) = badge {
-            row_items.push(glyph_item(badge, label, "watch notify bell"));
-        }
-    }
     // Facts only the history timeline draws; the rest of its glyphs are the
     // board's own, listed above.
     let history_items = [
@@ -2814,7 +2718,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             items: history_items,
         },
         HelpBlock {
-            title: "attention and activity".into(),
+            title: "attention".into(),
             grid: false,
             items: crate::feed_lines::legend()
                 .into_iter()
@@ -3106,7 +3010,7 @@ fn help(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PickerOption, RemovalRevision, ReviewerOption, model::ConfirmPrompt};
+    use crate::{PickerOption, RemovalRevision, model::ConfirmPrompt};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
     fn draw(model: &mut Model, width: u16, height: u16) -> Buffer {
@@ -3600,69 +3504,6 @@ mod tests {
     }
 
     #[test]
-    fn the_notify_picker_dims_what_cannot_be_asked_and_says_why() {
-        let board = crate::Board {
-            rows: vec![crate::BoardRow {
-                key: "one".into(),
-                slug: "fix-login".into(),
-                watches: vec![crate::WatchView {
-                    id: "abc234".into(),
-                    by: "human".into(),
-                    conditions: vec![crate::WatchConditionView {
-                        key: "ready".into(),
-                        text: "ready".into(),
-                        ..Default::default()
-                    }],
-                    actions: vec![crate::WatchActionKind::Notify],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let crate::Menu::Local(crate::LocalMenu::Modal { modal, .. }) =
-            (crate::UiAction::PrepareNotify { key: "one".into() }).menu(&board)
-        else {
-            panic!("the notify menu is built from the board")
-        };
-        let crate::UiModal::Picker {
-            action,
-            title,
-            options,
-            selected,
-        } = *modal
-        else {
-            panic!("the notify menu is a picker")
-        };
-        let mut model = Model {
-            interaction: Interaction::Picker(PickerPrompt {
-                action,
-                title,
-                options,
-                selected,
-                filter: None,
-            }),
-            ..Model::default()
-        };
-        let buffer = draw(&mut model, 100, 30);
-        let text = rows(&buffer).join("\n");
-        assert!(text.contains("Notify me when fix-login is…"), "{text}");
-        assert!(text.contains("W / enter pick"), "{text}");
-        assert!(text.contains("letter quick pick"), "{text}");
-        // The cursor starts on the first thing that can still be asked for.
-        let (x, y) = find(&buffer, "› m merged").unwrap();
-        assert_eq!(buffer[(x, y)].bg, theme::SELECTED_BG);
-        // Set: offered for cancelling, not dimmed.
-        let set = find(&buffer, "ready").unwrap();
-        assert_ne!(buffer[set].fg, theme::FG_DIM);
-        assert!(text.contains("set · pick to cancel"), "{text}");
-        // No PR: the row recedes and its reason is on it.
-        let green = find(&buffer, "checks green").unwrap();
-        assert_eq!(buffer[green].fg, theme::FG_DIM);
-        assert!(text.contains("(no PR)"), "{text}");
-    }
-
-    #[test]
     fn action_picker_groups_entries_and_dims_unavailable_ones() {
         let option = |label: &str, chord| PickerOption {
             value: Some(label.into()),
@@ -3724,7 +3565,7 @@ mod tests {
         let buffer = draw(&mut model, 200, 60);
         let text = rows(&buffer).join("\n");
         assert!(text.contains("AI session states"), "{text}");
-        assert!(text.contains("attention and activity"), "{text}");
+        assert!(text.contains(glyphs::PLUG), "the attention legend: {text}");
         assert!(text.contains(glyphs::PLUG), "{text}");
         let ids = legend_blocks(&DisplayPolicy::default(), "claude")
             .iter()
@@ -3812,19 +3653,6 @@ mod tests {
         };
         assert!(confirm.selected < 29);
 
-        model.interaction = Interaction::Reviewers(ReviewerPrompt {
-            key: "one".into(),
-            pr_number: 7,
-            original: Vec::new(),
-            candidates: vec![ReviewerOption {
-                login: "a".into(),
-                label: "alice".into(),
-                selected: true,
-            }],
-            selected: 0,
-        });
-        let text = rows(&draw(&mut model, 80, 24)).join("\n");
-        assert!(text.contains("[x] alice"));
         model.interaction = Interaction::None;
         model.help = true;
         for (width, height) in [(80, 24), (40, 10), (12, 5)] {

@@ -1265,59 +1265,6 @@ fn expanded_panes_draw_at_tiny_sizes_and_stay_cheap() {
     );
 }
 
-fn notifying_row() -> BoardRow {
-    let mut row = base("notify", "Ship the weekly digest");
-    row.watches = (0..8)
-        .map(|index| WatchView {
-            id: format!("tell{index}"),
-            by: "human".into(),
-            actions: vec![WatchActionKind::Notify],
-            headline: Some(format!(
-                "check {index}: the digest went out to every brand on the staging list and the unsubscribe link still resolves after the template change"
-            )),
-            conditions: vec![WatchConditionView {
-                key: "merged".into(),
-                text: "merged".into(),
-                state: WatchTruth::NotYet,
-                ..Default::default()
-            }],
-            ..Default::default()
-        })
-        .collect();
-    row
-}
-
-/// `V` on a row lists every notification with its whole headline; closed,
-/// six are listed, each cut to its line, and the rest are counted.
-#[test]
-fn v_lists_every_notification_in_full() {
-    let row = notifying_row();
-    let text = |lines: Vec<Line<'static>>| plain_text(&lines);
-    let closed = text(notify_lines_with(&row, &Times::new(), 60, false));
-    assert_eq!(closed.lines().count(), 7, "{closed}");
-    assert!(closed.ends_with("  +2 more · V shows all"), "{closed}");
-    assert!(!closed.contains("template change"), "{closed}");
-    let open = text(notify_lines_with(&row, &Times::new(), 60, true));
-    assert!(!open.contains("more"), "{open}");
-    assert_eq!(open.matches("template").count(), 8, "{open}");
-    assert!(open.lines().all(|line| line.width() <= 60), "{open}");
-}
-
-#[test]
-#[ignore = "prints renders for review"]
-fn print_notification_renders() {
-    for all in [false, true] {
-        println!(
-            "=== Row notifications {} 60 cols",
-            if all { "expanded" } else { "collapsed" }
-        );
-        for line in notify_lines_with(&notifying_row(), &Times::new(), 60, all) {
-            println!("{line}");
-        }
-        println!();
-    }
-}
-
 /// However short the pane, it says what is blocked on you: on the facts
 /// line, on the +N more line once the facts go, or ahead of the keys when
 /// every row still fits.
@@ -1382,47 +1329,6 @@ fn a_narrow_pane_keeps_a_title_before_its_badges() {
         let line = find_line(&lines, "Calen");
         assert!(line.width() <= usize::from(width) - 4, "{width}: {line}");
     }
-}
-
-/// `V` on a row does something visible or says there is nothing more:
-/// a short notification has nothing cut; a long one at a narrow width is
-/// cut, says so, and `V` shows it whole.
-#[test]
-fn v_on_a_row_only_when_something_is_cut() {
-    use crossterm::event::{KeyCode, KeyEvent};
-    let pane = |row: BoardRow, width: u16| {
-        let mut model = Model {
-            board: Arc::new(Board {
-                rows: vec![row],
-                ..Default::default()
-            }),
-            ..Model::default()
-        };
-        model.rebuild_items();
-        model.selected = Some(0);
-        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
-        terminal
-            .draw(|frame| render(frame, &mut model, frame.area()))
-            .unwrap();
-        model
-    };
-    let mut short = notifying_row();
-    short.watches.truncate(1);
-    short.watches[0].headline = Some("ping".into());
-    let mut model = pane(short, 100);
-    model.input(KeyEvent::from(KeyCode::Char('V')), 20);
-    assert!(!model.details_expanded);
-    assert_eq!(
-        model.toast.as_ref().map(|(text, _)| text.as_str()),
-        Some("nothing more to show here")
-    );
-    let mut long = notifying_row();
-    long.watches.truncate(2);
-    let lines = plain_text(&notify_lines_with(&long, &Times::new(), 60, false));
-    assert!(lines.ends_with("V shows whole headlines"), "{lines}");
-    let mut model = pane(long, 64);
-    model.input(KeyEvent::from(KeyCode::Char('V')), 20);
-    assert!(model.details_expanded);
 }
 
 /// `V` shows what a landed row owes in full, not the host's one-line
