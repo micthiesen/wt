@@ -50,14 +50,10 @@ pub(crate) struct Panes {
 /// details pane gets the space on wide terminals. Below 60 columns the panes
 /// stack vertically instead of squeezing both.
 pub(crate) fn panes(area: Rect, full_width_activity: bool) -> Panes {
-    panes_with_footer(area, full_width_activity, 1)
-}
-
-fn panes_with_footer(area: Rect, full_width_activity: bool, footer_height: u16) -> Panes {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(footer_height),
+        Constraint::Length(1),
     ])
     .areas(area);
     if area.width < 60 {
@@ -144,10 +140,16 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
         Some((_, editor)) => textarea::height(editor, area),
         None => command_line::panel_height(model, area).unwrap_or(1),
     };
-    let panes = panes_with_footer(
-        area,
-        model.board.full_width_activity,
-        input_height + error_height,
+    let panes = panes(area, model.board.full_width_activity);
+    // A text area, command output or prompt error grows from the bottom
+    // edge over the panes' last rows; the panes keep their size, so nothing
+    // above it moves when it opens, grows or closes.
+    let bottom_height = (input_height + error_height).min(area.height.saturating_sub(1));
+    let bottom = Rect::new(
+        area.x,
+        area.bottom() - bottom_height,
+        area.width,
+        bottom_height,
     );
     header(frame, model, panes.header);
     if model.history.active {
@@ -168,10 +170,16 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
         Paragraph::new(activity_lines).block(status::pane(title, status::OUTPUT, model)),
         panes.activity,
     );
+    if bottom.height > 1 {
+        frame.render_widget(ratatui::widgets::Clear, bottom);
+        model
+            .hyperlinks
+            .retain(|link| !link.area.intersects(bottom));
+    }
     if command_line::panel_height(model, area).is_some() {
-        command_line::panel(frame, model, panes.footer);
+        command_line::panel(frame, model, bottom);
     } else {
-        footer(frame, model, panes.footer);
+        footer(frame, model, bottom);
     }
     overlays::render(frame, model, area);
     // Clicks and keys belong to an open layer, and it may cover a link.
@@ -973,6 +981,37 @@ mod tests {
             Arc::make_mut(&mut model.board).pending_views[0].phase = PendingPhase::Accepted;
             assert!(draw(&model)[1].contains("Action failed"));
         }
+    }
+
+    #[test]
+    fn a_panel_growing_from_the_bottom_covers_rows_and_moves_none() {
+        let draw = |model: &mut Model| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+            terminal.draw(|frame| render(frame, model)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let mut model = crate::render::frame_cost::busy_model(30);
+        let plain = draw(&mut model);
+        model.interaction = Interaction::Output(crate::model::OutputPanel::new(
+            "wt ls · exit 0".into(),
+            (0..6).map(|line| format!("line {line}")).collect(),
+        ));
+        let covered = draw(&mut model);
+        let height = command_line::panel_height(&model, plain.area).unwrap();
+        assert!(height > 1);
+        let top = 40 - height;
+        for y in 0..top {
+            for x in 0..120 {
+                assert_eq!(covered[(x, y)], plain[(x, y)], "cell {x},{y} moved");
+            }
+        }
+        let row = |y: u16| {
+            (0..120)
+                .map(|x| covered[(x, y)].symbol())
+                .collect::<String>()
+        };
+        assert!(row(top).contains("wt ls · exit 0"), "{}", row(top));
     }
 
     #[test]

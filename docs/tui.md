@@ -1553,6 +1553,10 @@ log keys, `y` copies all of it, `:` starts another command, and `Esc`,
 command. When a command finishes, every source reads again, as after a
 write.
 
+The textarea and the output panel grow from the bottom edge over the panes'
+last rows. The panes keep their size, so nothing above moves when one
+opens, grows or closes.
+
 Free text that may run long opens in a textarea that takes the footer's
 place and grows with its text to a third of the screen, then scrolls: the
 custom prompt (`a c`, `; c`, and the slot and manager palettes' `c`), an
