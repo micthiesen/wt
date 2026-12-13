@@ -6,6 +6,8 @@ Each row shows live status, PR state, preview deployment, issue link, and coding
 
 wt keeps what is true about the work (statuses, what each worktree still owes, gates, merge order, history, which stage a change has reached) in one durable place every harness and session can read, and leaves how an agent runs to the harness. Each worker is a full session in its own checkout that shows on the board and that you can take over, so a mistake is visible while it happens rather than after it lands. Where wt still re-implements a harness mechanic it should drop its copy once harnesses catch up; **[docs/philosophy.md](docs/philosophy.md)** says what wt is for, what it is not, and how that is reviewed.
 
+Why wt works this way: [Don't build software factories](https://thiesen.dev/posts/dont-build-software-factories/)
+
 The design principle behind all of it: **the human does only the work only a human can do** (merges, logins, judgment calls). Agents assert a per-worktree work status (`wt status`: `needs-human`, `needs-testing`, `ready` with a merge-risk level, and the rest), the list auto-sorts by what needs you, automations ping only when human action is genuinely required, and a singleton manager session coordinates the fleet. The full rationale and agency model: **[docs/fleet.md](docs/fleet.md)**.
 
 ![wt showing work statuses, sections, a stacked branch, and the attention feed in a demo repository](docs/screenshot.png)
