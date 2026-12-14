@@ -306,15 +306,18 @@ sessions read (`~/.claude/settings.json` or the repository's
 
 ```json
 "hooks": {
-  "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "wt mark --claude-hook 2>/dev/null || true", "timeout": 5 }] }],
-  "PreToolUse": [{ "matcher": "Skill", "hooks": [{ "type": "command", "command": "wt mark --claude-hook 2>/dev/null || true", "timeout": 5 }] }]
+  "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "wt mark --claude-hook 2>/dev/null || true", "timeout": 30 }] }],
+  "PreToolUse": [{ "matcher": "Skill", "hooks": [{ "type": "command", "command": "wt mark --claude-hook 2>/dev/null || true", "timeout": 30 }] }]
 }
 ```
 
 A `UserPromptSubmit` prompt starting `/<name>` is a command the person
 typed; a `PreToolUse` for `Skill` is one the agent invoked. Keep the `||
 true`: an older wt exits 2 on the flag, and Claude Code reads exit 2 from a
-`UserPromptSubmit` hook as refusing the prompt.
+`UserPromptSubmit` hook as refusing the prompt. The hook gives up after
+3 seconds on its own (usually it takes milliseconds); the larger
+`timeout` is for Claude Code, whose clock also runs while Claude Code
+itself is busy, as when it loads a long conversation.
 Builds older than the one that added this table ignore it and skip the
 events it records.
 

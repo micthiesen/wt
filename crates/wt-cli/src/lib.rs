@@ -420,6 +420,11 @@ Examples:
     Inventory,
 }
 
+/// The longest a Claude Code hook command runs. Well inside the timeout wt
+/// gives its hooks (`wt_harness::claude_hooks`) and the one documented for
+/// `wt mark --claude-hook`.
+const HOOK_DEADLINE: Duration = Duration::from_secs(3);
+
 /// Run wt as the binary `info` describes, exiting the process when done.
 pub fn main(info: BuildInfo) {
     wt_app_core::build_info::install(info);
@@ -454,6 +459,16 @@ pub fn main(info: BuildInfo) {
         return;
     }
     let hook = matches!(&cli.command, Some(Command::Mark(args)) if args.claude_hook);
+    if hook || matches!(cli.command, Some(Command::ClaudeHook(_))) {
+        // Claude Code waits for its hooks on every prompt and tool call. A
+        // hook gives up whatever it has not finished by then (a record, a
+        // hint), exiting 0 so it says nothing; SQLite's commit is atomic,
+        // so a write cut short is a write not made.
+        std::thread::spawn(|| {
+            std::thread::sleep(HOOK_DEADLINE);
+            std::process::exit(0);
+        });
+    }
     let guard = matches!(
         &cli.command,
         Some(Command::GhGuard { .. } | Command::GitGuard { .. })
