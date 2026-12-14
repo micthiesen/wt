@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.44"
+date = "2026-12-14"
+title = "Removed view shows one outcome per row and names loose ends"
+highlights = [
+  "Removed view: one outcome marker, loose ends in words, l filters to them",
+]
+
+[[release]]
 version = "0.2.43"
 date = "2026-12-12"
 title = "Bottom panels cover the board instead of resizing it"
