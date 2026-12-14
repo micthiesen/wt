@@ -946,15 +946,11 @@ fn shows(policy: &DisplayPolicy, slot: &str) -> bool {
 /// One fixed-width cell group in the right-hand cluster.
 #[derive(Clone)]
 pub(crate) struct ClusterSlot {
-    /// The slot's place in the fixed order, so a view that lines slots up
-    /// in columns can give each kind its own.
+    /// The slot's place in the fixed order.
     pub kind: u8,
     text: String,
     color: Color,
     width: usize,
-    /// Leading cells drawn as dots: a list fills the empty cells between
-    /// a row's glyphs ([`TailColumns::align`]).
-    rule: usize,
 }
 
 /// The right-aligned badge cluster for a worktree row, in a fixed slot
@@ -970,7 +966,6 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
             text: glyph.to_owned(),
             color,
             width,
-            rule: 0,
         });
     };
     let session = row_session_activity(row, policy);
@@ -1093,93 +1088,6 @@ fn rebase_glyph(row: &BoardRow, policy: &DisplayPolicy) -> Option<&'static str> 
     rebase_badge(row, session.as_ref().map(|(_, state)| state)).map(|badge| badge.glyph)
 }
 
-/// Slot kinds a cluster draws, `ClusterSlot::kind` from 0 to 10.
-const KINDS: usize = 11;
-
-/// The cells each slot kind takes in a list, the widest any of its rows
-/// draws, so every glyph stands in its kind's column however many other
-/// glyphs a row wears. A kind no row draws takes none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TailColumns {
-    widths: [usize; KINDS],
-}
-
-impl TailColumns {
-    pub(crate) fn of<'a>(
-        rows: impl IntoIterator<Item = &'a BoardRow>,
-        policy: &DisplayPolicy,
-    ) -> Self {
-        let mut columns = Self::default();
-        for row in rows {
-            for slot in cluster(row, policy) {
-                if let Some(width) = columns.widths.get_mut(usize::from(slot.kind)) {
-                    *width = (*width).max(slot.width);
-                }
-            }
-        }
-        columns
-    }
-
-    /// `slots` widened, or held blank, to the list's columns. A row with no
-    /// glyphs stays empty.
-    pub(crate) fn align(self, slots: &[ClusterSlot]) -> Vec<ClusterSlot> {
-        if slots.is_empty() {
-            return Vec::new();
-        }
-        let mut aligned = Vec::new();
-        for (kind, &width) in (0u8..).zip(self.widths.iter()) {
-            let slot = slots.iter().find(|slot| slot.kind == kind);
-            if width == 0 {
-                aligned.extend(slot.cloned());
-                continue;
-            }
-            aligned.push(slot.map_or_else(
-                || ClusterSlot {
-                    kind,
-                    text: String::new(),
-                    color: theme::FG,
-                    width,
-                    rule: 0,
-                },
-                // Padded on the left, so a glyph stands beside the next
-                // column however wide a count makes its own.
-                |slot| ClusterSlot {
-                    text: format!(
-                        "{}{}",
-                        " ".repeat(width.saturating_sub(slot.width)),
-                        slot.text
-                    ),
-                    width: width.max(slot.width),
-                    ..slot.clone()
-                },
-            ));
-        }
-        // Empty cells right of the row's first glyph are dotted, so the row
-        // reads as one group instead of glyphs either side of a gap. The
-        // cell before a glyph stays blank, and nothing is drawn left of the
-        // first glyph.
-        let mut seen = false;
-        for index in 0..aligned.len() {
-            let lead = aligned[index].text.len() - aligned[index].text.trim_start().len();
-            let held = aligned[index].text.trim().is_empty();
-            if seen && held {
-                let glyph_next = aligned
-                    .get(index + 1)
-                    .is_some_and(|next| !next.text.is_empty() && !next.text.starts_with(' '));
-                let slot = &mut aligned[index];
-                slot.rule = slot.width.saturating_sub(usize::from(glyph_next));
-                slot.text = String::new();
-            } else if seen && lead > 1 {
-                let slot = &mut aligned[index];
-                slot.rule = lead - 1;
-                slot.text.drain(..lead - 1);
-            }
-            seen |= !held;
-        }
-        aligned
-    }
-}
-
 /// Cells the cluster occupies including its two-cell lead gap; zero when
 /// empty so a quiet row gives all its room to the title.
 pub(crate) fn cluster_width(slots: &[ClusterSlot]) -> usize {
@@ -1203,10 +1111,7 @@ pub(crate) fn cluster_spans(
     };
     let mut spans = vec![Span::styled("  ", style(theme::FG))];
     for slot in slots {
-        if slot.rule > 0 {
-            spans.push(Span::styled("·".repeat(slot.rule), style(theme::FG_DIM)));
-        }
-        let pad = slot.width.saturating_sub(slot.rule + slot.text.width());
+        let pad = slot.width.saturating_sub(slot.text.width());
         spans.push(Span::styled(
             format!("{}{}", slot.text, " ".repeat(pad)),
             style(slot.color),
@@ -1366,78 +1271,6 @@ mod tests {
         assert_eq!(glyph_color("Blocked"), (glyphs::SLASH, theme::ERR));
         assert_eq!(glyph_color("Backlog"), (glyphs::DOT_OUTLINE, theme::FG_DIM));
         assert_eq!(glyph_color(""), (glyphs::DOT_OUTLINE, theme::FG_DIM));
-    }
-
-    /// Empty cells right of a row's first glyph are dotted, with a blank
-    /// before the next glyph; cells left of the first glyph stay empty.
-    #[test]
-    fn held_columns_right_of_the_first_glyph_are_dotted() {
-        let slot = |kind: u8| ClusterSlot {
-            kind,
-            text: "x".into(),
-            color: theme::FG,
-            width: 2,
-            rule: 0,
-        };
-        let mut widths = [0; KINDS];
-        widths[9] = 4;
-        widths[10] = 2;
-        let columns = TailColumns { widths };
-        let shape = |slots: &[ClusterSlot]| -> Vec<(usize, String)> {
-            columns
-                .align(slots)
-                .into_iter()
-                .map(|slot| (slot.rule, slot.text))
-                .collect()
-        };
-        let text = |text: &str| text.to_owned();
-        assert_eq!(
-            shape(&[slot(2)]),
-            [(0, text("x")), (4, text("")), (2, text(""))],
-            "dotted to the edge"
-        );
-        assert_eq!(
-            shape(&[slot(2), slot(9)]),
-            [(0, text("x")), (1, text(" x")), (2, text(""))]
-        );
-        assert_eq!(
-            shape(&[slot(2), slot(10)]),
-            [(0, text("x")), (3, text("")), (0, text("x"))],
-            "a blank before the checks glyph"
-        );
-        assert_eq!(
-            shape(&[slot(10)]),
-            [(0, text("")), (0, text("x"))],
-            "nothing left of the first glyph"
-        );
-        assert_eq!(shape(&[slot(9)]), [(0, text("  x")), (2, text(""))]);
-    }
-
-    /// Every kind any row draws has its own column, so a glyph sits at the
-    /// same offset on each row whatever else that row wears.
-    #[test]
-    fn each_kind_stands_in_its_own_column() {
-        let slot = |kind: u8| ClusterSlot {
-            kind,
-            text: "x".into(),
-            color: theme::FG,
-            width: 2,
-            rule: 0,
-        };
-        let mut widths = [0; KINDS];
-        for kind in [0, 6, 7, 9] {
-            widths[kind] = 2;
-        }
-        let columns = TailColumns { widths };
-        let offset = |slots: &[ClusterSlot], kind: u8| {
-            let aligned = columns.align(slots);
-            let at = aligned.iter().position(|slot| slot.kind == kind).unwrap();
-            aligned[..at].iter().map(|slot| slot.width).sum::<usize>()
-        };
-        let agent = offset(&[slot(6)], 6);
-        assert_eq!(offset(&[slot(6), slot(7)], 6), agent);
-        assert_eq!(offset(&[slot(0), slot(6), slot(7), slot(9)], 6), agent);
-        assert_eq!(cluster_width(&columns.align(&[slot(6)])), 2 * 4 + 2);
     }
 
     fn row() -> BoardRow {

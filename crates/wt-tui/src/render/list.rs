@@ -246,7 +246,6 @@ fn build(model: &Model, width: usize) -> Vec<ListLine> {
         cleanup: model.cleanup_preview(),
         rails: true,
         margin: 1,
-        tail: badges::TailColumns::of(&board.rows, &board.display),
     };
     if board.sections.is_empty() {
         lines.push(blank());
@@ -278,7 +277,6 @@ struct RowContext<'a> {
     /// Cells of padding on each side of a row: one in the list, none where
     /// another pane draws the rows inside its own padding.
     margin: usize,
-    tail: badges::TailColumns,
 }
 
 impl RowContext<'_> {
@@ -362,15 +360,11 @@ impl RowContext<'_> {
     }
 
     /// The cells a row's right-hand glyphs take, a pending mark included,
-    /// with its PR and checks in the list's columns.
     fn cluster_cells(&self, row: &BoardRow) -> usize {
         let pending =
             super::status::pending_glyph(&super::status::row_pending(self.model, &row.key));
-        badges::cluster_width(
-            &self
-                .tail
-                .align(&badges::cluster(row, &self.model.board.display)),
-        ) + if pending.is_some() { 3 } else { 0 }
+        badges::cluster_width(&badges::cluster(row, &self.model.board.display))
+            + if pending.is_some() { 3 } else { 0 }
     }
 
     /// `landed`: the row is drawn in the Landed block, where it says on the
@@ -413,10 +407,7 @@ impl RowContext<'_> {
             .is_some()
             .then(|| waits_for(row, &self.model.board))
             .flatten();
-        // Every row keeps the PR and checks columns, so glyphs line up and
-        // empty cells are dotted the same way on every row; a long title is
-        // cut that much sooner.
-        let cluster = self.tail.align(&badges::cluster(row, policy));
+        let cluster = badges::cluster(row, policy);
         let cluster_width = badges::cluster_width(&cluster) + pending_width;
         let column_pad = landed.map_or(0, |cells| cells.saturating_sub(cluster_width));
         let budget = self
@@ -547,7 +538,6 @@ pub(crate) fn landed_row_lines(
         cleanup: model.cleanup_preview(),
         rails: false,
         margin: 0,
-        tail: badges::TailColumns::of(&model.board.rows, &model.board.display),
     };
     let cells = rows
         .iter()
@@ -1050,7 +1040,6 @@ mod tests {
             cleanup: None,
             rails: true,
             margin: 1,
-            tail: Default::default(),
         };
         let positions = std::collections::HashMap::from([(VisualItem::Section(0), 0)]);
         for (key, title) in [("Later", "Later"), ("\0inbox", "Inbox")] {
@@ -1076,7 +1065,6 @@ mod tests {
             cleanup: None,
             rails: true,
             margin: 1,
-            tail: Default::default(),
         };
         let mut row = BoardRow {
             title: "Pending deletion".into(),
@@ -1119,7 +1107,6 @@ mod tests {
             cleanup: None,
             rails: true,
             margin: 1,
-            tail: Default::default(),
         };
         let marker = |row: &BoardRow| context.row(row, None).line.spans[1].clone();
         let creating = BoardRow {
@@ -1202,7 +1189,6 @@ mod tests {
             cleanup: Some(preview),
             rails: true,
             margin: 1,
-            tail: Default::default(),
         };
         let title = |row: usize| {
             let line = context.row(&board.rows[row], None).line;
@@ -1231,7 +1217,6 @@ mod tests {
             cleanup: None,
             rails: true,
             margin: 1,
-            tail: Default::default(),
         };
         assert_eq!(
             context.row(&board.rows[2], None).line,
@@ -1351,7 +1336,6 @@ mod tests {
                     cleanup: None,
                     rails: true,
                     margin: 1,
-                    tail: Default::default(),
                 };
                 let rendered = context.row(&row, Some(0));
                 let text: String = rendered
@@ -1903,10 +1887,10 @@ mod tests {
         assert_eq!(rail(&deep), format!("{}╰─", "│ ".repeat(MAX_RAIL - 1)));
     }
 
-    /// PR and checks glyphs stand in one column each on every row; a long
-    /// title is cut to keep them.
+    /// A row's glyphs pack against the right edge with no gaps or dots, so
+    /// a row with few glyphs gives its title the cells the others take.
     #[test]
-    fn pr_and_checks_line_up_on_every_row() {
+    fn glyphs_pack_against_the_right_edge() {
         let row = |key: &str, title: &str, pr: Option<(&str, crate::CheckState)>| BoardRow {
             key: key.into(),
             slug: key.into(),
@@ -1928,46 +1912,17 @@ mod tests {
         let long = "A title long enough to need every cell of the pane";
         let board = crate::Board {
             rows: vec![
-                row("open", "Open", Some(("OPEN", crate::CheckState::Pass))),
-                row(
-                    "merged",
-                    "Merged",
-                    Some(("MERGED", crate::CheckState::None)),
-                ),
-                row("bare", "Bare", None),
-                row("long", long, None),
+                row("open", long, Some(("OPEN", crate::CheckState::Pass))),
+                row("bare", long, None),
             ],
             ..Default::default()
         };
-        let width = 50;
-        let texts: Vec<String> = drawn(&board, width).iter().map(plain).collect();
-        let column = |text: &str, glyph: &str| text.find(glyph).map(|at| text[..at].width());
-        let pr = column(&texts[0], glyphs::PR_OPEN).unwrap();
-        assert_eq!(
-            column(&texts[1], glyphs::PR_MERGED),
-            Some(pr),
-            "{}",
-            texts[1]
-        );
-        // The dirty pencil sits left of the PR column, not in it.
-        assert!(
-            column(&texts[2], glyphs::PENCIL).unwrap() < pr,
-            "{}",
-            texts[2]
-        );
-        assert!(column(&texts[0], glyphs::PENCIL).unwrap() < pr);
-        // The long title gives up its cells to the columns, dotted.
-        assert_eq!(
-            column(&texts[3], glyphs::PENCIL),
-            column(&texts[2], glyphs::PENCIL),
-            "{}",
-            texts[3]
-        );
-        assert!(
-            texts[3].contains('…') && texts[3].contains('·'),
-            "{}",
-            texts[3]
-        );
+        let texts: Vec<String> = drawn(&board, 50).iter().map(plain).collect();
+        let end = |text: &str| text.trim_end().width();
+        assert_eq!(end(&texts[0]), end(&texts[1]), "{texts:?}");
+        let cut = |text: &str| text.find('…').map(|at| text[..at].width());
+        assert!(cut(&texts[0]) < cut(&texts[1]), "{texts:?}");
+        assert!(!texts.iter().any(|text| text.contains('·')), "{texts:?}");
     }
 
     /// A remote row has no ID: its host glyph takes the ID's cells, so its

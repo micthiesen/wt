@@ -49,12 +49,8 @@ from its parent's section, and a right-aligned glyph cluster. The cluster's
 fixed order is what the row owes (see [What a row owes](#what-a-row-owes)), action
 running, dirty, rebase or conflict, deploy, AI session
 state, review bot, review decision, PR state or merge-queue position, and CI
-checks. The PR and checks glyphs stand in two columns at the right edge on
-every row that has room to spare for them, so a row without checks or
-without a PR holds their cells rather than letting other glyphs slide
-into them; a row whose title needs the room keeps its glyphs together
-instead. Held cells to the right of a row's first glyph are drawn as dim dots,
-so the row's glyphs read as one group; nothing is drawn to its left. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
+checks. A row's glyphs sit together against the right edge with no
+gaps, so a row wearing few of them gives its title the rest. `[ui].hidden_badges` removes slots by name (`watch`, `action`, `dirty`,
 `rebase`, `deploy`, `session`, `review_bot`, `review`, `pr`, `checks`).
 While the row's agent holds the merge (`wt babysit`)
 and its pull request is open or not opened yet, the row's work-status marker
