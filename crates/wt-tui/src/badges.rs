@@ -1093,13 +1093,15 @@ fn rebase_glyph(row: &BoardRow, policy: &DisplayPolicy) -> Option<&'static str> 
     rebase_badge(row, session.as_ref().map(|(_, state)| state)).map(|badge| badge.glyph)
 }
 
-/// The cells the PR slot and the checks slot take in a list, the widest
-/// any of its rows draws, so those glyphs stand in two columns at the
-/// right edge however many other glyphs a row wears.
+/// Slot kinds a cluster draws, `ClusterSlot::kind` from 0 to 10.
+const KINDS: usize = 11;
+
+/// The cells each slot kind takes in a list, the widest any of its rows
+/// draws, so every glyph stands in its kind's column however many other
+/// glyphs a row wears. A kind no row draws takes none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TailColumns {
-    pr: usize,
-    checks: usize,
+    widths: [usize; KINDS],
 }
 
 impl TailColumns {
@@ -1110,25 +1112,22 @@ impl TailColumns {
         let mut columns = Self::default();
         for row in rows {
             for slot in cluster(row, policy) {
-                match slot.kind {
-                    9 => columns.pr = columns.pr.max(slot.width),
-                    10 => columns.checks = columns.checks.max(slot.width),
-                    _ => {}
+                if let Some(width) = columns.widths.get_mut(usize::from(slot.kind)) {
+                    *width = (*width).max(slot.width);
                 }
             }
         }
         columns
     }
 
-    /// `slots` with the PR and checks slots widened, or held blank, to the
-    /// list's columns. A row with no glyphs stays empty.
+    /// `slots` widened, or held blank, to the list's columns. A row with no
+    /// glyphs stays empty.
     pub(crate) fn align(self, slots: &[ClusterSlot]) -> Vec<ClusterSlot> {
         if slots.is_empty() {
             return Vec::new();
         }
-        let mut aligned: Vec<ClusterSlot> =
-            slots.iter().filter(|slot| slot.kind < 9).cloned().collect();
-        for (kind, width) in [(9, self.pr), (10, self.checks)] {
+        let mut aligned = Vec::new();
+        for (kind, &width) in (0u8..).zip(self.widths.iter()) {
             let slot = slots.iter().find(|slot| slot.kind == kind);
             if width == 0 {
                 aligned.extend(slot.cloned());
@@ -1142,8 +1141,8 @@ impl TailColumns {
                     width,
                     rule: 0,
                 },
-                // Padded on the left, so a PR glyph stands beside its
-                // checks however wide a merge-queue position makes the column.
+                // Padded on the left, so a glyph stands beside the next
+                // column however wide a count makes its own.
                 |slot| ClusterSlot {
                     text: format!(
                         "{}{}",
@@ -1380,7 +1379,10 @@ mod tests {
             width: 2,
             rule: 0,
         };
-        let columns = TailColumns { pr: 4, checks: 2 };
+        let mut widths = [0; KINDS];
+        widths[9] = 4;
+        widths[10] = 2;
+        let columns = TailColumns { widths };
         let shape = |slots: &[ClusterSlot]| -> Vec<(usize, String)> {
             columns
                 .align(slots)
@@ -1409,6 +1411,33 @@ mod tests {
             "nothing left of the first glyph"
         );
         assert_eq!(shape(&[slot(9)]), [(0, text("  x")), (2, text(""))]);
+    }
+
+    /// Every kind any row draws has its own column, so a glyph sits at the
+    /// same offset on each row whatever else that row wears.
+    #[test]
+    fn each_kind_stands_in_its_own_column() {
+        let slot = |kind: u8| ClusterSlot {
+            kind,
+            text: "x".into(),
+            color: theme::FG,
+            width: 2,
+            rule: 0,
+        };
+        let mut widths = [0; KINDS];
+        for kind in [0, 6, 7, 9] {
+            widths[kind] = 2;
+        }
+        let columns = TailColumns { widths };
+        let offset = |slots: &[ClusterSlot], kind: u8| {
+            let aligned = columns.align(slots);
+            let at = aligned.iter().position(|slot| slot.kind == kind).unwrap();
+            aligned[..at].iter().map(|slot| slot.width).sum::<usize>()
+        };
+        let agent = offset(&[slot(6)], 6);
+        assert_eq!(offset(&[slot(6), slot(7)], 6), agent);
+        assert_eq!(offset(&[slot(0), slot(6), slot(7), slot(9)], 6), agent);
+        assert_eq!(cluster_width(&columns.align(&[slot(6)])), 2 * 4 + 2);
     }
 
     fn row() -> BoardRow {
