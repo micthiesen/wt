@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.49"
+date = "2026-12-14"
+title = "Every glyph kind stands in its own column"
+highlights = [
+  "Each right-hand glyph kind lines up in one column on every row",
+]
+
+[[release]]
 version = "0.2.48"
 date = "2026-12-14"
 title = "Hooks wait for their input; every row dots its empty glyph columns"
