@@ -420,10 +420,23 @@ Examples:
     Inventory,
 }
 
-/// The longest a Claude Code hook command runs. Well inside the timeout wt
-/// gives its hooks (`wt_harness::claude_hooks`) and the one documented for
-/// `wt mark --claude-hook`.
+/// The longest a Claude Code hook command runs once it has read its input.
+/// Well inside the timeout wt gives its hooks (`wt_harness::claude_hooks`)
+/// and the one documented for `wt mark --claude-hook`.
 const HOOK_DEADLINE: Duration = Duration::from_secs(3);
+
+/// Ends this Claude Code hook command [`HOOK_DEADLINE`] from now, exiting 0
+/// so it says nothing, whatever it has not finished (a record, a hint);
+/// SQLite's commit is atomic, so a write cut short is a write not made.
+/// Call it only once the hook's input is read: Claude Code refuses the tool
+/// call when a hook exits before Claude Code, stalled on its own work, has
+/// written that input.
+pub(crate) fn end_hook_after_deadline() {
+    std::thread::spawn(|| {
+        std::thread::sleep(HOOK_DEADLINE);
+        std::process::exit(0);
+    });
+}
 
 /// Run wt as the binary `info` describes, exiting the process when done.
 pub fn main(info: BuildInfo) {
@@ -459,16 +472,6 @@ pub fn main(info: BuildInfo) {
         return;
     }
     let hook = matches!(&cli.command, Some(Command::Mark(args)) if args.claude_hook);
-    if hook || matches!(cli.command, Some(Command::ClaudeHook(_))) {
-        // Claude Code waits for its hooks on every prompt and tool call. A
-        // hook gives up whatever it has not finished by then (a record, a
-        // hint), exiting 0 so it says nothing; SQLite's commit is atomic,
-        // so a write cut short is a write not made.
-        std::thread::spawn(|| {
-            std::thread::sleep(HOOK_DEADLINE);
-            std::process::exit(0);
-        });
-    }
     let guard = matches!(
         &cli.command,
         Some(Command::GhGuard { .. } | Command::GitGuard { .. })

@@ -65,14 +65,17 @@ pub struct SkillUse {
     pub stamp: Option<String>,
 }
 
-/// The hook event waiting on stdin, when it is a skill use to record.
-/// Nothing is read while no skill is configured.
+/// The hook event waiting on stdin, when it is a skill use to record. The
+/// input is always read whole, since Claude Code refuses a tool call whose
+/// hook exits before taking it.
 pub fn read_hook(history: &HistoryConfig) -> Option<SkillUse> {
+    let mut input = String::new();
+    let read = std::io::stdin().read_to_string(&mut input);
+    crate::end_hook_after_deadline();
     if history.is_empty() {
         return None;
     }
-    let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).ok()?;
+    read.ok()?;
     skill_use(&serde_json::from_str(&input).ok()?, history)
 }
 

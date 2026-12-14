@@ -53,6 +53,7 @@ pub async fn run(args: &ClaudeHookArgs) -> anyhow::Result<i32> {
                 i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
             });
         let input = read_input(std::io::stdin().lock());
+        crate::end_hook_after_deadline();
         let _ = wt_harness::claude_hooks::record(
             std::path::Path::new(dir),
             input.as_deref().unwrap_or_default(),
