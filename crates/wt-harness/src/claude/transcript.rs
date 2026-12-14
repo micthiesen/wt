@@ -79,16 +79,19 @@ impl SessionContextUsage {
     /// (`compact_window`, which Claude Code keeps between 100K and the
     /// model's window), else against the model's window.
     pub fn percent(&self, compact_window: Option<u64>) -> u8 {
+        let window = u128::from(self.window(compact_window));
+        let scaled = (u128::from(self.tokens) * 100 + window / 2) / window;
+        scaled.min(100) as u8
+    }
+
+    /// The token count [`Self::percent`] divides by.
+    pub fn window(&self, compact_window: Option<u64>) -> u64 {
         let model_window = self
             .model
             .as_deref()
             .filter(|model| model.to_ascii_lowercase().contains("haiku"))
             .map_or(1_000_000u64, |_| 200_000u64);
-        let window = u128::from(
-            compact_window.map_or(model_window, |window| window.clamp(100_000, model_window)),
-        );
-        let scaled = (u128::from(self.tokens) * 100 + window / 2) / window;
-        scaled.min(100) as u8
+        compact_window.map_or(model_window, |window| window.clamp(100_000, model_window))
     }
 }
 

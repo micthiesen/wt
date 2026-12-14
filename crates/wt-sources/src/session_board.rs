@@ -258,6 +258,7 @@ fn compose(
                 .map(sanitize_terminal_text)
                 .filter(|summary| !summary.is_empty()),
             context_percent: session.extras.context_percent,
+            context_window: session.extras.context_window,
             session_state: Some(match entry.key.harness {
                 wt_core::HarnessId::Opencode => wt_board::with_input_word(session_state, state),
                 _ => session_state,

@@ -348,6 +348,9 @@ pub struct SessionView {
     pub summary: Option<String>,
     #[serde(default)]
     pub context_percent: Option<u8>,
+    /// The tokens `context_percent` is a share of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
     /// The typed state, when the host sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_state: Option<wt_core::SessionState>,

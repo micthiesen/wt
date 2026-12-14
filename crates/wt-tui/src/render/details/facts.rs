@@ -586,7 +586,13 @@ fn session_spans(session: &SessionView) -> Spans {
         spans.push(Span::styled(session.name.clone(), theme::fg(theme::FG)));
     }
     if let Some(percent) = session.context_percent {
-        spans.push(Span::styled(format!(" · {percent}% context"), theme::dim()));
+        // Claude Code compacts at its auto-compact window, well short of a
+        // 1M model's window: say which one the share is of.
+        let of = session
+            .context_window
+            .map(|window| format!(" of {}K", window / 1000))
+            .unwrap_or_default();
+        spans.push(Span::styled(format!(" · {percent}%{of} context"), theme::dim()));
     }
     if session.queued > 0 {
         spans.push(Span::styled(

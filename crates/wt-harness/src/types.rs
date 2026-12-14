@@ -21,6 +21,10 @@ pub struct HarnessExtras {
     pub session_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_percent: Option<u8>,
+    /// The tokens `context_percent` is a share of: the auto-compact window,
+    /// or the model's window when none is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
     /// `derived_state` was read just now from the live process's own status:
     /// Claude Code's registry entry for this very conversation. A state read from a
     /// transcript alone, or one restored from a saved snapshot, leaves this

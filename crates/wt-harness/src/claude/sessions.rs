@@ -324,10 +324,11 @@ impl ClaudeHarness {
         Ok(entries
             .into_iter()
             .map(|entry| {
-                let context_percent = tails
+                let usage = tails
                     .get(&entry.name)
-                    .and_then(|tail| tail.context_usage.as_ref())
-                    .map(|usage| usage.percent(compact_window));
+                    .and_then(|tail| tail.context_usage.as_ref());
+                let context_percent = usage.map(|usage| usage.percent(compact_window));
+                let context_window = usage.map(|usage| usage.window(compact_window));
                 let session_id = entry.session_id.clone();
                 let state = match live_entries.get(&entry.name) {
                     Some(Err(())) => wt_core::SessionState {
@@ -383,6 +384,7 @@ impl ClaudeHarness {
                         tail_ended_at: None,
                         session_summary: entry.session_summary,
                         context_percent,
+                        context_window,
                         live_status,
                         session_state: Some(state),
                     },
