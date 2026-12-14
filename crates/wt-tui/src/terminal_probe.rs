@@ -2,6 +2,7 @@
 //! event reader starts so OSC replies are not discarded by its parser.
 
 use std::io;
+use std::time::Duration;
 
 use crossterm::{
     event::{Event, KeyCode, KeyEvent, KeyModifiers},
@@ -101,7 +102,15 @@ pub(crate) async fn query() -> io::Result<ProbeResult> {
         Print("\x1b[?u\x1b[c\x1b]10;?\x1b\\\x1b]11;?\x1b\\")
     )?;
     #[cfg(unix)]
-    let bytes = tokio::task::spawn_blocking(read_bounded).await??;
+    let bytes = tokio::task::spawn_blocking(|| {
+        read_until(Duration::from_millis(180), |bytes| {
+            let (foreground, background, _) = extract_palette(bytes);
+            foreground.is_some()
+                && background.is_some()
+                && keyboard_protocol_response(bytes).is_some()
+        })
+    })
+    .await??;
     #[cfg(not(unix))]
     let bytes = Vec::new();
     let (palette, events) = decode_terminal_probe_bytes(&bytes);
@@ -111,6 +120,57 @@ pub(crate) async fn query() -> io::Result<ProbeResult> {
         events,
         late: LateReplies::owed(u8::from(foreground.is_none()) + u8::from(background.is_none())),
         keyboard_supported: keyboard_protocol_response(&bytes) == Some(true),
+    })
+}
+
+/// The keys waiting on the terminal once a session client gives it back,
+/// without the replies the client asked for and never read. tmux asks for
+/// the terminal's version and colours as it attaches; detached before they
+/// arrive, it leaves them to the board, whose reader takes `ESC P >|ghostty`
+/// and `ESC ] 11;rgb:…` as keys that open prompts and type into them. The
+/// terminal answers in order, so reading up to the answer to a query of our
+/// own takes every reply owed before it.
+pub(crate) async fn replies_left_by_a_session() -> Vec<Event> {
+    if let Err(error) = execute!(io::stdout(), Print("\x1b[c")) {
+        tracing::debug!(%error, "could not ask the terminal for its attributes");
+        return Vec::new();
+    }
+    #[cfg(unix)]
+    let bytes = match tokio::task::spawn_blocking(|| {
+        read_until(Duration::from_millis(250), |bytes| {
+            device_attributes_reply(bytes)
+        })
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "reading the terminal after a session failed");
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::debug!(%error, "reading the terminal after a session failed");
+            return Vec::new();
+        }
+    };
+    #[cfg(not(unix))]
+    let bytes = Vec::new();
+    if !device_attributes_reply(&bytes) {
+        tracing::debug!(
+            "the terminal did not answer after a session; late replies may reach the board"
+        );
+    }
+    parse_events(&bytes)
+}
+
+/// Whether `input` holds the answer to `ESC [ c`.
+fn device_attributes_reply(input: &[u8]) -> bool {
+    input.windows(3).enumerate().any(|(start, window)| {
+        window == b"\x1b[?"
+            && input[start + 3..]
+                .iter()
+                .find(|byte| !(byte.is_ascii_digit() || **byte == b';'))
+                == Some(&b'c')
     })
 }
 
@@ -139,18 +199,15 @@ pub fn decode_terminal_probe_chunks<'a>(
     (foreground.zip(background), parse_events(&buffer))
 }
 
+/// Raw terminal input until `done` says it holds what was asked for, or
+/// `wait` has passed.
 #[cfg(unix)]
-fn read_bounded() -> io::Result<Vec<u8>> {
-    use std::time::{Duration, Instant};
+fn read_until(wait: Duration, done: impl Fn(&[u8]) -> bool) -> io::Result<Vec<u8>> {
+    use std::time::Instant;
 
-    let deadline = Instant::now() + Duration::from_millis(180);
+    let deadline = Instant::now() + wait;
     let mut bytes = Vec::new();
-    let mut foreground = false;
-    let mut background = false;
-    while Instant::now() < deadline
-        && (!(foreground && background) || keyboard_protocol_response(&bytes).is_none())
-        && bytes.len() < 64 * 1024
-    {
+    while Instant::now() < deadline && !done(&bytes) && bytes.len() < 64 * 1024 {
         let mut descriptor = libc::pollfd {
             fd: 0,
             events: libc::POLLIN,
@@ -186,9 +243,6 @@ fn read_bounded() -> io::Result<Vec<u8>> {
             break;
         }
         bytes.extend_from_slice(&chunk[..count as usize]);
-        let (fg, bg, _) = extract_palette(&bytes);
-        foreground |= fg.is_some();
-        background |= bg.is_some();
     }
     Ok(bytes)
 }
@@ -318,7 +372,8 @@ fn parse_events(bytes: &[u8]) -> Vec<Event> {
                     events.push(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
                     cursor += 1;
                     continue;
-                } else if next == b']' {
+                } else if next == b']' || (next == b'P' && dcs_reply(&bytes[cursor + 2..])) {
+                    // OSC and DCS both end at ST.
                     if let Some(end) = osc_end(bytes, cursor + 2) {
                         cursor = end.sequence_end;
                         continue;
@@ -365,6 +420,15 @@ fn parse_events(bytes: &[u8]) -> Vec<Event> {
         cursor += length;
     }
     events
+}
+
+/// Whether a DCS starts as a terminal's answer does: its version
+/// (XTVERSION), a setting (DECRQSS) or a capability (XTGETTCAP). Alt+P
+/// followed by anything else is a key.
+fn dcs_reply(body: &[u8]) -> bool {
+    [&b">|"[..], b"!|", b"1$r", b"0$r", b"1+r", b"0+r"]
+        .iter()
+        .any(|start| body.starts_with(start))
 }
 
 fn char_at(bytes: &[u8], cursor: usize) -> Option<char> {
@@ -638,6 +702,23 @@ mod tests {
         assert!(matches!(events[3], Event::Key(key)
             if key.code == KeyCode::Char('j')
                 && key.modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)));
+    }
+
+    /// What Ghostty sends back after a tmux client that detached at once.
+    #[test]
+    fn replies_a_session_left_behind_are_not_keys() {
+        let input = b"\x1bP>|ghostty 1.4.0\x1b\\\x1b]10;rgb:dcdc/d6d6/f4f4\x1b\\\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\j\x1bP1$r0m\x1b\\\x1b[?62;22c";
+        assert!(device_attributes_reply(input));
+        let events = parse_events(input);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(matches!(events[0], Event::Key(key) if key.code == KeyCode::Char('j')));
+        // Alt+P typed by a person stays a key.
+        let events = parse_events(b"\x1bPq");
+        assert!(matches!(events[0], Event::Key(key)
+            if key.code == KeyCode::Char('P') && key.modifiers == KeyModifiers::ALT));
+        assert_eq!(events.len(), 2);
+        assert!(!device_attributes_reply(b"\x1b[?1u\x1b[A"));
+        assert!(device_attributes_reply(b"\x1b[?1;2c"));
     }
 
     #[test]

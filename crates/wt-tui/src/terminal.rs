@@ -696,11 +696,13 @@ async fn run_inner<'a>(
                                 // without querying the terminal cursor. `clear`
                                 // would synchronously read input after handoff.
                                 terminal.resize(terminal.size()?.into())?;
+                                pending_events.extend(crate::terminal_probe::replies_left_by_a_session().await);
                                 events.stream = Some(EventStream::new());
                                 dirty = true;
                             }
                             HandoffResult::Resumed(Err(message)) => {
                                 terminal.resize(terminal.size()?.into())?;
+                                pending_events.extend(crate::terminal_probe::replies_left_by_a_session().await);
                                 events.stream = Some(EventStream::new());
                                 model.toast = Some((message, ToastTone::Failed));
                                 dirty = true;
