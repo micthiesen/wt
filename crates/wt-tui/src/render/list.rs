@@ -413,25 +413,10 @@ impl RowContext<'_> {
             .is_some()
             .then(|| waits_for(row, &self.model.board))
             .flatten();
-        let waits_cells = waits
-            .as_ref()
-            .map_or(0, |(text, _)| text.width() + LABEL_GAP.len());
-        // The PR and checks columns line up only from room the row has
-        // spare: lining up never cuts a title.
-        let compact = badges::cluster(row, policy);
-        let aligned = self.tail.align(&compact);
-        let title_cells = row.title.width()
-            + row
-                .split_parent_section
-                .as_ref()
-                .map_or(0, |section| REF_ARROW.width() + section.width());
-        let cluster = if landed.is_some()
-            || fixed + waits_cells + title_cells + badges::cluster_width(&aligned) <= self.width
-        {
-            aligned
-        } else {
-            compact
-        };
+        // Every row keeps the PR and checks columns, so glyphs line up and
+        // empty cells are dotted the same way on every row; a long title is
+        // cut that much sooner.
+        let cluster = self.tail.align(&badges::cluster(row, policy));
         let cluster_width = badges::cluster_width(&cluster) + pending_width;
         let column_pad = landed.map_or(0, |cells| cells.saturating_sub(cluster_width));
         let budget = self
@@ -1918,11 +1903,10 @@ mod tests {
         assert_eq!(rail(&deep), format!("{}╰─", "│ ".repeat(MAX_RAIL - 1)));
     }
 
-    /// PR and checks glyphs stand in one column each on rows with room to
-    /// spare; a row whose title needs the room keeps its glyphs together,
-    /// so lining up never cuts a title.
+    /// PR and checks glyphs stand in one column each on every row; a long
+    /// title is cut to keep them.
     #[test]
-    fn pr_and_checks_line_up_only_from_spare_room() {
+    fn pr_and_checks_line_up_on_every_row() {
         let row = |key: &str, title: &str, pr: Option<(&str, crate::CheckState)>| BoardRow {
             key: key.into(),
             slug: key.into(),
@@ -1972,10 +1956,18 @@ mod tests {
             texts[2]
         );
         assert!(column(&texts[0], glyphs::PENCIL).unwrap() < pr);
-        // The long title keeps the cells lining up would have taken.
-        let pencil = column(&texts[3], glyphs::PENCIL).unwrap();
-        assert_eq!(pencil, width - 1 - 2, "{}", texts[3]);
-        assert!(texts[3].contains("every cell"), "{}", texts[3]);
+        // The long title gives up its cells to the columns, dotted.
+        assert_eq!(
+            column(&texts[3], glyphs::PENCIL),
+            column(&texts[2], glyphs::PENCIL),
+            "{}",
+            texts[3]
+        );
+        assert!(
+            texts[3].contains('…') && texts[3].contains('·'),
+            "{}",
+            texts[3]
+        );
     }
 
     /// A remote row has no ID: its host glyph takes the ID's cells, so its
