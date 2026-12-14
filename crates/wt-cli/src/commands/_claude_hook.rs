@@ -22,8 +22,8 @@ use wt_config::{Config, LoadOptions};
 use wt_platform::process::ProcessRunner;
 use wt_vcs::{GitRepository, RepositoryConfig};
 
-/// How long the commit hint may take. Claude Code waits for the hook up to
-/// its own timeout (5 s) on every tool call it matches.
+/// How long the commit hint may take: Claude Code waits for the hook on
+/// every tool call it matches.
 const HINT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Args, Default)]

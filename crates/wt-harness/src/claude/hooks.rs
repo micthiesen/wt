@@ -565,6 +565,8 @@ struct FileLock {
 }
 
 impl FileLock {
+    /// Waits at most [`LOCK_WAIT`]: a recorder stuck holding the lock must
+    /// not hold up every later hook of the conversation.
     fn take(path: &Path) -> std::io::Result<Self> {
         let file = fs::OpenOptions::new()
             .create(true)
@@ -575,9 +577,20 @@ impl FileLock {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            // SAFETY: the descriptor is open for the duration of the call.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(std::io::Error::last_os_error());
+            let deadline = std::time::Instant::now() + LOCK_WAIT;
+            loop {
+                // SAFETY: the descriptor is open for the duration of the call.
+                if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                    break;
+                }
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::WouldBlock {
+                    return Err(error);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
         Ok(Self { _file: file })
@@ -701,8 +714,16 @@ const EVENTS: [(&str, Option<&str>); 14] = [
 const TOOL_MATCHER: &str =
     "Bash|Agent|Task|CronCreate|CronDelete|ScheduleWakeup|ExitPlanMode|AskUserQuestion";
 
-/// How long Claude Code waits for the recorder before it moves on.
-const HOOK_TIMEOUT_SECONDS: u64 = 5;
+/// How long Claude Code waits for the recorder before it moves on. The
+/// recorder bounds itself (it takes milliseconds, and [`LOCK_WAIT`] at
+/// most), so this only has to outlast Claude Code: its timer counts its own
+/// stalls too, and a busy event loop (resuming or compacting a transcript of
+/// hundreds of megabytes) reported a 5 s timeout for a recorder that was
+/// done long before.
+const HOOK_TIMEOUT_SECONDS: u64 = 30;
+
+/// The longest a recorder waits for another recorder of its conversation.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -1324,6 +1345,19 @@ mod tests {
         let huge = vec![b' '; (HOOK_INPUT_LIMIT + 10) as usize];
         assert!(record(dir.path(), &huge[..], 1, 1).is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A recorder stuck holding the conversation's lock costs a later one
+    /// a bounded wait, then that event goes unrecorded.
+    #[test]
+    fn a_held_lock_is_waited_for_briefly() {
+        let dir = tempfile::tempdir().unwrap();
+        let _held = FileLock::take(&dir.path().join("s1.lock")).unwrap();
+        let event = json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit"});
+        let started = std::time::Instant::now();
+        assert!(record(dir.path(), event.to_string().as_bytes(), 1, 1).is_err());
+        assert!(started.elapsed() < LOCK_WAIT * 3);
+        assert!(read_snapshot(dir.path(), "s1").is_none());
     }
 
     /// A field a newer recorder wrote survives this build's rewrite.
