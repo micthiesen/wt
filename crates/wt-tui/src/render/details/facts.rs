@@ -592,7 +592,10 @@ fn session_spans(session: &SessionView) -> Spans {
             .context_window
             .map(|window| format!(" of {}K", window / 1000))
             .unwrap_or_default();
-        spans.push(Span::styled(format!(" · {percent}%{of} context"), theme::dim()));
+        spans.push(Span::styled(
+            format!(" · {percent}%{of} context"),
+            theme::dim(),
+        ));
     }
     if session.queued > 0 {
         spans.push(Span::styled(

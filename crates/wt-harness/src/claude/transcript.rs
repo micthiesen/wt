@@ -32,6 +32,9 @@ pub struct SessionTail {
     pub compacted_ms: Option<i64>,
     /// When the main conversation last wrote a reply.
     pub last_assistant_ms: Option<i64>,
+    /// When the main conversation last sent the model a request
+    /// (`api-request` entries, from `repl_main_thread`).
+    pub requested_ms: Option<i64>,
     /// When Claude Code last finished preparing a compaction summary in the
     /// background (`<session>/precompact.json`).
     pub precomputed_ms: Option<i64>,
@@ -117,6 +120,15 @@ impl SessionTail {
         }
     }
 
+    /// The main conversation has a request out that no reply answers yet.
+    /// It never compacts then: Claude Code compacts before it sends, and
+    /// a PreCompact during a request is a summary prepared in the
+    /// background (none of 110 real compactions had one in flight).
+    pub fn request_in_flight(&self) -> bool {
+        self.requested_ms
+            .is_some_and(|sent| self.last_assistant_ms.is_none_or(|reply| reply < sent))
+    }
+
     /// When the main conversation finished the compaction the hooks dated
     /// `at`. A read that spans `at`, with entries on both sides of it and
     /// no boundary there, saw a subagent's: the answer is then the last
@@ -145,6 +157,7 @@ impl SessionTail {
             newest_entry_ms: None,
             compacted_ms: None,
             last_assistant_ms: None,
+            requested_ms: None,
             precomputed_ms: None,
             queued: 0,
             pending_ask: None,
@@ -253,6 +266,17 @@ pub fn read_session_tail(path: &Path, name: Option<String>) -> SessionTail {
                 .and_then(Value::as_str)
                 .and_then(parse_timestamp_ms)
         });
+    tail.requested_ms = entries
+        .iter()
+        .rev()
+        .filter(|entry| {
+            entry.get("type").and_then(Value::as_str) == Some("api-request")
+                && entry
+                    .get("querySource")
+                    .and_then(Value::as_str)
+                    .is_some_and(|source| source.starts_with("repl_main_thread"))
+        })
+        .find_map(dated);
     tail.precomputed_ms = std::fs::metadata(path.with_extension("").join("precompact.json"))
         .and_then(|meta| meta.modified())
         .ok()
@@ -966,6 +990,12 @@ mod tests {
             "it went on with no boundary there"
         );
         assert!(waiting.could_start_compacting(waiting.asked_ms.unwrap() + 30));
+        assert!(!waiting.request_in_flight());
+        let request = "{\"type\":\"api-request\",\"querySource\":\"repl_main_thread:outputStyle:Concise\",\"timestamp\":\"2026-12-11T23:28:57.900Z\"}\n";
+        assert!(read(&format!("{asked}{request}")).request_in_flight());
+        assert!(!read(&format!("{asked}{request}{later}")).request_in_flight());
+        let other = request.replace("repl_main_thread:outputStyle:Concise", "agent:custom");
+        assert!(!read(&format!("{asked}{other}")).request_in_flight());
         assert!(!waiting.could_start_compacting(waiting.asked_ms.unwrap() + 3_700));
         let boundary = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"timestamp\":\"2026-12-11T23:29:48.193Z\"}\n";
         assert_eq!(

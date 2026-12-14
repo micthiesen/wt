@@ -512,6 +512,7 @@ impl HookSnapshot {
         self.compacting
             && self.auto_compacting_since.is_none_or(|since| {
                 tail.last_assistant_ms.is_none_or(|at| at <= since)
+                    && !tail.request_in_flight()
                     && tail.precomputed_ms.is_none_or(|at| at < since)
                     && tail.could_start_compacting(since)
             })
@@ -1275,6 +1276,24 @@ mod tests {
         assert!(
             !auto.compacting_now(&asked(None)),
             "the main conversation is running a tool or has ended its turn"
+        );
+        let sent = SessionTail {
+            requested_ms: Some(since - 30),
+            last_assistant_ms: Some(since - 60_000),
+            ..asked(Some(since - 30))
+        };
+        assert!(
+            !auto.compacting_now(&sent),
+            "its request is out, so this summary is being prepared beside it"
+        );
+        let answered = SessionTail {
+            last_assistant_ms: Some(since - 10),
+            requested_ms: Some(since - 60_000),
+            ..asked(Some(since - 30))
+        };
+        assert!(
+            auto.compacting_now(&answered),
+            "its last request was answered"
         );
         let manual = feed(
             dir.path(),
