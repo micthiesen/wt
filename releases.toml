@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.47"
+date = "2026-12-14"
+title = "Claude Code hooks give up after 3 s; glyph rows end at their last glyph"
+highlights = [
+  "wt's Claude Code hooks end themselves after 3 s instead of stalling a prompt",
+  "Rows no longer draw dots after their last glyph",
+]
+
+[[release]]
 version = "0.2.46"
 date = "2026-12-14"
 title = "Claude Code no longer reports wt's hook timing out when busy itself"
