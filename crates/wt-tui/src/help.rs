@@ -111,6 +111,7 @@ pub(crate) const LINES: &[&str] = &[
     "  p / i              Open recorded PR / issue",
     "  y                  Copy branch name",
     "  Ctrl+A             Pause / resume its automations",
+    "  l                  Only rows with a loose end: work not landed, something owed, a task still open // filter",
     "  T / Esc            Back to worktrees",
     "",
     "Attention feed",

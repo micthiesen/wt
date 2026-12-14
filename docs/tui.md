@@ -611,18 +611,34 @@ rules the list uses; `/` filters with a match count and highlights hits.
 
 History rows are prepared in the background and retained when the pane closes.
 `T` shows them immediately while tracker and landing facts refresh.
-When `T` opens removed-worktree history, the list pane reads `removed · N`
-and, under a blank row as the board's list starts, groups rows under day rules, each day starting at 04:00AM local time. A row
-shows a marker (the work-status color when a landing is proved, otherwise
-merged, closed, dropped, gone, open, or a dim trash glyph) and the ID it held,
+When `T` opens removed-worktree history, the list pane reads `removed · N`,
+with `· K loose` when K rows have a loose end, and, under a blank row as the board's list starts, groups rows under day rules, each day starting at 04:00AM local time. A row
+shows one marker for how it ended and the ID it held,
 as the list draws a row (a record from before IDs existed keeps
-the ID's cells blank, so its title lines up with the rest), the title, pause,
-issue and PR glyphs, and a right-aligned age. Older records can be checked
+the ID's cells blank, so its title lines up with the rest), the title, at
+most two words saying what needs a look, and the time of day it was removed
+(its age when it has no day rule). The outcomes:
+
+- shipped: in production, or merged on the base where no `[branch] production` is configured; a quiet green check.
+- not deployed: merged on the base, not yet in production; the blue merge glyph and `not deployed`.
+- abandoned: the PR closed or the work dropped; a dim cross and `PR closed` or `dropped`.
+- no code: nothing to land and nothing saying there was (no PR, `verified`, `todo` or no status); a dim hollow circle and `no PR`.
+- not landed: removed without landing while the record says there was work (an open PR or one whose state was not recorded, a merged PR whose later commits did not land, or a status still in progress); a yellow warning and `PR open` or `not landed`. This is the row that may have lost work.
+
+The words beside the title, most pressing first, are something owed
+(`owes production check`, yellow when due, red when overdue), work that did
+not land, a tracker task still open (`task In Review`: the tracker is read
+live, so this is the task's status now, while the marker is what the record
+saved at removal; a done or cancelled task says nothing), something owed
+later, then the outcome words above. The last words give way first when the
+pane is narrow, so the title keeps at least 16 cells. A row has a loose end
+when it did not land, owes something, or its task is still open; `l` shows
+only those rows and says so in the pane title, keeping the selected row
+when it is one of them. Older records can be checked
 against a bounded local GitHub-merge and production-history scan while history
 is open. A landing only moves forward: once a removal is proven in
 production its record keeps that (`landedOn`), so a later refresh or restart
-never shows it back at the base. The `removal record` pane shows removal time, host, where a landed row stands as `work` (`due`, `waiting` or `owes nothing`, in place of the state it asserted before merging; a row that never landed keeps its saved status),
-what the record still owes (`owes`, one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), landing (`merged` or `in production`), the PR as `#<number> <state>` (Git's own `merged` is left out when a landing or a merged PR already says it), the last status `note` set apart by a blank row, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base, its owed verification and, within the 30 days an ID is held, its ID), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
+never shows it back at the base. The `removal record` pane shows the title and branch, then one sentence saying how it ended and when it went, and by what when its `removed` event says (`Merged into main, not deployed yet. Removed today at 04:12PM by the board's cleanup.`), then `Loose ends` (`none` when there are none): work that may not have landed, what the record still owes (one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), a task the tracker still has open, and paused automations. Reference facts follow: the PR as `#<number> <state>`, the tracker task and its status, the slug when it differs from the title, the host of a remote row, the status it asserted where the sentence does not already say it (a landed row's was about the merge), what it was blocked on, the last status `note`, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base, its owed verification and, within the 30 days an ID is held, its ID), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
 the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `T` returns to the board. The attention feed's own keys also work: `x` marks it seen and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
 opens the main clone as it does on the board.
 

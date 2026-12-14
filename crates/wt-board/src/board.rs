@@ -630,7 +630,14 @@ pub struct RemovedHistoryRow {
     pub day_label: Option<String>,
     #[serde(default)]
     pub age: Option<String>,
+    /// The removal's local clock time (`04:12PM`) on the host that
+    /// recorded it; the day is `day_label`.
+    #[serde(default)]
+    pub removed_time: Option<String>,
     pub details: Vec<String>,
+    /// The tracker issue it was for, such as `ENG-12`.
+    #[serde(default)]
+    pub issue_id: Option<String>,
     pub issue_url: Option<String>,
     pub pr_url: Option<String>,
     pub issue_status: Option<String>,

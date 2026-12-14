@@ -202,6 +202,10 @@ base   = "main"
 # missing, which is indistinguishable from broken.
 [issue_tracker]
 url_template = "https://tracker.invalid/issue/{id}"
+# Answers for the one slug that carries an id (eng-7-…, removed below), so
+# the history view (T) has a task the tracker still holds open after its
+# worktree went.
+status_command = ["$FX/home/tracker-status", "{ids}"]
 
 [ui]
 # "issue" is in the list for the reason given above the [issue_tracker]
@@ -260,6 +264,12 @@ export WT_GITHUB=off WT_AUTOMATIONS=off WT_UPDATE=off WT_SKILLS=off
 unset WT_AGENT WT_ID WT_BUILD_ID WT_LAUNCHED_BUILD_ID WT_INSTALL_ROOT WT_INSTALL_VERSION WT_CLAUDE_INBOX
 unset CODEX_HOME CLAUDE_CONFIG_DIR
 ENV
+
+  cat > "$FX/home/tracker-status" <<'SH'
+#!/bin/sh
+printf '{"issues":[{"id":"ENG-7","status":"In Review"}]}\n'
+SH
+  chmod +x "$FX/home/tracker-status"
 
   printf 'building fleet '
 
@@ -372,6 +382,33 @@ IF WRONG: nothing real is behind this row" >/dev/null
   # under the Landed block); `l` offers both under "recent".
   wtfx section mv fan-root "Old batch" >/dev/null
   wtfx section mv fan-root "Fan" >/dev/null
+
+  # --- Removed worktrees: an outcome each, for the history view (T) ----
+  # Only what a local board can end in; a closed PR and a separate
+  # production branch need GitHub and a deploy.
+  new_wt gone-shipped; commit_in gone-shipped "Shipped, then removed"
+  land_in_trunk gone-shipped
+  wtfx rm gone-shipped --yes >/dev/null
+  # Removed mid-work with a commit that never landed: the warn row.
+  new_wt gone-unlanded; commit_in gone-unlanded "Removed before it landed"
+  wtfx status gone-unlanded working >/dev/null
+  wtfx rm gone-unlanded --yes --force >/dev/null
+  new_wt gone-dropped; commit_in gone-dropped "Dropped idea"
+  wtfx status gone-dropped dropped -m "superseded by the fan" >/dev/null
+  wtfx rm gone-dropped --yes --force >/dev/null
+  new_wt gone-no-code
+  wtfx status gone-no-code verified -m "Answered in the thread; nothing to commit" >/dev/null
+  wtfx rm gone-no-code --yes >/dev/null
+  # Landed but still owing its staging check: a loose end after removal.
+  new_wt gone-owes; commit_in gone-owes "Landed, check still owed"
+  land_in_trunk gone-owes
+  wtfx status gone-owes ready --risk low \
+    --verify-in-staging "load the report on staging and compare totals" >/dev/null
+  wtfx rm gone-owes --yes --force >/dev/null
+  # Landed while the tracker (status_command above) still says In Review.
+  new_wt eng-7-tracker-still-open; commit_in eng-7-tracker-still-open "Landed, task left open"
+  land_in_trunk eng-7-tracker-still-open
+  wtfx rm eng-7-tracker-still-open --yes >/dev/null
   echo " done"
 
   cat <<'BOARD'
@@ -392,6 +429,9 @@ board:
   Hold: Verify on Dev   the split parent its two inbox children point at
   (not drawn)           "Landed" (every row landed) and "Old batch" (its
                         row moved back to Fan): remembered, offered by `l`
+  Removed (T)           shipped, not landed (warn), dropped, no code, a
+                        landed row still owing a check, and one whose
+                        tracker task is still open
 
 can't be fabricated locally: PR / check / merge-queue badges (need GitHub),
 fold state (press Tab on a section header), stale work statuses (need age).

@@ -490,6 +490,7 @@ fn present(
             .collect()
     };
     let day_label = removal_day_label(&entry.removed_at);
+    let removed_time = removal_clock(&entry.removed_at);
     let age = wt_core::work_age(&entry.removed_at, now_ms());
     RemovedHistoryRow {
         key: entry.slug.clone(),
@@ -523,6 +524,7 @@ fn present(
         owes,
         git_state,
         pr_state,
+        issue_id: issue_id.as_deref().map(sanitize_terminal_text),
         issue_url,
         pr_url: entry
             .extra
@@ -533,9 +535,16 @@ fn present(
         production_landed,
         landed_on,
         day_label,
+        removed_time,
         age,
         automations_paused: entry.automations_paused.unwrap_or(false),
     }
+}
+
+fn removal_clock(timestamp: &str) -> Option<String> {
+    let timestamp_ms = u64::try_from(parse_timestamp_ms(timestamp)?).ok()?;
+    let (.., hour, minute, _) = wt_app_core::display_time::local_time_components(timestamp_ms)?;
+    Some(wt_core::clock_time(hour, minute))
 }
 
 fn removal_day_label(timestamp: &str) -> Option<String> {

@@ -8,11 +8,12 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
+use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
-use wt_core::WorkState;
+use wt_core::{OwedKind, WorkState, WorktreeEventKind};
 
 use crate::{
-    LandingKind,
+    Board, DisplayPolicy, LandingKind, RemovedHistoryRow,
     badges::{self, Badge},
     glyphs,
     render::{
@@ -29,6 +30,8 @@ pub(crate) struct HistoryView {
     pub selected: usize,
     pub offset: usize,
     pub scroll: u16,
+    /// `l`: the list shows only rows with a loose end.
+    pub loose_only: bool,
 }
 
 /// These operate on the application or an explicit special slot, never on
@@ -49,15 +52,18 @@ pub(crate) fn is_global_key(key: KeyEvent) -> bool {
 
 impl Model {
     pub(crate) fn reconcile_history(&mut self) {
-        let rows = &self.board.removed_history.rows;
+        let board = Arc::clone(&self.board);
+        let rows = shown_rows(&board, self.history.loose_only);
         self.history.selected = self
             .history
             .selected_key
             .as_ref()
-            .and_then(|key| rows.iter().position(|row| &row.key == key))
+            .and_then(|key| rows.iter().position(|(row, _)| &row.key == key))
             .unwrap_or(self.history.selected)
             .min(rows.len().saturating_sub(1));
-        self.history.selected_key = rows.get(self.history.selected).map(|row| row.key.clone());
+        self.history.selected_key = rows
+            .get(self.history.selected)
+            .map(|(row, _)| row.key.clone());
     }
 
     pub(crate) fn history_input(&mut self, key: KeyEvent, height: usize) -> InputResult {
@@ -79,8 +85,17 @@ impl Model {
         if let Some(result) = self.feed_input(key) {
             return result;
         }
+        if key.code == KeyCode::Char('l') && !control {
+            self.history.loose_only = !self.history.loose_only;
+            self.history.offset = 0;
+            self.history.scroll = 0;
+            self.reconcile_history();
+            return InputResult::Draw;
+        }
         self.reconcile_history();
-        let count = self.board.removed_history.rows.len();
+        let board = Arc::clone(&self.board);
+        let rows = shown_rows(&board, self.history.loose_only);
+        let count = rows.len();
         let next = match key.code {
             KeyCode::Char('j') if control => {
                 self.history.scroll = self.history.scroll.saturating_add(3);
@@ -100,16 +115,13 @@ impl Model {
         };
         if let Some(next) = next {
             self.history.selected = next.min(count.saturating_sub(1));
-            self.history.selected_key = self
-                .board
-                .removed_history
-                .rows
+            self.history.selected_key = rows
                 .get(self.history.selected)
-                .map(|row| row.key.clone());
+                .map(|(row, _)| row.key.clone());
             self.history.scroll = 0;
             return InputResult::Draw;
         }
-        let Some(row) = self.board.removed_history.rows.get(self.history.selected) else {
+        let Some((row, _)) = rows.get(self.history.selected) else {
             return InputResult::Unchanged;
         };
         if key.code == KeyCode::Char('H') {
@@ -147,20 +159,40 @@ impl Model {
 
 pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, details: Rect) {
     model.reconcile_history();
-    let rows = &model.board.removed_history.rows;
+    let board = Arc::clone(&model.board);
+    let all = shown_rows(&board, false);
+    let loose = all
+        .iter()
+        .filter(|(row, reading)| reading.loose(row))
+        .count();
+    let rows = if model.history.loose_only {
+        all.into_iter()
+            .filter(|(row, reading)| reading.loose(row))
+            .collect()
+    } else {
+        all
+    };
     let height = list.height.saturating_sub(2) as usize;
     let width = list.width.saturating_sub(2) as usize;
     if model.history.selected < model.history.offset {
         model.history.offset = model.history.selected;
     }
     while model.history.selected >= model.history.offset
-        && visible_row_count(rows, model.history.offset, height, width)
+        && visible_row_count(&rows, model.history.offset, height, width)
             <= model.history.selected.saturating_sub(model.history.offset)
     {
         model.history.offset = model.history.offset.saturating_add(1);
     }
+    // Give back rows hidden above while the selection still fits: a pane
+    // that was short for a moment (a resize, a capture attaching) must not
+    // keep the list scrolled once it has room again.
+    while let Some(earlier) = model.history.offset.checked_sub(1)
+        && visible_row_count(&rows, earlier, height, width) > model.history.selected - earlier
+    {
+        model.history.offset = earlier;
+    }
     let (mut lines, shown) = history_lines(
-        rows,
+        &rows,
         model.history.offset,
         model.history.selected,
         height,
@@ -170,12 +202,23 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
     if rows.is_empty() {
         lines = vec![
             Line::default(),
-            Line::styled(" No removed worktrees yet.", theme::dim()),
+            Line::styled(
+                if model.history.loose_only {
+                    " No loose ends. l shows every removed worktree."
+                } else {
+                    " No removed worktrees yet."
+                },
+                theme::dim(),
+            ),
         ];
     }
     frame.render_widget(
         Paragraph::new(lines).block(crate::render::status::pane(
-            format!("removed · {}", rows.len()),
+            list_title(
+                board.removed_history.rows.len(),
+                loose,
+                model.history.loose_only,
+            ),
             crate::render::status::HISTORY,
             model,
         )),
@@ -196,12 +239,16 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
     frame.render_widget(block, details);
     let lines = rows
         .get(model.history.selected)
-        .map(|row| {
+        .map(|(row, reading)| {
             let width = inner.width as usize;
-            let history = crate::render::timeline::record_block(&model.board, &row.key, width);
+            let history = crate::render::timeline::record_block(&board, &row.key, width);
+            let facts = RecordFacts {
+                trunk: policy(&board, row).trunk.clone(),
+                removed_by: removed_by(&board, &row.key),
+            };
             // A blank row opens the record, as one opens the details pane.
             let mut lines = vec![Line::default()];
-            lines.extend(record_lines(row, history, width));
+            lines.extend(record_lines(row, reading, &facts, history, width));
             lines
         })
         .unwrap_or_else(|| {
@@ -234,6 +281,15 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
     }
 }
 
+/// `removed · 12 · 3 loose`, or with `l` on, `removed · 3 loose of 12`.
+fn list_title(all: usize, loose: usize, loose_only: bool) -> String {
+    match (loose_only, loose) {
+        (true, _) => format!("removed · {loose} loose of {all} · l shows all"),
+        (false, 0) => format!("removed · {all}"),
+        (false, _) => format!("removed · {all} · {loose} loose"),
+    }
+}
+
 /// The track and thumb the list and details panes draw on a pane's right
 /// border when its content overflows.
 fn scrollbar(frame: &mut Frame<'_>, pane: Rect, max_scroll: usize, position: usize) {
@@ -254,20 +310,154 @@ fn scrollbar(frame: &mut Frame<'_>, pane: Rect, max_scroll: usize, position: usi
     );
 }
 
-/// What a removal record says about how the branch ended.
-#[derive(Default)]
-struct Outcome<'a> {
-    work: Option<WorkState>,
-    git: Option<&'a str>,
-    pr: Option<&'a str>,
+/// How a removed worktree ended. Each outcome has one marker, so the
+/// list reads at a glance and only the rows that need a look stand out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Its work reached where it ships: production, or the base where the
+    /// repository has no separate production branch.
+    Shipped,
+    /// Merged on the base, not yet on the separate production branch.
+    NotDeployed,
+    /// Ended on purpose without landing: its PR closed or its work dropped.
+    Abandoned,
+    /// Nothing to land, and nothing on the record says there was.
+    NoCode,
+    /// Removed without landing while the record says there was work: the
+    /// one outcome that may have lost something.
+    Unlanded,
 }
 
-fn outcome(row: &crate::RemovedHistoryRow) -> Outcome<'_> {
-    Outcome {
-        work: row.work_state.as_deref().and_then(work_state),
-        git: row.git_state.as_deref().map(str::trim),
-        pr: row.pr_state.as_deref().map(str::trim),
+/// The outcome a removal record shows, from what it saved and the landing
+/// history proved since:
+/// - a landing (`landed_on`, or Git's saved `merged`) is `Shipped` once in
+///   production or where `production` is false (no separate production
+///   branch), else `NotDeployed`;
+/// - otherwise a closed PR or a `dropped` status is `Abandoned`;
+/// - an open PR, a PR whose state was not recorded, a merged PR whose branch
+///   still did not land (commits after the merge), Git's `gone`, or a status
+///   past `todo` and short of `verified` is `Unlanded`;
+/// - anything else (no PR and `verified`, `todo` or no status) is `NoCode`.
+pub(crate) fn outcome(row: &RemovedHistoryRow, production: bool) -> Outcome {
+    let is = |value: Option<&String>, expected: &str| {
+        value.is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+    };
+    let landed = row
+        .landed_on
+        .or_else(|| is(row.git_state.as_ref(), "merged").then_some(LandingKind::Base));
+    match landed {
+        Some(LandingKind::Production) => return Outcome::Shipped,
+        Some(LandingKind::Base) if production => return Outcome::NotDeployed,
+        Some(LandingKind::Base) => return Outcome::Shipped,
+        None => {}
     }
+    let work = row.work_state.as_deref().and_then(work_state);
+    if is(row.pr_state.as_ref(), "closed") || work == Some(WorkState::Dropped) {
+        return Outcome::Abandoned;
+    }
+    let pr_unsettled = row.pr_state.is_some() || row.pr_url.is_some();
+    let active = matches!(
+        work,
+        Some(
+            WorkState::Working
+                | WorkState::Review
+                | WorkState::NeedsTesting
+                | WorkState::NeedsHuman
+                | WorkState::Ready
+        )
+    );
+    if pr_unsettled || active || is(row.git_state.as_ref(), "gone") {
+        Outcome::Unlanded
+    } else {
+        Outcome::NoCode
+    }
+}
+
+impl Outcome {
+    /// The row marker: a quiet check for the usual ending, colour only
+    /// where the row asks for a look.
+    pub(crate) fn badge(self) -> Badge {
+        let (glyph, color) = match self {
+            Self::Shipped => (glyphs::OWED_DONE, theme::OK),
+            Self::NotDeployed => (glyphs::MERGE, theme::INFO),
+            Self::Abandoned => (glyphs::TASK_CANCELLED, theme::FG_DIM),
+            Self::NoCode => (glyphs::DOT_OUTLINE, theme::FG_DIM),
+            Self::Unlanded => (glyphs::NOTICE_WARN, theme::WARN),
+        };
+        Badge { glyph, color }
+    }
+}
+
+/// What the list and the record read off a removed row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reading<'a> {
+    pub outcome: Outcome,
+    /// The tracker's status, read live, while it says the task is still
+    /// open: after a landing or a removal, an open task is unfinished
+    /// business. A done or cancelled task agrees and is not shown.
+    pub open_task: Option<&'a str>,
+}
+
+impl Reading<'_> {
+    /// Something on the record still needs a person: work that may not
+    /// have landed, something owed, or a task left open.
+    pub(crate) fn loose(&self, row: &RemovedHistoryRow) -> bool {
+        self.outcome == Outcome::Unlanded || !row.owes.is_empty() || self.open_task.is_some()
+    }
+}
+
+/// The display policy of the host a row was removed on.
+fn policy<'a>(board: &'a Board, row: &RemovedHistoryRow) -> &'a DisplayPolicy {
+    row.host
+        .as_ref()
+        .and_then(|host| board.host_display.get(host))
+        .unwrap_or(&board.display)
+}
+
+pub(crate) fn reading<'a>(board: &Board, row: &'a RemovedHistoryRow) -> Reading<'a> {
+    let open_task = row
+        .issue_status
+        .as_deref()
+        .map(str::trim)
+        .filter(|status| !status.is_empty())
+        .filter(|status| {
+            let glyph = badges::issue_status_badge(status).glyph;
+            glyph != glyphs::TASK_COMPLETE && glyph != glyphs::TASK_CANCELLED
+        });
+    Reading {
+        outcome: outcome(row, policy(board, row).production),
+        open_task,
+    }
+}
+
+/// The rows the list shows, in order: every one, or with `l` only those
+/// with a loose end.
+pub(crate) fn shown_rows(
+    board: &Board,
+    loose_only: bool,
+) -> Vec<(&RemovedHistoryRow, Reading<'_>)> {
+    board
+        .removed_history
+        .rows
+        .iter()
+        .map(|row| (row, reading(board, row)))
+        .filter(|(row, reading)| !loose_only || reading.loose(row))
+        .collect()
+}
+
+/// Who removed it, from the row's `removed` event (`the board's cleanup`).
+fn removed_by(board: &Board, key: &str) -> Option<String> {
+    board
+        .row_history
+        .get(key)?
+        .iter()
+        .rev()
+        .find_map(|event| match &event.event {
+            WorktreeEventKind::Removed { by, .. } => Some(by.as_ref()),
+            _ => None,
+        })
+        .flatten()
+        .map(wt_core::RemovedBy::describe)
 }
 
 pub(crate) fn work_state(value: &str) -> Option<WorkState> {
@@ -285,72 +475,84 @@ pub(crate) fn work_state(value: &str) -> Option<WorkState> {
     .find(|state| state.as_str().eq_ignore_ascii_case(value.trim()))
 }
 
-/// Where a removed row stands with what its record still owes: due,
-/// waiting, or nothing.
-fn owed_standing(owes: &[crate::OwedView]) -> (&'static str, &'static str, Color) {
-    if owes.iter().any(|item| item.due()) {
-        let overdue = owes.iter().any(|item| item.overdue);
-        (
-            glyphs::OWED_DUE,
-            "due",
+fn pr_is(row: &RemovedHistoryRow, state: &str) -> bool {
+    row.pr_state
+        .as_deref()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(state))
+}
+
+/// The number at the end of a PR URL.
+fn pr_number(row: &RemovedHistoryRow) -> Option<&str> {
+    row.pr_url
+        .as_deref()
+        .and_then(|url| url.trim_end_matches('/').rsplit('/').next())
+        .filter(|tail| !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// `owes staging check`, `owes Real-user check of t…`, with `+N` for more.
+fn owed_chip(item: &crate::OwedView, count: usize) -> String {
+    let what = match (item.kind, item.stage) {
+        (OwedKind::Check, Some(stage)) => format!("owes {} check", stage.as_str()),
+        _ => format!("owes {}", truncate_end(&item.headline, 24)),
+    };
+    if count > 1 {
+        format!("{what} +{}", count - 1)
+    } else {
+        what
+    }
+}
+
+/// The words right of a title, most pressing first: something due, work
+/// that may not have landed, a task the tracker still has open, something
+/// owed later, then how it ended where its marker alone leaves that
+/// unsaid. At most two; the list drops the last first when narrow.
+fn chips(row: &RemovedHistoryRow, reading: &Reading<'_>) -> Vec<(String, Color)> {
+    let mut chips = Vec::new();
+    let due = row.owes.iter().find(|item| item.due());
+    if let Some(item) = due {
+        let overdue = row.owes.iter().any(|item| item.overdue);
+        chips.push((
+            owed_chip(item, row.owes.len()),
             if overdue { theme::ERR } else { theme::WARN },
-        )
-    } else if owes.is_empty() {
-        (glyphs::OWED_DONE, "owes nothing", theme::OK)
-    } else {
-        (glyphs::OWED_CLOCK, "waiting", theme::FG_MID)
+        ));
     }
+    if reading.outcome == Outcome::Unlanded {
+        let words = if pr_is(row, "open") {
+            "PR open"
+        } else {
+            "not landed"
+        };
+        chips.push((words.to_owned(), theme::WARN));
+    }
+    if let Some(status) = reading.open_task {
+        chips.push((format!("task {status}"), theme::WARN));
+    }
+    if due.is_none()
+        && let Some(item) = row.owes.first()
+    {
+        chips.push((owed_chip(item, row.owes.len()), theme::FG_MID));
+    }
+    match reading.outcome {
+        Outcome::NotDeployed => chips.push(("not deployed".into(), theme::INFO)),
+        Outcome::Abandoned if pr_is(row, "closed") => {
+            chips.push(("PR closed".into(), theme::FG_DIM));
+        }
+        Outcome::Abandoned => chips.push(("dropped".into(), theme::FG_DIM)),
+        Outcome::NoCode if row.pr_url.is_none() => chips.push(("no PR".into(), theme::FG_DIM)),
+        _ => {}
+    }
+    chips.truncate(2);
+    chips
 }
 
-/// The row marker, mirroring the live list: proven landings take the
-/// release shape in the work-status hue; otherwise the outcome the record
-/// captured (merged, closed, dropped, gone, still open), else a dim trash.
-pub(crate) fn status_badge(row: &crate::RemovedHistoryRow) -> Badge {
-    let outcome = outcome(row);
-    // Finished work (verified, dropped) is gray in the list, but a landed
-    // removal still reads as landed: keep the ok hue for those.
-    let hue = match outcome.work.map(badges::work_state_color) {
-        Some(color) if color != theme::FG_DIM => color,
-        _ => theme::OK,
-    };
-    let badge = |glyph, color| Badge { glyph, color };
-    match row.landed_on {
-        Some(LandingKind::Production) => return badge(glyphs::PRODUCTION, hue),
-        Some(LandingKind::Base) => return badge(glyphs::MERGE, hue),
-        None => {}
-    }
-    let is = |value: Option<&str>, expected: &str| {
-        value.is_some_and(|value| value.eq_ignore_ascii_case(expected))
-    };
-    if is(outcome.pr, "merged") || is(outcome.git, "merged") {
-        badge(glyphs::MERGE, theme::OK)
-    } else if is(outcome.pr, "closed") {
-        badge(glyphs::PR_CLOSED, theme::ERR)
-    } else if outcome.work == Some(WorkState::Dropped) {
-        badge(glyphs::SLASH, theme::FG_DIM)
-    } else if is(outcome.git, "gone") {
-        badge(glyphs::SLASH, theme::WARN)
-    } else if is(outcome.pr, "open") {
-        badge(glyphs::PR_OPEN, theme::ACCENT_ALT)
-    } else {
-        badge(glyphs::TRASH, theme::FG_DIM)
-    }
-}
-
-fn pr_badge(row: &crate::RemovedHistoryRow) -> Option<Badge> {
-    let state = outcome(row).pr.map(str::to_ascii_uppercase);
-    let badge = |glyph, color| Some(Badge { glyph, color });
-    match state.as_deref() {
-        Some("MERGED") => badge(glyphs::PR_MERGED, theme::INFO),
-        Some("CLOSED") => badge(glyphs::PR_CLOSED, theme::ERR),
-        Some("OPEN") => badge(glyphs::PR_OPEN, theme::ACCENT_ALT),
-        _ if row.pr_url.is_some() => badge(glyphs::PR_OPEN, theme::FG_DIM),
-        _ => None,
-    }
-}
+/// Cells the time column takes: a clock time (`04:12PM`), or an age.
+const TIME_CELLS: usize = 7;
+/// A title keeps this much before the words beside it give way.
+const MIN_TITLE_CELLS: usize = 16;
+const CHIP_GAP: &str = "  ";
 
 fn visible_row_count(
-    rows: &[crate::RemovedHistoryRow],
+    rows: &[(&RemovedHistoryRow, Reading<'_>)],
     offset: usize,
     height: usize,
     width: usize,
@@ -367,7 +569,8 @@ fn day_rule(label: &str, width: usize) -> Line<'static> {
 }
 
 fn history_row(
-    row: &crate::RemovedHistoryRow,
+    row: &RemovedHistoryRow,
+    reading: &Reading<'_>,
     selected: bool,
     ids: bool,
     host_column: bool,
@@ -378,20 +581,13 @@ fn history_row(
         let style = theme::fg(color);
         background.map_or(style, |bg| style.bg(bg))
     };
-    let mut right: Vec<(String, Color)> = Vec::new();
-    if row.automations_paused {
-        right.push((format!("{} ", glyphs::PAUSE), theme::WARN));
-    }
-    if let Some(issue) = row.issue_status.as_deref().map(badges::issue_status_badge) {
-        right.push((format!("{} ", issue.glyph), issue.color));
-    }
-    if let Some(pr) = pr_badge(row) {
-        right.push((format!("{} ", pr.glyph), pr.color));
-    }
-    let age = row.age.clone().unwrap_or_default();
-    let right_width = right.iter().map(|(text, _)| text.width()).sum::<usize>()
-        + if right.is_empty() { 0 } else { 1 }
-        + 4;
+    // The day rule above says the date, so a row under one says the time.
+    let time = row
+        .day_label
+        .as_ref()
+        .and(row.removed_time.clone())
+        .or_else(|| row.age.clone())
+        .unwrap_or_default();
     let remote = row.host.is_some();
     // One cell of padding each side and the three-cell marker slot.
     // The ID the worktree held, in the list's ID column; without IDs a
@@ -402,10 +598,37 @@ fn history_row(
         0
     };
     let host_cells = if remote && ids { 3 } else { 0 };
-    let budget = width.saturating_sub(2 + 3 + id_cells + host_cells + right_width);
+    let mut fixed = 2 + 3 + id_cells + host_cells + CHIP_GAP.width() + TIME_CELLS;
+    let mut chips = chips(row, reading);
+    // A loose end is why the row is worth reading, so on a narrow pane it
+    // outlasts the time column.
+    let pressing = chips
+        .first()
+        .is_some_and(|(_, color)| matches!(*color, theme::WARN | theme::ERR));
+    let mut show_time = true;
+    let chips_cells = |chips: &[(String, Color)]| {
+        chips
+            .iter()
+            .map(|(text, _)| text.width() + CHIP_GAP.width())
+            .sum::<usize>()
+    };
+    let wanted = row.title.width().min(MIN_TITLE_CELLS);
+    while !chips.is_empty() && width.saturating_sub(fixed + chips_cells(&chips)) < wanted {
+        if chips.len() == 1 && pressing && show_time {
+            show_time = false;
+            fixed -= CHIP_GAP.width() + TIME_CELLS;
+        } else {
+            chips.pop();
+        }
+    }
+    if chips.is_empty() && !show_time {
+        show_time = true;
+        fixed += CHIP_GAP.width() + TIME_CELLS;
+    }
+    let budget = width.saturating_sub(fixed + chips_cells(&chips));
     let label = truncate_end(&row.title, budget);
     let filler = budget.saturating_sub(label.width());
-    let marker = status_badge(row);
+    let marker = reading.outcome.badge();
     let mut spans = vec![Span::styled(" ", style(theme::FG))];
     let host = Span::styled(
         format!("{}  ", badges::REMOTE_HOST.glyph),
@@ -448,19 +671,23 @@ fn history_row(
     }
     spans.push(Span::styled(label, title));
     spans.push(Span::styled(" ".repeat(filler), style(theme::FG)));
-    if !right.is_empty() {
-        spans.push(Span::styled(" ", style(theme::FG)));
-    }
-    for (text, color) in right {
+    for (text, color) in chips {
+        spans.push(Span::styled(CHIP_GAP, style(theme::FG)));
         spans.push(Span::styled(text, style(color)));
     }
-    spans.push(Span::styled(format!("{age:>4}"), style(theme::FG_DIM)));
+    if show_time {
+        spans.push(Span::styled(CHIP_GAP, style(theme::FG)));
+        spans.push(Span::styled(
+            format!("{time:>TIME_CELLS$}"),
+            style(theme::FG_DIM),
+        ));
+    }
     spans.push(Span::styled(" ", style(theme::FG)));
     Line::from(spans)
 }
 
 fn history_lines(
-    rows: &[crate::RemovedHistoryRow],
+    rows: &[(&RemovedHistoryRow, Reading<'_>)],
     offset: usize,
     selected: usize,
     height: usize,
@@ -471,13 +698,13 @@ fn history_lines(
     let ids = crate::render::shows_ids(width)
         && rows
             .iter()
-            .any(|row| row.id.is_some() || row.hosted_id.is_some());
-    let host_column = !ids && rows.iter().any(|row| row.host.is_some());
+            .any(|(row, _)| row.id.is_some() || row.hosted_id.is_some());
+    let host_column = !ids && rows.iter().any(|(row, _)| row.host.is_some());
     let mut previous_day = offset
         .checked_sub(1)
         .and_then(|previous| rows.get(previous))
-        .and_then(|row| row.day_label.as_deref());
-    for (index, row) in rows.iter().enumerate().skip(offset) {
+        .and_then(|(row, _)| row.day_label.as_deref());
+    for (index, (row, reading)) in rows.iter().enumerate().skip(offset) {
         if lines.len() >= height {
             break;
         }
@@ -496,7 +723,14 @@ fn history_lines(
             }
             lines.push(day_rule(day, width));
         }
-        lines.push(history_row(row, index == selected, ids, host_column, width));
+        lines.push(history_row(
+            row,
+            reading,
+            index == selected,
+            ids,
+            host_column,
+            width,
+        ));
         row_count += 1;
         previous_day = day;
     }
@@ -534,18 +768,71 @@ fn wrap_name(name: &str, width: usize) -> Vec<String> {
     rows
 }
 
-/// The removal record: title, branch, when and where, then the captured
-/// `Label: value` facts as an aligned key column with the work state in
-/// its own color, free-form notes in mid gray, the row's recorded
+/// What the record pane takes from the board beside the row.
+#[derive(Default)]
+struct RecordFacts {
+    /// The base branch it merged into, from its host's configuration.
+    trunk: String,
+    /// Who removed it, when its `removed` event says.
+    removed_by: Option<String>,
+}
+
+/// How it ended and when it went, as one or two plain sentences:
+/// `Merged into main, not deployed yet. Removed today at 04:12PM by wt rm.`
+fn summary(row: &RemovedHistoryRow, reading: &Reading<'_>, facts: &RecordFacts) -> String {
+    let trunk = if facts.trunk.is_empty() {
+        "the base"
+    } else {
+        facts.trunk.as_str()
+    };
+    let pr = pr_number(row).map_or_else(|| "The PR".to_owned(), |number| format!("PR #{number}"));
+    let work = row.work_state.as_deref().and_then(work_state);
+    let ended = match reading.outcome {
+        Outcome::Shipped if row.landed_on == Some(LandingKind::Production) => {
+            "Shipped to production.".to_owned()
+        }
+        Outcome::Shipped => format!("Merged into {trunk}."),
+        Outcome::NotDeployed => format!("Merged into {trunk}, not deployed yet."),
+        Outcome::Abandoned if pr_is(row, "closed") => format!("{pr} closed without merging."),
+        Outcome::Abandoned => "Dropped without landing.".to_owned(),
+        Outcome::NoCode if work == Some(WorkState::Verified) => {
+            "Finished with no code to land.".to_owned()
+        }
+        Outcome::NoCode => "No PR and nothing landed.".to_owned(),
+        Outcome::Unlanded if pr_is(row, "open") => format!("{pr} was still open; nothing landed."),
+        Outcome::Unlanded if pr_is(row, "merged") => {
+            format!("{pr} merged, but later commits on the branch never landed.")
+        }
+        Outcome::Unlanded => "Its work did not land.".to_owned(),
+    };
+    let mut removed = "Removed".to_owned();
+    match (&row.day_label, &row.removed_time, &row.age) {
+        (Some(day), Some(time), _) => removed.push_str(&format!(" {day} at {time}")),
+        (Some(day), None, _) => removed.push_str(&format!(" {day}")),
+        (None, _, Some(age)) => removed.push_str(&format!(" {age} ago")),
+        (None, _, None) => {}
+    }
+    if let Some(by) = &facts.removed_by {
+        removed.push_str(&format!(" by {by}"));
+    }
+    format!("{ended} {removed}.")
+}
+
+/// The removal record: title and branch, a sentence saying how it ended
+/// and when it went, its loose ends (or `none`), then reference facts as
+/// an aligned key column, free-form notes in mid gray, the row's recorded
 /// `history` when it has one, and the keys that apply.
 /// Every line is wrapped here, values inside their own column, so a long
 /// value never continues under the keys and reads as a new row.
 fn record_lines(
-    row: &crate::RemovedHistoryRow,
+    row: &RemovedHistoryRow,
+    reading: &Reading<'_>,
+    facts: &RecordFacts,
     history: Vec<Line<'static>>,
     width: usize,
 ) -> Vec<Line<'static>> {
     const KEY: usize = 10;
+    const INDENT: usize = 2;
     let value_width = width.saturating_sub(KEY).max(1);
     let keyed = |name: &str, index: usize| {
         Span::styled(
@@ -565,6 +852,15 @@ fn record_lines(
         for (index, mut line) in wrap_spans(value, value_width).into_iter().enumerate() {
             line.spans.insert(0, keyed(name, index));
             lines.push(line);
+        }
+    };
+    let item_width = width.saturating_sub(INDENT).max(1);
+    let item = |lines: &mut Vec<Line<'static>>, text: &str, color: Color| {
+        for text in wrap(text, item_width) {
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(INDENT)),
+                Span::styled(text, theme::fg(color)),
+            ]));
         }
     };
     let mut lines = Vec::new();
@@ -599,12 +895,102 @@ fn record_lines(
         ]));
     }
     lines.push(Line::default());
-    let when = row.day_label.as_deref().unwrap_or(&row.removed_at);
-    let mut removed = vec![Span::styled(when.to_owned(), theme::fg(theme::FG))];
-    if let Some(age) = &row.age {
-        removed.push(Span::styled(format!(" · {age} ago"), theme::dim()));
+    for text in wrap(&summary(row, reading, facts), width) {
+        lines.push(Line::styled(text, theme::fg(theme::FG)));
     }
-    spans_field(&mut lines, "removed", removed);
+    lines.push(Line::default());
+
+    let loose_ends = reading.outcome == Outcome::Unlanded
+        || !row.owes.is_empty()
+        || reading.open_task.is_some()
+        || row.automations_paused;
+    if loose_ends {
+        lines.push(Line::styled("Loose ends", theme::bold(theme::FG_MID)));
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled("Loose ends", theme::bold(theme::FG_MID)),
+            Span::styled("  none", theme::dim()),
+        ]));
+    }
+    if reading.outcome == Outcome::Unlanded {
+        item(
+            &mut lines,
+            "its work may not have landed · enter restores the worktree",
+            theme::WARN,
+        );
+    }
+    for owed in &row.owes {
+        // The worktree is gone, so closing names it: a due step by its id
+        // and a check, due or not, by its stage.
+        let target = match owed.kind {
+            OwedKind::Step if owed.due() => owed.id.clone(),
+            OwedKind::Check => owed.stage.map(|stage| stage.as_str().to_owned()),
+            _ => None,
+        };
+        // A pointer, kept whole: beside the item where it fits, on its own
+        // line where only that fits, and left out otherwise.
+        let close = target.map(|target| format!("wt done {target} --slug {}", row.slug));
+        let what = format!("owes {} ({})", owed.headline, owed.when);
+        let color = match () {
+            () if owed.overdue => theme::ERR,
+            () if owed.due() => theme::WARN,
+            () => theme::FG,
+        };
+        match close {
+            Some(close) if what.width() + 3 + close.width() <= item_width => {
+                item(&mut lines, &format!("{what} · {close}"), color);
+            }
+            Some(close) if close.width() <= item_width => {
+                item(&mut lines, &what, color);
+                lines.push(Line::from(vec![
+                    Span::raw(" ".repeat(INDENT)),
+                    Span::styled(close, theme::dim()),
+                ]));
+            }
+            _ => item(&mut lines, &what, color),
+        }
+    }
+    if let Some(status) = reading.open_task {
+        let mut text = format!("task still {status} in the tracker");
+        if row.issue_url.is_some() {
+            text.push_str(" · i opens it");
+        }
+        item(&mut lines, &text, theme::WARN);
+    }
+    if row.automations_paused {
+        item(
+            &mut lines,
+            &format!("{} automations paused · ctrl+a resumes them", glyphs::PAUSE),
+            theme::WARN,
+        );
+    }
+    lines.push(Line::default());
+
+    let pr_state = row.pr_state.as_deref().map(str::to_lowercase);
+    let pr = match (pr_number(row), &pr_state) {
+        (Some(number), Some(state)) => Some(format!("#{number} {state}")),
+        (Some(number), None) => Some(format!("#{number}")),
+        (None, state) => state.clone(),
+    };
+    if let Some(pr) = pr {
+        field(&mut lines, "pr", &pr, theme::FG);
+    }
+    let task = [row.issue_id.as_deref(), row.issue_status.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !task.is_empty() {
+        field(&mut lines, "task", &task, theme::FG);
+    }
+    if row.slug != row.title {
+        for (index, text) in wrap_name(&row.slug, value_width).into_iter().enumerate() {
+            lines.push(Line::from(vec![
+                keyed("slug", index),
+                Span::styled(text, theme::fg(theme::FG)),
+            ]));
+        }
+    }
     if let Some(host) = &row.host {
         spans_field(
             &mut lines,
@@ -618,34 +1004,26 @@ fn record_lines(
             ],
         );
     }
-    if row.slug != row.title {
-        for (index, text) in wrap_name(&row.slug, value_width).into_iter().enumerate() {
-            lines.push(Line::from(vec![
-                keyed("slug", index),
-                Span::styled(text, theme::fg(theme::FG)),
-            ]));
-        }
-    }
-    if row.automations_paused {
-        field(
-            &mut lines,
-            "automate",
-            &format!("{} paused", glyphs::PAUSE),
-            theme::WARN,
-        );
-    }
-    // A landed row stands where what it still owes puts it; the state it
-    // asserted before merging is in the history below.
-    if row.landed_on.is_some() || !row.owes.is_empty() {
-        let (glyph, text, color) = owed_standing(&row.owes);
-        field(&mut lines, "work", &format!("{glyph}  {text}"), color);
-    } else if let Some(state) = &row.work_state {
-        let parsed = work_state(state);
+    // The status it asserted, where the sentence does not already say it:
+    // a landed row's was about the merge, which the sentence covers.
+    let work = row
+        .work_state
+        .as_deref()
+        .map(|state| (state, work_state(state)));
+    let said = match reading.outcome {
+        Outcome::Shipped | Outcome::NotDeployed => true,
+        Outcome::Abandoned => work.is_some_and(|(_, state)| state == Some(WorkState::Dropped)),
+        Outcome::NoCode => work.is_some_and(|(_, state)| state == Some(WorkState::Verified)),
+        Outcome::Unlanded => false,
+    };
+    if let Some((text, parsed)) = work
+        && !said
+    {
         field(
             &mut lines,
             "work",
             &format!(
-                "{}  {state}",
+                "{}  {text}",
                 parsed.map_or(glyphs::DOT_OUTLINE, badges::work_state_glyph)
             ),
             parsed.map_or(theme::FG, badges::work_state_color),
@@ -654,74 +1032,10 @@ fn record_lines(
     if let Some(what) = &row.blocked_on {
         field(&mut lines, "blocked", what, theme::WARN);
     }
-    for (index, item) in row.owes.iter().enumerate() {
-        // The worktree is gone, so closing names it: a due step by its id
-        // and a check, due or not, by its stage.
-        let target = match item.kind {
-            wt_core::OwedKind::Step if item.due() => item.id.clone(),
-            wt_core::OwedKind::Check => item.stage.map(|stage| stage.as_str().to_owned()),
-            _ => None,
-        };
-        // A pointer, kept whole: beside the item where it fits, on its own
-        // line where only that fits, and left out otherwise.
-        let close = target.map(|target| format!("wt done {target} --slug {}", row.slug));
-        let what = format!("{} ({})", item.headline, item.when);
-        let name = if index == 0 { "owes" } else { "" };
-        let color = if item.due() { theme::WARN } else { theme::FG };
-        match close {
-            Some(close) if what.width() + 3 + close.width() <= value_width => {
-                field(&mut lines, name, &format!("{what} · {close}"), color);
-            }
-            Some(close) if close.width() <= value_width => {
-                field(&mut lines, name, &what, color);
-                lines.push(Line::from(vec![
-                    keyed("", 0),
-                    Span::styled(close, theme::dim()),
-                ]));
-            }
-            _ => field(&mut lines, name, &what, color),
-        }
-    }
-    // The words the details pane and the timeline use for a landing.
-    if let Some(landed) = row.landed_on {
-        field(
-            &mut lines,
-            "landed",
-            match landed {
-                crate::LandingKind::Production => "in production",
-                crate::LandingKind::Base => "merged",
-            },
-            theme::OK,
-        );
-    }
-    if let Some(issue) = &row.issue_status {
-        field(&mut lines, "issue", issue, theme::FG);
-    }
-    let pr_state = row.pr_state.as_deref().map(str::to_lowercase);
-    // Git saying "merged" beside a landing or a merged PR says it twice.
-    let said = row.landed_on.is_some() || pr_state.as_deref() == Some("merged");
-    if let Some(git) = &row.git_state
-        && !(said && git.eq_ignore_ascii_case("merged"))
-    {
-        field(&mut lines, "git", git, theme::FG);
-    }
-    let number = row
-        .pr_url
-        .as_deref()
-        .and_then(|url| url.trim_end_matches('/').rsplit('/').next())
-        .filter(|tail| !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()));
-    let pr = match (number, &pr_state) {
-        (Some(number), Some(state)) => Some(format!("#{number} {state}")),
-        (Some(number), None) => Some(format!("#{number}")),
-        (None, state) => state.clone(),
-    };
-    if let Some(pr) = pr {
-        field(&mut lines, "pr", &pr, theme::FG);
-    }
     // The last status note and anything else the host prepared read as
     // prose, apart from the facts above.
     for (index, detail) in row.details.iter().enumerate() {
-        if index == 0 {
+        if index == 0 && lines.last().is_some_and(|line| !line.spans.is_empty()) {
             lines.push(Line::default());
         }
         field(
@@ -731,11 +1045,17 @@ fn record_lines(
             theme::FG_MID,
         );
     }
+    // One blank line between sections, also when the facts are empty.
+    let gap = |lines: &mut Vec<Line<'static>>| {
+        if lines.last().is_some_and(|line| line.width() > 0) {
+            lines.push(Line::default());
+        }
+    };
     if !history.is_empty() {
-        lines.push(Line::default());
+        gap(&mut lines);
         lines.extend(history);
     }
-    lines.push(Line::default());
+    gap(&mut lines);
     let mut keys = vec![("enter", "restore")];
     if row.pr_url.is_some() {
         keys.push(("p", "PR"));
@@ -762,6 +1082,25 @@ mod tests {
     use crate::{Board, RemovedHistoryRow};
     use std::sync::Arc;
 
+    fn read(rows: &[RemovedHistoryRow]) -> Vec<(&RemovedHistoryRow, Reading<'_>)> {
+        rows.iter()
+            .map(|row| (row, reading(&Board::default(), row)))
+            .collect()
+    }
+
+    fn record(row: &RemovedHistoryRow, facts: &RecordFacts, width: usize) -> Vec<String> {
+        let reading = reading(&Board::default(), row);
+        record_lines(row, &reading, facts, Vec::new(), width)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
     #[test]
     fn a_removed_row_is_named_by_the_prefix_it_had_and_one_from_before_ids_lines_up() {
         let row = |slug: &str, id: Option<&str>| RemovedHistoryRow {
@@ -780,9 +1119,9 @@ mod tests {
                 .map(|span| span.content.as_ref())
                 .collect()
         };
-        let (lines, _) = history_lines(&rows, 0, 0, 20, 60);
+        let (lines, _) = history_lines(&read(&rows), 0, 0, 20, 60);
         let (with, without) = (text(&lines[2]), text(&lines[3]));
-        let glyph = status_badge(&rows[0]).glyph;
+        let glyph = outcome(&rows[0], false).badge().glyph;
         assert!(
             with.starts_with(&format!(" {glyph} B4 kept-its-id title")),
             "{with}"
@@ -799,10 +1138,14 @@ mod tests {
                 .map(|at| without[..at].width() - "before-ids".len())
         );
         // The record pane beside the list names it by its bare ID.
-        let record = record_lines(&rows[0], Vec::new(), 60);
-        assert_eq!(text(&record[0]), "B4 kept-its-id title");
-        let record = record_lines(&rows[1], Vec::new(), 60);
-        assert_eq!(text(&record[0]), "before-ids title");
+        assert_eq!(
+            record(&rows[0], &RecordFacts::default(), 60)[0],
+            "B4 kept-its-id title"
+        );
+        assert_eq!(
+            record(&rows[1], &RecordFacts::default(), 60)[0],
+            "before-ids title"
+        );
     }
 
     /// Too narrow for IDs, a remote record's host glyph takes the ID's
@@ -818,7 +1161,7 @@ mod tests {
             ..Default::default()
         };
         let rows = vec![row("local", None), row("remote", Some("box"))];
-        let (lines, _) = history_lines(&rows, 0, 0, 20, 30);
+        let (lines, _) = history_lines(&read(&rows), 0, 0, 20, 30);
         let at = |needle: &str| {
             lines
                 .iter()
@@ -830,24 +1173,28 @@ mod tests {
     }
 
     #[test]
-    fn removed_rows_use_list_glyphs_day_rules_and_right_aligned_age() {
-        let row = |slug: &str, day: &str, details: Vec<&str>| RemovedHistoryRow {
+    fn removed_rows_wear_one_outcome_marker_words_only_when_needed_and_the_removal_time() {
+        let row = |slug: &str, day: &str| RemovedHistoryRow {
             key: slug.into(),
             slug: slug.into(),
             title: format!("{slug} title"),
             branch: format!("feature/{slug}"),
             day_label: Some(day.into()),
+            removed_time: Some("04:12PM".into()),
             age: Some("2d".into()),
-            details: details.into_iter().map(Into::into).collect(),
             ..Default::default()
         };
-        let mut landed = row("landed", "today", vec![]);
+        let mut landed = row("landed", "today");
         landed.landed_on = Some(LandingKind::Base);
         landed.work_state = Some("ready".into());
-        let mut closed = row("closed", "today", vec![]);
+        landed.issue_status = Some("Done".into());
+        let mut closed = row("closed", "today");
         closed.pr_state = Some("CLOSED".into());
-        let rows = vec![landed, closed, row("plain", "yesterday", vec![])];
-        let (lines, count) = history_lines(&rows, 0, 1, 20, 40);
+        closed.pr_url = Some("https://github.com/o/r/pull/7".into());
+        let mut plain = row("plain", "yesterday");
+        plain.removed_time = None;
+        let rows = vec![landed, closed, plain];
+        let (lines, count) = history_lines(&read(&rows), 0, 1, 20, 50);
         assert_eq!(count, 3);
         let text = |line: &Line<'_>| -> String {
             line.spans
@@ -859,25 +1206,281 @@ mod tests {
         assert!(lines[0].spans.is_empty(), "blank row above the first day");
         let lines = &lines[1..];
         assert!(text(&lines[0]).contains("── today ─"));
-        assert_eq!(lines[1].spans[1].content, glyphs::MERGE);
+        // Shipped, and a tracker that agrees: a quiet check, no words.
+        assert_eq!(lines[1].spans[1].content, glyphs::OWED_DONE);
         assert_eq!(lines[1].spans[1].style.fg, Some(theme::OK));
-        assert_eq!(lines[2].spans[1].style.fg, Some(theme::ERR));
+        assert!(
+            text(&lines[1]).ends_with("landed title") || text(&lines[1]).contains("landed title ")
+        );
+        assert!(
+            text(&lines[1]).ends_with(" 04:12PM "),
+            "{:?}",
+            text(&lines[1])
+        );
+        assert!(!text(&lines[1]).contains("task"));
+        assert_eq!(text(&lines[1]).width(), 50);
+        assert_eq!(lines[2].spans[1].content, glyphs::TASK_CANCELLED);
+        assert!(
+            text(&lines[2]).contains("PR closed  04:12PM "),
+            "{:?}",
+            text(&lines[2])
+        );
         assert_eq!(lines[2].spans[0].style.bg, Some(theme::SELECTED_BG));
-        assert!(text(&lines[1]).ends_with("  2d "));
-        assert_eq!(text(&lines[1]).width(), 40);
         assert!(lines[3].spans.is_empty(), "blank row between days");
         assert!(text(&lines[4]).contains("yesterday"));
-        assert_eq!(lines[5].spans[1].content, glyphs::TRASH);
+        assert_eq!(lines[5].spans[1].content, glyphs::DOT_OUTLINE);
+        // No clock recorded: the age, as before.
+        assert!(
+            text(&lines[5]).ends_with("no PR       2d "),
+            "{:?}",
+            text(&lines[5])
+        );
+    }
 
-        let record = record_lines(&rows[0], Vec::new(), 60);
-        // Landed with nothing left on its record: that is where it stands,
-        // not the state it asserted before merging.
-        assert!(!record.iter().any(|line| text(line).contains("ready")));
-        let work = record
-            .iter()
-            .find(|line| text(line).contains("owes nothing"))
-            .unwrap();
-        assert_eq!(work.spans[1].style.fg, Some(theme::OK));
+    fn owed_check(state: wt_core::OwedState) -> crate::OwedView {
+        let mut check = crate::OwedView::new(
+            wt_core::OwedKind::Check,
+            state,
+            "open the dashboard, load the report, compare totals",
+        );
+        check.stage = Some(wt_core::VerifyStage::Production);
+        check.when = "due in production".into();
+        check
+    }
+
+    /// The mapping of every outcome, and the production flag deciding
+    /// whether a base landing shipped.
+    #[test]
+    fn a_removal_record_reads_as_one_outcome() {
+        let base = RemovedHistoryRow::default();
+        let with = |edit: &dyn Fn(&mut RemovedHistoryRow)| {
+            let mut row = base.clone();
+            edit(&mut row);
+            row
+        };
+        let production = with(&|row| row.landed_on = Some(LandingKind::Production));
+        let merged = with(&|row| row.landed_on = Some(LandingKind::Base));
+        let git_merged = with(&|row| row.git_state = Some("merged".into()));
+        let closed = with(&|row| row.pr_state = Some("CLOSED".into()));
+        let dropped = with(&|row| row.work_state = Some("dropped".into()));
+        let open = with(&|row| row.pr_state = Some("OPEN".into()));
+        let unknown_pr = with(&|row| row.pr_url = Some("https://x/pull/1".into()));
+        let merged_pr_unlanded = with(&|row| row.pr_state = Some("MERGED".into()));
+        let working = with(&|row| row.work_state = Some("working".into()));
+        let verified = with(&|row| row.work_state = Some("verified".into()));
+        let todo = with(&|row| row.work_state = Some("todo".into()));
+        for (row, separate, expected) in [
+            (&production, true, Outcome::Shipped),
+            (&merged, false, Outcome::Shipped),
+            (&merged, true, Outcome::NotDeployed),
+            (&git_merged, true, Outcome::NotDeployed),
+            (&closed, false, Outcome::Abandoned),
+            (&dropped, false, Outcome::Abandoned),
+            (&open, false, Outcome::Unlanded),
+            (&unknown_pr, false, Outcome::Unlanded),
+            (&merged_pr_unlanded, false, Outcome::Unlanded),
+            (&working, false, Outcome::Unlanded),
+            (&verified, false, Outcome::NoCode),
+            (&todo, false, Outcome::NoCode),
+            (&base, false, Outcome::NoCode),
+        ] {
+            assert_eq!(outcome(row, separate), expected, "{row:?}");
+        }
+        // Each outcome has its own marker.
+        let markers: std::collections::BTreeSet<_> = [
+            Outcome::Shipped,
+            Outcome::NotDeployed,
+            Outcome::Abandoned,
+            Outcome::NoCode,
+            Outcome::Unlanded,
+        ]
+        .map(|outcome| outcome.badge().glyph)
+        .into_iter()
+        .collect();
+        assert_eq!(markers.len(), 5);
+    }
+
+    #[test]
+    fn loose_rows_say_why_in_at_most_two_words_and_narrow_rows_keep_the_title() {
+        let mut row = RemovedHistoryRow {
+            key: "a".into(),
+            title: "Transfer the desktop QA channel owner".into(),
+            day_label: Some("today".into()),
+            removed_time: Some("02:15PM".into()),
+            landed_on: Some(LandingKind::Base),
+            issue_status: Some("In Review".into()),
+            owes: vec![owed_check(wt_core::OwedState::Due)],
+            ..Default::default()
+        };
+        let board = Board {
+            display: crate::DisplayPolicy {
+                production: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let read = reading(&board, &row);
+        assert_eq!(read.outcome, Outcome::NotDeployed);
+        assert_eq!(read.open_task, Some("In Review"));
+        assert!(read.loose(&row));
+        let words: Vec<String> = chips(&row, &read)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(words, ["owes production check", "task In Review"]);
+        let text = |width: usize| -> String {
+            history_row(&row, &read, false, false, false, width)
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        assert!(text(90).contains("owes production check  task In Review  02:15PM"));
+        // Narrow: the last word goes first, then the next, and the title
+        // keeps its minimum.
+        let narrow = text(60);
+        assert!(
+            narrow.contains("owes production check") && !narrow.contains("task"),
+            "{narrow}"
+        );
+        // Narrower still, the time gives way before the loose end does.
+        let tight = text(48);
+        assert!(
+            tight.contains("owes production check") && !tight.contains("02:15PM"),
+            "{tight}"
+        );
+        let narrower = text(40);
+        assert!(!narrower.contains("owes"), "{narrower}");
+        assert!(narrower.contains("02:15PM"), "{narrower}");
+        assert!(narrower.contains("Transfer the d"), "{narrower}");
+        // Nothing loose: a shipped row with a done task says nothing.
+        row.owes.clear();
+        row.issue_status = Some("Done".into());
+        row.landed_on = Some(LandingKind::Production);
+        let read = reading(&board, &row);
+        assert!(!read.loose(&row));
+        assert!(chips(&row, &read).is_empty());
+    }
+
+    #[test]
+    fn the_record_says_how_it_ended_and_lists_its_loose_ends() {
+        let mut row = RemovedHistoryRow {
+            title: "Fast local dev".into(),
+            slug: "fast-local-dev".into(),
+            branch: "fx/fast-local-dev".into(),
+            day_label: Some("today".into()),
+            removed_time: Some("03:58PM".into()),
+            landed_on: Some(LandingKind::Base),
+            work_state: Some("ready".into()),
+            pr_state: Some("MERGED".into()),
+            pr_url: Some("https://github.com/o/r/pull/4521".into()),
+            issue_id: Some("ENG-12".into()),
+            issue_status: Some("In Review".into()),
+            issue_url: Some("https://tracker/ENG-12".into()),
+            ..Default::default()
+        };
+        let facts = RecordFacts {
+            trunk: "main".into(),
+            removed_by: Some("the board's cleanup".into()),
+        };
+        let texts = record(&row, &facts, 80);
+        let has = |line: &str| texts.iter().any(|text| text.trim_end() == line);
+        assert!(
+            has("Merged into main. Removed today at 03:58PM by the board's cleanup."),
+            "{texts:?}"
+        );
+        assert!(has("Loose ends"), "{texts:?}");
+        assert!(
+            has("  task still In Review in the tracker · i opens it"),
+            "{texts:?}"
+        );
+        assert!(has("pr        #4521 merged"), "{texts:?}");
+        assert!(has("task      ENG-12 In Review"), "{texts:?}");
+        // The landed row's asserted status was about the merge: the
+        // sentence says where it ended.
+        assert!(
+            !texts.iter().any(|text| text.starts_with("work")),
+            "{texts:?}"
+        );
+
+        row.issue_status = Some("Done".into());
+        let texts = record(&row, &RecordFacts::default(), 80);
+        assert!(
+            texts.iter().any(|text| text == "Loose ends  none"),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("Merged into the base. Removed today at 03:58PM.")),
+            "{texts:?}"
+        );
+
+        // Removed without landing: the warning, and the status it held.
+        row.landed_on = None;
+        row.pr_state = Some("OPEN".into());
+        let texts = record(&row, &RecordFacts::default(), 80);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("PR #4521 was still open; nothing landed.")),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("may not have landed")),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("work") && text.contains("ready"))
+        );
+    }
+
+    #[test]
+    fn l_shows_only_loose_rows_and_keeps_the_selection_by_key() {
+        let row = |key: &str, loose: bool| RemovedHistoryRow {
+            key: key.into(),
+            slug: key.into(),
+            title: key.into(),
+            landed_on: (!loose).then_some(LandingKind::Base),
+            pr_state: loose.then(|| "OPEN".into()),
+            ..Default::default()
+        };
+        let mut model = Model {
+            board: Arc::new(Board {
+                removed_history: crate::RemovedHistorySnapshot {
+                    rows: vec![row("one", false), row("two", true), row("three", false)],
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        model.history.active = true;
+        model.history_input(KeyEvent::from(KeyCode::Char('j')), 20);
+        assert_eq!(model.history.selected_key.as_deref(), Some("two"));
+        assert_eq!(
+            model.history_input(KeyEvent::from(KeyCode::Char('l')), 20),
+            InputResult::Draw
+        );
+        assert!(model.history.loose_only);
+        assert_eq!(model.history.selected, 0);
+        assert_eq!(model.history.selected_key.as_deref(), Some("two"));
+        assert_eq!(
+            model.history_input(KeyEvent::from(KeyCode::Enter), 20),
+            InputResult::Action(UiAction::PrepareRestoreRemoved { key: "two".into() })
+        );
+        model.history_input(KeyEvent::from(KeyCode::Char('l')), 20);
+        assert_eq!(model.history.selected, 1);
+        assert_eq!(model.history.selected_key.as_deref(), Some("two"));
+        assert_eq!(list_title(3, 1, false), "removed · 3 · 1 loose");
+        assert_eq!(list_title(3, 0, false), "removed · 3");
+        assert_eq!(
+            list_title(3, 1, true),
+            "removed · 1 loose of 3 · l shows all"
+        );
     }
 
     #[test]
@@ -887,6 +1490,7 @@ mod tests {
             branch: "feature/long".into(),
             host: Some("builder".into()),
             hosted_id: wt_core::HostedWorktreeId::parse("C7@builder"),
+            work_state: Some("working".into()),
             blocked_on: Some("the staging deploy of the payments service".into()),
             owes: vec![{
                 let mut check = crate::OwedView::new(
@@ -900,7 +1504,8 @@ mod tests {
             details: vec!["a note that runs well past the width of the pane".into()],
             ..Default::default()
         };
-        let lines = record_lines(&row, Vec::new(), 30);
+        let reading = reading(&Board::default(), &row);
+        let lines = record_lines(&row, &reading, &RecordFacts::default(), Vec::new(), 30);
         let text = |line: &Line<'_>| -> String {
             line.spans
                 .iter()
@@ -918,16 +1523,14 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|line| line.starts_with("owes") && line.contains("check: open")),
+                .any(|line| line.starts_with("  owes") && line.contains("check: open")),
             "{texts:?}"
         );
-        for key in ["blocked", "owes"] {
-            let next = after(key);
-            assert!(
-                next.starts_with(&" ".repeat(10)) && !next.trim().is_empty(),
-                "{key} continues under the keys: {next:?}"
-            );
-        }
+        let next = after("blocked");
+        assert!(
+            next.starts_with(&" ".repeat(10)) && !next.trim().is_empty(),
+            "blocked continues under the keys: {next:?}"
+        );
         assert!(texts[1].starts_with("   ") && !texts[1].contains("feature/long"));
         assert!(texts.iter().any(|line| line.ends_with("pane")));
         let host = lines
@@ -1007,18 +1610,14 @@ mod tests {
             details: vec!["verified on staging".into()],
             ..Default::default()
         };
-        let text = |line: &Line<'_>| -> String {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect()
-        };
-        let texts: Vec<String> = record_lines(&row, Vec::new(), 40)
-            .iter()
-            .map(text)
-            .collect();
+        let texts = record(&row, &RecordFacts::default(), 40);
         let has = |line: &str| texts.iter().any(|text| text.trim_end() == line);
-        assert!(has("landed    merged"), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("Merged into the base.")),
+            "{texts:?}"
+        );
         assert!(has("pr        #4362 merged"), "{texts:?}");
         assert!(
             !texts.iter().any(|text| text.starts_with("git")),
@@ -1080,5 +1679,49 @@ mod tests {
             (1..19).any(|y| buffer[(99, y)].symbol() == "┃"),
             "a thumb on the record pane's border"
         );
+    }
+
+    #[test]
+    fn a_list_scrolled_while_short_shows_its_top_again_once_it_has_room() {
+        let rows = (0..6)
+            .map(|index| RemovedHistoryRow {
+                key: format!("row-{index}"),
+                slug: format!("row-{index}"),
+                title: format!("Row {index}"),
+                day_label: Some("today".into()),
+                ..Default::default()
+            })
+            .collect();
+        let mut model = Model {
+            board: Arc::new(Board {
+                removed_history: crate::RemovedHistorySnapshot { rows },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        model.history.active = true;
+        model.history.selected = 4;
+        let draw = |model: &mut Model, height: u16| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        model,
+                        Rect::new(0, 0, 40, height),
+                        Rect::new(40, 0, 60, height),
+                    )
+                })
+                .unwrap();
+        };
+        draw(&mut model, 6);
+        assert!(
+            model.history.offset > 0,
+            "a short pane scrolls to the selection"
+        );
+        draw(&mut model, 20);
+        assert_eq!(model.history.offset, 0);
+        assert_eq!(model.history.selected, 4);
     }
 }
