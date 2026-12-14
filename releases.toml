@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.46"
+date = "2026-12-14"
+title = "Claude Code no longer reports wt's hook timing out when busy itself"
+highlights = [
+  "No more spurious 'hook timed out after 5s' notices in Claude Code sessions",
+]
+
+[[release]]
 version = "0.2.45"
 date = "2026-12-14"
 title = "Terminal replies a session left behind no longer type into the board"
