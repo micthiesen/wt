@@ -1155,12 +1155,18 @@ impl TailColumns {
                 },
             ));
         }
-        // Empty cells right of the row's first glyph are dotted, so the row
-        // reads as one group instead of glyphs either side of a gap. The
-        // cell before a glyph stays blank, and nothing is drawn left of the
-        // first glyph.
+        // Empty cells between a row's glyphs are dotted, so the row reads as
+        // one group instead of glyphs either side of a gap. The cell before
+        // a glyph stays blank, and nothing is drawn outside the first and
+        // last glyphs: a row whose PR and checks columns are empty ends at
+        // its last glyph, as it does when its title leaves no room to line
+        // them up.
+        let last = aligned
+            .iter()
+            .rposition(|slot| !slot.text.trim().is_empty())
+            .unwrap_or(0);
         let mut seen = false;
-        for index in 0..aligned.len() {
+        for index in 0..=last {
             let lead = aligned[index].text.len() - aligned[index].text.trim_start().len();
             let held = aligned[index].text.trim().is_empty();
             if seen && held {
@@ -1369,10 +1375,10 @@ mod tests {
         assert_eq!(glyph_color(""), (glyphs::DOT_OUTLINE, theme::FG_DIM));
     }
 
-    /// Empty cells right of a row's first glyph are dotted, with a blank
-    /// before the next glyph; cells left of the first glyph stay empty.
+    /// Empty cells between a row's glyphs are dotted, with a blank before
+    /// the next glyph; cells outside its first and last glyphs stay empty.
     #[test]
-    fn held_columns_right_of_the_first_glyph_are_dotted() {
+    fn held_columns_between_glyphs_are_dotted() {
         let slot = |kind: u8| ClusterSlot {
             kind,
             text: "x".into(),
@@ -1391,12 +1397,12 @@ mod tests {
         let text = |text: &str| text.to_owned();
         assert_eq!(
             shape(&[slot(2)]),
-            [(0, text("x")), (4, text("")), (2, text(""))],
-            "dotted to the edge"
+            [(0, text("x")), (0, text("")), (0, text(""))],
+            "nothing right of the last glyph"
         );
         assert_eq!(
             shape(&[slot(2), slot(9)]),
-            [(0, text("x")), (1, text(" x")), (2, text(""))]
+            [(0, text("x")), (1, text(" x")), (0, text(""))]
         );
         assert_eq!(
             shape(&[slot(2), slot(10)]),
@@ -1408,7 +1414,7 @@ mod tests {
             [(0, text("")), (0, text("x"))],
             "nothing left of the first glyph"
         );
-        assert_eq!(shape(&[slot(9)]), [(0, text("  x")), (2, text(""))]);
+        assert_eq!(shape(&[slot(9)]), [(0, text("  x")), (0, text(""))]);
     }
 
     fn row() -> BoardRow {
