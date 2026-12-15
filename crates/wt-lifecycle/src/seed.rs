@@ -200,18 +200,30 @@ fn packages_in_checkout(main: &Path) -> bool {
 /// state of every checkout between a repository adopting the setting and its
 /// main clone being installed again.
 fn asks_for_global_store(checkout: &Path) -> bool {
-    let sets = |file: &str, key: &str, separator: char| {
-        std::fs::read_to_string(checkout.join(file)).is_ok_and(|text| {
-            text.lines().any(|line| {
-                line.split_once(separator).is_some_and(|(name, value)| {
-                    name.trim_end().trim_matches(['"', '\'']) == key
-                        && value.split('#').next().is_some_and(|v| v.trim() == "true")
-                })
+    // The value a top-level `key` is set to, quotes and comment removed.
+    let setting = |file: &str, key: &str, separator: char| {
+        let text = std::fs::read_to_string(checkout.join(file)).ok()?;
+        text.lines().find_map(|line| {
+            let (name, value) = line.split_once(separator)?;
+            (name.trim_end().trim_matches(['"', '\'']) == key).then(|| {
+                let value = value.split('#').next().unwrap_or_default();
+                value.trim().trim_matches(['"', '\'']).to_owned()
             })
         })
     };
-    sets("pnpm-workspace.yaml", "enableGlobalVirtualStore", ':')
-        || sets(".npmrc", "enable-global-virtual-store", '=')
+    // `virtualStoreType` is the newer spelling (`global` or `project`), and
+    // pnpm lets it win over the boolean when a project sets both.
+    match setting("pnpm-workspace.yaml", "virtualStoreType", ':') {
+        Some(kind) => kind == "global",
+        None => {
+            let on = |value: Option<String>| value.as_deref() == Some("true");
+            on(setting(
+                "pnpm-workspace.yaml",
+                "enableGlobalVirtualStore",
+                ':',
+            )) || on(setting(".npmrc", "enable-global-virtual-store", '='))
+        }
+    }
 }
 
 /// Clone `source` to `target` copy-on-write: a file, a symlink (as the link),
@@ -514,6 +526,11 @@ mod tests {
                 "nested:\n  enableGlobalVirtualStore: true\n",
             ),
             (".npmrc", "enable-global-virtual-store=false\n"),
+            ("pnpm-workspace.yaml", "virtualStoreType: project\n"),
+            (
+                "pnpm-workspace.yaml",
+                "enableGlobalVirtualStore: true\nvirtualStoreType: project\n",
+            ),
         ] {
             fs::write(checkout.join(file), off).unwrap();
             assert!(!asks_for_global_store(&checkout), "{off:?}");
@@ -524,6 +541,11 @@ mod tests {
                 "packages:\n  - packages/*\nenableGlobalVirtualStore: true # shared\n",
             ),
             (".npmrc", "enable-global-virtual-store = true\n"),
+            ("pnpm-workspace.yaml", "virtualStoreType: global\n"),
+            (
+                "pnpm-workspace.yaml",
+                "enableGlobalVirtualStore: false\nvirtualStoreType: \"global\" # shared\n",
+            ),
         ] {
             fs::write(checkout.join(file), on).unwrap();
             assert_eq!(seed_pnpm_modules(&main, &checkout, || false).unwrap(), 0);

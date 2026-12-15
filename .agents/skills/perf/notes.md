@@ -38,7 +38,8 @@ follow, three at a time.
 
 The cost that remains is the entries themselves, about 40,000 a second in the
 kernel whatever makes them. The repository removes it: with
-`enableGlobalVirtualStore` a checkout's `node_modules` is 2,116 links (1.8 MB)
+`virtualStoreType: global` (pnpm 11.25+; before it `enableGlobalVirtualStore`,
+which pnpm 13 drops) a checkout's `node_modules` is 2,116 links (1.8 MB)
 and a warm install into an empty checkout took 0.8 to 1.1 s on pnpm 12.29.0
 and 2.4 to 3.0 s on 11.29.1, with no rename over 7 ms. pnpm 10.34.5 and
 10.34.10 have the setting but import every package again for each checkout
