@@ -907,8 +907,9 @@ days. A searched name that matches no entry offers to create that section.
 `w` sets the selected row aside for later, with the rows stacked on it in
 its section; on a folded section it takes every row. Rows set aside leave the
 board and are listed by `W`, under the sections they are filed in, where `w`
-brings one back to its place. The list's title counts them (`2 later (W)`)
-and says when one needs you, since nothing else on the board shows them.
+brings one back to its place. The board's title counts them (`worktrees · 2 later (W)`) and says
+nothing else about them; their own view's title says when one needs you
+(`later · 2 · 1 needs you`).
 Only the board reads the mark: the row stays filed, ordered and worked on as
 it was, and `wt ls`, statuses, automations and agents see no difference. A
 row filed in the same section afterwards has no mark, so it is on the board.

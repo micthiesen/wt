@@ -102,7 +102,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             "worktrees"
         }
         .into(),
-        later_title(model),
+        later_title(model, area.width as usize),
         super::status::LIST,
         model,
     );
@@ -208,22 +208,21 @@ fn scroll_margin(height: usize) -> usize {
     3.min(height.saturating_sub(1) / 2)
 }
 
-/// What the list's title says about the rows set aside: how to leave their
-/// view, or on the board how many there are and whether one needs the
-/// person, since nothing else on the board shows them.
-fn later_title(model: &Model) -> Vec<Span<'static>> {
+/// What the list's title says after its name. On the board, how many rows
+/// are set aside and the key that lists them, and nothing about what they
+/// ask for: setting a row aside was choosing not to hear it there. Their
+/// own view counts them, says how many need the person, and how to leave,
+/// in as many words as the border of a pane `width` wide has room for.
+fn later_title(model: &Model, width: usize) -> Vec<Span<'static>> {
     let board = &model.board;
     let count = board.later_count();
-    if model.later_view {
-        return vec![Span::styled(
-            format!("{count} · w brings back · Esc returns"),
-            theme::dim(),
-        )];
+    if !model.later_view {
+        if count == 0 {
+            return Vec::new();
+        }
+        return vec![Span::styled(format!("· {count} later (W)"), theme::dim())];
     }
-    if count == 0 {
-        return Vec::new();
-    }
-    let mut spans = vec![Span::styled(format!("{count} later (W)"), theme::dim())];
+    let mut spans = vec![Span::styled(format!("· {count}"), theme::dim())];
     let needy = board
         .later
         .iter()
@@ -231,10 +230,25 @@ fn later_title(model: &Model) -> Vec<Span<'static>> {
         .filter(|&&row| board.rows.get(row).is_some_and(|row| row.needs_attention))
         .count();
     if needy > 0 {
+        spans.push(Span::styled(" · ", theme::dim()));
         spans.push(Span::styled(
-            format!(", {needy} {}", badges::needs_you(needy)),
+            format!("{needy} {}", badges::needs_you(needy)),
             theme::fg(badges::work_state_color(wt_core::WorkState::NeedsHuman)),
         ));
+    }
+    // Corners, the rule before the name, the name, the spaces around what
+    // follows it, and room for the source status mark.
+    let taken = "┌─ later  ┐".chars().count()
+        + 2
+        + spans
+            .iter()
+            .map(|span| span.content.chars().count())
+            .sum::<usize>();
+    let hint = [" · w brings back · Esc returns", " · w back · Esc"]
+        .into_iter()
+        .find(|hint| taken + hint.chars().count() <= width);
+    if let Some(hint) = hint {
+        spans.push(Span::styled(hint, theme::dim()));
     }
     spans
 }

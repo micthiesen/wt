@@ -254,14 +254,15 @@ mod tests {
         );
     }
 
-    /// The board draws none of the rows set aside, and says how many there
-    /// are and that one needs the person; the view draws only them.
+    /// The board draws none of the rows set aside and says only how many
+    /// there are; their own view draws only them and says one needs the
+    /// person.
     #[test]
     fn the_later_view_lists_only_the_rows_set_aside() {
         let mut model = model(board());
         let drawn = screen(&mut model);
         assert!(
-            drawn.contains("worktrees 2 later (W), 1 needs you"),
+            drawn.contains("─ worktrees · 2 later (W) ─") && !drawn.contains("1 needs you"),
             "{drawn}"
         );
         assert!(
@@ -276,7 +277,7 @@ mod tests {
         assert_eq!(on(&model), "mcp-a");
         let drawn = screen(&mut model);
         assert!(
-            drawn.contains("later 2 · w brings back · Esc returns"),
+            drawn.contains("─ later · 2 · 1 needs you · w back · Esc ─"),
             "{drawn}"
         );
         assert!(drawn.contains("Auth") && drawn.contains("MCP"), "{drawn}");
