@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.62"
+date = "2026-12-15"
+title = "A merge you armed that GitHub dropped goes to the worktree's agent"
+highlights = [
+  "A dropped merge reaches its worktree's agent instead of being discarded",
+  "The babysit skill takes a merge that was armed and then dropped",
+]
+
+[[release]]
 version = "0.2.61"
 date = "2026-12-15"
 title = "Notes left on a worktree reach its agent with its next prompt"
