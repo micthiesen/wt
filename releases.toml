@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.64"
+date = "2026-12-15"
+title = "Checks an outside service keeps join the owed list (opt-in)"
+highlights = [
+  "A [verification] provider's post-merge checks show in the owed list",
+  "Open, broken and not-yet-listed checks hold cleanup; an outage keeps them",
+  "wt wakes the session when they come due and prints the commands that record them",
+]
+
+[[release]]
 version = "0.2.63"
 date = "2026-12-15"
 title = "The board's title no longer says set-aside rows need you"
