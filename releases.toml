@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.66"
+date = "2026-12-15"
+title = "A due check no longer waits for a deploy that already happened"
+highlights = [
+  "A merged branch that moved on still has its check come due once deployed",
+  "wt owed --all reads the verification provider before it prints",
+]
+
+[[release]]
 version = "0.2.65"
 date = "2026-12-15"
 title = "A watch on a removed worktree follows its pull request"
