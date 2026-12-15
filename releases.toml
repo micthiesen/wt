@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.59"
+date = "2026-12-15"
+title = "A message Esc removed from a session's queue is submitted again"
+highlights = [
+  "A message queued to a busy Claude session survives the person pressing Esc",
+]
+
+[[release]]
 version = "0.2.58"
 date = "2026-12-15"
 title = "A read from before a push no longer answers for the pushed head"
