@@ -335,6 +335,7 @@ fn prepare_ledger(
         .iter()
         .cloned()
         .map(|entry| {
+            let page = verification_page(context, &entry);
             let mut row = present(
                 context
                     .config
@@ -347,6 +348,7 @@ fn prepare_ledger(
                 None,
                 context.config.branch.separate_production(),
             );
+            row.verification_url = page;
             if let Some(old) = previous
                 .rows
                 .iter()
@@ -392,7 +394,8 @@ async fn enrich(
         .into_iter()
         .map(|entry| {
             let landed = landing.values.get(&entry.slug).copied().flatten();
-            present(
+            let page = verification_page(context, &entry);
+            let mut row = present(
                 context
                     .config
                     .issue_tracker
@@ -403,13 +406,29 @@ async fn enrich(
                 github_repo.as_deref(),
                 landed,
                 context.config.branch.separate_production(),
-            )
+            );
+            row.verification_url = page;
+            row
         })
         .collect();
     let error = landing
         .had_query_error
         .then(|| "Could not verify production landing for one or more removed worktrees".into());
     Ok((RemovedHistorySnapshot { rows }, error))
+}
+
+/// The verification provider's page for a removed worktree's merged pull
+/// request.
+fn verification_page(context: &AppContext, entry: &RemovedWorktree) -> Option<String> {
+    let merged = entry
+        .extra
+        .get("prState")
+        .and_then(Value::as_str)
+        .is_some_and(|state| state.eq_ignore_ascii_case("MERGED"));
+    let pr = entry.extra.get("prNumber").and_then(Value::as_u64)?;
+    merged
+        .then(|| context.config.verification.as_ref()?.page(pr))
+        .flatten()
 }
 
 fn present(
@@ -538,6 +557,7 @@ fn present(
             .get("prUrl")
             .and_then(Value::as_str)
             .map(sanitize_terminal_text),
+        verification_url: None,
         issue_status,
         production_landed,
         landed_on,

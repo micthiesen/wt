@@ -680,6 +680,9 @@ pub struct RemovedHistoryRow {
     pub issue_id: Option<String>,
     pub issue_url: Option<String>,
     pub pr_url: Option<String>,
+    /// The verification provider's page for its merged pull request.
+    #[serde(default)]
+    pub verification_url: Option<String>,
     pub issue_status: Option<String>,
     pub production_landed: Option<bool>,
     #[serde(default)]

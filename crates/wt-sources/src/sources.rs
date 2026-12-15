@@ -219,6 +219,7 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         board,
         local_sources.metadata.view(),
         context.config.branch.separate_production(),
+        context.config.verification.clone(),
     );
     let automations = crate::automation_source::start(
         scope,

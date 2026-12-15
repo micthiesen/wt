@@ -39,6 +39,7 @@ pub fn overlay(
     board: SourceHandle<Board>,
     metadata: SourceHandle<Metadata>,
     separate_production: bool,
+    verification: Option<wt_config::VerificationConfig>,
 ) -> SourceHandle<Board> {
     let (output, mut publisher) = derived_channel(scope, "watch-board");
     let cancellation = scope.token();
@@ -79,7 +80,14 @@ pub fn overlay(
                 utc_offset_minutes: wt_app_core::display_time::local_utc_offset_minutes(now_ms)
                     .unwrap_or(0),
             };
-            let (prepared, next) = attach(base, &state, clock, idle, separate_production);
+            let (prepared, next) = attach(
+                base,
+                &state,
+                clock,
+                idle,
+                separate_production,
+                verification.as_ref(),
+            );
             wake = next.map(|after| tokio::time::Instant::now() + after);
             publisher.publish_if_changed(prepared);
         }
@@ -96,6 +104,7 @@ fn attach(
     clock: LocalClock,
     idle: Option<&str>,
     separate_production: bool,
+    verification: Option<&wt_config::VerificationConfig>,
 ) -> (SourceSnapshot<Board>, Option<Duration>) {
     // A failed read keeps its last state; rows then show what was last known.
     let (Some(board), Some(state)) = (base.data(), metadata.data()) else {
@@ -141,7 +150,17 @@ fn attach(
         let record = wt_core::parse_work_status(&state["slugs"][&row.slug]["work"]);
         let landing = row_landing(row, separate_production);
         let row_provided = wt_core::provided::row_provided(&provided, &row.slug, created_at);
-        row.verification_url = row_provided.page(clock.now_ms).map(str::to_owned);
+        // The provider's own word for the page, else the configured one
+        // for the row's merged pull request.
+        row.verification_url = row_provided
+            .page(clock.now_ms)
+            .map(str::to_owned)
+            .or_else(|| {
+                let pr = row.pr.as_ref()?;
+                (pr.state.as_deref() == Some("MERGED"))
+                    .then(|| verification?.page(pr.number?))
+                    .flatten()
+            });
         let items = wt_core::owed_items(
             record.as_ref(),
             &landing,
@@ -446,7 +465,7 @@ mod tests {
         );
         let metadata =
             SourceSnapshot::test_live(Some(state), SourceState::Ready, wt_core::Domain::Metadata);
-        let (snapshot, next) = attach(board, &metadata, CLOCK, idle, false);
+        let (snapshot, next) = attach(board, &metadata, CLOCK, idle, false, None);
         assert!(snapshot.domains().contains_key(&wt_core::Domain::Metadata));
         (snapshot.data().unwrap().as_ref().clone(), next)
     }
@@ -466,7 +485,7 @@ mod tests {
         );
         let metadata =
             SourceSnapshot::test_live(Some(state), SourceState::Ready, wt_core::Domain::Metadata);
-        let (snapshot, next) = attach(board, &metadata, CLOCK, None, separate_production);
+        let (snapshot, next) = attach(board, &metadata, CLOCK, None, separate_production, None);
         (snapshot.data().unwrap().as_ref().clone(), next)
     }
 
@@ -1007,7 +1026,7 @@ mod tests {
                 wt_core::Domain::Metadata,
             );
             let clock = LocalClock { now_ms, ..CLOCK };
-            let (snapshot, next) = attach(board, &metadata, clock, None, false);
+            let (snapshot, next) = attach(board, &metadata, clock, None, false, None);
             (snapshot.data().unwrap().as_ref().clone(), next)
         };
         let (board, next) = at(NOON);
@@ -1042,7 +1061,7 @@ mod tests {
     fn a_board_or_state_not_read_yet_passes_through() {
         let empty = SourceSnapshot::<Board>::default();
         let metadata = SourceSnapshot::<Metadata>::default();
-        let (snapshot, next) = attach(empty, &metadata, CLOCK, None, false);
+        let (snapshot, next) = attach(empty, &metadata, CLOCK, None, false, None);
         assert!(snapshot.data().is_none());
         assert_eq!(next, None);
     }

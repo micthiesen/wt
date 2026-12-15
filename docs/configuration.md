@@ -289,6 +289,7 @@ and nothing changes.
 name = "relay"
 run = ["./scripts/release-checks"]
 description_line = "Staging check: {{headline}}"
+page_url = "https://relay.example/page/{{pr}}"
 ```
 
 | key | required | default | meaning |
@@ -298,6 +299,7 @@ description_line = "Staging check: {{headline}}"
 | `every_seconds` | no | `60` | How often the engine reads the provider. Minimum `30`. A newly merged pull request is asked about within 15 seconds. |
 | `timeout_seconds` | no | `30` | A read still running after this long is stopped and counts as a failure. |
 | `description_line` | no | *(none)* | The line a pull request's description needs for the provider to take the worktree's own staging check, with `{{headline}}` where the check's first line goes. `wt status --verify-in-staging` prints it, filled in, while the pull request can still be edited before its merge. |
+| `page_url` | no | *(none)* | The provider's page for a merged pull request, with `{{pr}}` where its number goes. `Z` opens it for a row on the board and in the removed-worktree view. |
 
 The command exits 0 and prints one JSON object:
 
@@ -341,9 +343,9 @@ The command exits 0 and prints one JSON object:
   the key out when the provider cannot list them: wt then goes on asking
   by number about a removed worktree's pull request while it has a check
   open.
-- `url` is optional: the provider's own page for the pull request. `Z`
-  on the board opens it for the row, and `wt owed --all` prints it for a
-  pull request with no worktree. Only an `http` or `https` address is kept.
+- `url` is optional: the provider's own page for the pull request, where
+  it is not what `page_url` gives. `wt owed --all` prints it for a pull
+  request with no worktree. Only an `http` or `https` address is kept.
 - `stage` is how far the pull request has got: `pending` (merged, not
   deployed), `staging` or `production`. Its checks are run on staging
   until it reaches production.

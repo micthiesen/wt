@@ -517,11 +517,19 @@ pub struct VerificationConfig {
     /// the check's first line goes. `wt status --verify-in-staging` prints
     /// it filled in.
     pub description_line: Option<String>,
+    /// The provider's page for a merged pull request, with `{{pr}}` where
+    /// its number goes. `Z` on the board opens it.
+    pub page_url: Option<String>,
 }
 
 impl VerificationConfig {
     pub const MIN_EVERY_SECONDS: u64 = 30;
     pub const MAX_NAME_CHARS: usize = 24;
+
+    /// The provider's page for pull request `pr`.
+    pub fn page(&self, pr: u64) -> Option<String> {
+        Some(self.page_url.as_deref()?.replace("{{pr}}", &pr.to_string()))
+    }
 }
 
 impl Default for VerificationConfig {
@@ -532,6 +540,7 @@ impl Default for VerificationConfig {
             every_seconds: 60,
             timeout_seconds: 30,
             description_line: None,
+            page_url: None,
         }
     }
 }

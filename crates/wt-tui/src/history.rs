@@ -147,6 +147,14 @@ impl Model {
                 Some(url) => UiAction::OpenLink { url: url.clone() },
                 None => return self.notify("no issue URL recorded"),
             },
+            KeyCode::Char('Z') => match &row.verification_url {
+                Some(url) => UiAction::OpenLink { url: url.clone() },
+                None => {
+                    return self.notify(
+                        "no verification page (a merged pull request, and [verification] page_url)",
+                    );
+                }
+            },
             KeyCode::Char('y') => UiAction::Copy {
                 value: row.branch.clone(),
                 label: "branch".into(),
@@ -1080,6 +1088,32 @@ fn record_lines(
 mod tests {
     use super::*;
     use crate::{Board, RemovedHistoryRow};
+
+    #[test]
+    fn shift_z_opens_a_removed_rows_verification_page() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut model = crate::Model {
+            board: std::sync::Arc::new(Board {
+                removed_history: crate::RemovedHistorySnapshot {
+                    rows: vec![RemovedHistoryRow {
+                        key: "one".into(),
+                        slug: "one".into(),
+                        verification_url: Some("https://relay.example/page/7".into()),
+                        ..RemovedHistoryRow::default()
+                    }],
+                },
+                ..Board::default()
+            }),
+            ..crate::Model::default()
+        };
+        model.input(KeyEvent::from(KeyCode::Char('T')), 20);
+        assert_eq!(
+            model.input(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT), 20),
+            crate::model::InputResult::Action(crate::UiAction::OpenLink {
+                url: "https://relay.example/page/7".into()
+            })
+        );
+    }
     use std::sync::Arc;
 
     fn read(rows: &[RemovedHistoryRow]) -> Vec<(&RemovedHistoryRow, Reading<'_>)> {

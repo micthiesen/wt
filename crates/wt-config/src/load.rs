@@ -1151,6 +1151,14 @@ fn parse_verification(raw: &toml::Value, errors: &mut Vec<String>) -> Option<Ver
         errors.push("verification.description_line must be one line with {{headline}} where the check's first line goes".into());
         return None;
     }
+    if let Some(page) = &provider.page_url
+        && (!(page.starts_with("https://") || page.starts_with("http://"))
+            || !page.contains("{{pr}}")
+            || page.chars().any(|c| c.is_control() || c.is_whitespace()))
+    {
+        errors.push("verification.page_url must be an http or https address with {{pr}} where the pull request's number goes".into());
+        return None;
+    }
     Some(VerificationConfig {
         name: name.to_owned(),
         ..provider
