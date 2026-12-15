@@ -37,7 +37,7 @@ wt wait [--any] <cond>… [--timeout 30m] # block here until it holds: CI, a bot
 wt wake <cond>… -m "<what to do then>" # for what outlives the session: wake it then; end the turn
 wt watch [--all]                       # what is waiting; cancel <id>…, check <cond>…
 wt owed [--all]                        # what this worktree (or every one) still owes
-wt done [<id>|staging|production] -m "<evidence>"   # close it; --again <cond>… puts it off
+wt done [<id>|staging|production] -m "<evidence>"   # close it; --again <cond>… puts it off; a check another service keeps: the command wt owed prints
 wt history [slug]                      # what happened to a row, removed ones too
 wt mark --stamp <name> [--slug <slug>] # give the row a review stamp by hand (a harness that reports no skill uses)
 wt mark --problem "<command, output, expected>" # wt or a tool wrong, confusing or missing something: report it once; reaches the wt session where one is set up

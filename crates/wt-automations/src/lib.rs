@@ -7,10 +7,11 @@ mod types;
 
 pub use evaluate::{
     CHECK_RULE_ID, CHECK_RUN, FLEET_SLUG, MERGE_ARM_GRACE_MS, ORGANIZE_RULE_ID, ORGANIZE_RUN,
-    VERIFIED_NOTE_RUN, WATCH_RULE_ID, WATCH_RUN, check_rule, checks_newly_due, eligible, evaluate,
-    evaluate_breaker_resets, finished_merge_arms, fire_identity, guide_owner, is_check_wake,
-    mcp_filter_summary, mcp_filtered, mcp_fire_key, mcp_subscription, merge_dropped,
-    observed_merge_arms, organize_rule, pending_mcp_events, watch_paused, watch_rule,
+    PROVIDED_RULE_ID, PROVIDED_RUN, VERIFIED_NOTE_RUN, WATCH_RULE_ID, WATCH_RUN, check_rule,
+    checks_newly_due, eligible, evaluate, evaluate_breaker_resets, finished_merge_arms,
+    fire_identity, guide_owner, is_check_wake, is_due_wake, is_provided_wake, mcp_filter_summary,
+    mcp_filtered, mcp_fire_key, mcp_subscription, merge_dropped, observed_merge_arms,
+    organize_rule, pending_mcp_events, provided_rule, watch_paused, watch_rule,
 };
 pub use ledger::{
     AutomationLedger, BREAKER_LIMIT, BreakerState, DispatchClaim, DispatchClaimResult,
@@ -24,5 +25,6 @@ pub use types::{
     ActionAudience, ActionTraits, AutomationConflict, AutomationEvalContext, AutomationFire,
     AutomationIntent, AutomationPr, AutomationRow, AutomationStack, BranchRange, BranchTip,
     CheckFire, DispatchDisposition, FrozenPr, GuideOwner, McpEvent, MetWatch, PauseSnapshot,
-    StackParent, VerifiedNoteFire, WatchFire, status_is_gated, status_suffix, status_trigger_state,
+    ProvidedDue, StackParent, VerifiedNoteFire, WatchFire, status_is_gated, status_suffix,
+    status_trigger_state,
 };

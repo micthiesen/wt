@@ -31,7 +31,7 @@ pub use board::{
     GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE, LATER_PREFIX, LATER_TITLE, LandingKind,
     LiveSlotView, LocalStamp, MergeQueueView, NoteView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock,
     OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
-    PreparedDetailGroup, RecentSection, ReleaseView, RemovalView, RemovedHistoryRow,
+    PreparedDetailGroup, ProvidedView, RecentSection, ReleaseView, RemovalView, RemovedHistoryRow,
     RemovedHistorySnapshot, ReviewBotView, ReviewState, SectionRollup, SessionMenuEntry,
     SessionView, TerminalSlotView, TitleSource, UsageItem, WatchActionKind, WatchConditionView,
     WatchTruth, WatchView, WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,

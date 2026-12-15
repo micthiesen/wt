@@ -443,6 +443,27 @@ pub struct WatchConditionView {
     pub label: String,
 }
 
+/// What an owed check shows when a verification provider keeps its result:
+/// who names it, and the commands that record one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProvidedView {
+    /// `relay #412 deploy-config`.
+    pub label: String,
+    pub by: wt_core::provided::ProvidedBy,
+    pub broken: bool,
+    /// Where it stands when its mark does not already say: `runs by
+    /// itself`, `awaiting fix #12`.
+    #[serde(default)]
+    pub standing: Option<String>,
+    /// The provider cannot be read: this is what it last said.
+    pub stale: bool,
+    /// Each command to give now with what it is for (`pass`, `fail`,
+    /// `fix`).
+    pub commands: Vec<(String, String)>,
+    /// What went wrong, for a check recorded broken.
+    pub note: Option<String>,
+}
+
 /// One thing a worktree owes, prepared by the host that stores it from
 /// `wt_core::owed_items`: the merge gate, a check owed in a stage, or a step
 /// the worktree comes back for. Every pane that says what a row owes reads
@@ -511,6 +532,9 @@ pub struct OwedView {
     /// under `wt owed --all`. `None` from a host on an older build.
     #[serde(default)]
     pub block: Option<OwedBlock>,
+    /// Set for a verification provider's check.
+    #[serde(default)]
+    pub provided: Option<ProvidedView>,
 }
 
 impl OwedView {
@@ -543,6 +567,7 @@ impl OwedView {
             next_at_ms: None,
             due_in: None,
             block: None,
+            provided: None,
         }
     }
 

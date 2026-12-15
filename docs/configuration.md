@@ -273,6 +273,110 @@ it, at most two at a time, on each host that evaluates that watch, with that
 host's credentials. A watch naming an id that is not configured is refused
 when it is set.
 
+## `[verification]`: an outside record of post-merge checks
+
+Optional. Some teams keep the checks a merged pull request owes in a service
+of their own: it decides which checks a pull request needs, and it is the
+record of their results. With this table wt reads that service through one
+command and shows its checks in the [owed list](owed.md#checks-a-provider-keeps),
+wakes the worktree's session when they come due, and keeps the worktree
+until they are closed. wt never records a result: the answer carries the
+commands that do, and wt prints them. Without the table nothing here runs
+and nothing changes.
+
+```toml
+[verification]
+name = "relay"
+run = ["./scripts/release-checks"]
+description_line = "Staging check: {{headline}}"
+```
+
+| key | required | default | meaning |
+|---|---|---|---|
+| `name` | **yes** | — | What items, prompts and the feed call the provider: one word, at most 24 characters. |
+| `run` | **yes** | — | Argv, run in the main clone with no shell. wt appends the numbers of the merged pull requests it is asking about as further arguments (none when it has none to ask about). The first element is the program and cannot contain a `{{...}}` template. |
+| `every_seconds` | no | `60` | How often the engine reads the provider. Minimum `30`. A newly merged pull request is asked about within 15 seconds. |
+| `timeout_seconds` | no | `30` | A read still running after this long is stopped and counts as a failure. |
+| `description_line` | no | *(none)* | The line a pull request's description needs for the provider to take the worktree's own staging check, with `{{headline}}` where the check's first line goes. `wt status --verify-in-staging` prints it, filled in, while the pull request can still be edited before its merge. |
+
+The command exits 0 and prints one JSON object:
+
+```json
+{
+  "prs": [
+    {
+      "pr": 412,
+      "tracked": true,
+      "stage": "staging",
+      "title": "Rotate the signing key",
+      "checks": [
+        {
+          "id": "deploy-config",
+          "what": "Confirm SIGNING_KEY_ID is set in staging",
+          "by": "agent",
+          "holds": true,
+          "state": "open",
+          "pass": "relay pass 412 deploy-config --evidence \"<what you did and saw>\"",
+          "fail": "relay fail 412 deploy-config --note \"<what went wrong>\"",
+          "fix": "relay fixed-by 412 <fix PR number>"
+        }
+      ]
+    }
+  ],
+  "open": []
+}
+```
+
+- `prs` answers for the pull requests given as arguments, each with
+  **all** of its checks. `tracked: false` says the provider does not know
+  the pull request, and is the answer until its checks exist: a pull
+  request answered as tracked with no check open owes nothing, and wt
+  stops asking about it by number. One left out of the answer keeps what
+  wt last read.
+- `open` is optional: every pull request that has a check open or broken,
+  with those checks. It is how a check added to an already settled pull
+  request is found, and how checks on pull requests with no worktree are
+  listed (`"mine": true` marks the user's own; others are ignored). Leave
+  the key out when the provider cannot list them: wt then goes on asking
+  by number about a removed worktree's pull request while it has a check
+  open.
+- `stage` is how far the pull request has got: `pending` (merged, not
+  deployed), `staging` or `production`. Its checks are run on staging
+  until it reaches production.
+- A check's `by` is `agent`, `person` (only a person's words close it) or
+  `automatic` (the provider runs it itself; nobody is asked). Its `state`
+  is `open`, `done`, `broken` or `waived`. `holds` marks a check that
+  holds the next release while it is open. A broken check may name the
+  pull request that fixes it (`fix_pr`) and whether that fix is deployed
+  (`fix_deployed`). `from_description` marks the check the provider read
+  from the pull request's description. `evidence` and `recorded_by` say
+  what a result recorded and who recorded it.
+- `pass`, `fail` and `fix` are the commands that record a pass, a
+  failure and the fix's pull request, as a person would type them. wt
+  prints them and runs none of them.
+
+Any other exit, a timeout, or output that is not this shape (an unknown
+`stage`, `by` or `state`, two checks with one id, more than 500 pull
+requests or 50 checks on one) fails the **whole** read: half an answer is
+never taken. A failed read changes nothing wt holds. After three in a row
+the attention feed says so once per distinct error, and each of the
+provider's items reads `<name> unreachable, last read <time>` until a read
+succeeds. Text in an answer is bounded and stripped of terminal control
+characters. The command runs on the host whose engine loads this
+configuration, with that host's credentials, and from `wt owed` and
+`wt done` in a worktree, which read it once for that worktree before they
+print (for at most 10 seconds). The engine and a command read on their
+own: an answer asked for before the one wt holds is older, and is not
+written over it.
+
+The provider is trusted as this configuration is. A check's text is what
+an agent is asked to do and its commands are what the agent is told to
+run, so configure only a command whose service decides both.
+
+Merges are noticed by the engine's automation pass. A process run with
+`WT_AUTOMATIONS=off` goes on reading the pull requests already recorded
+and records no new merge.
+
 ## `[history]`: which skill uses a worktree's history records
 
 A worktree's history can show when a skill or slash command was used in its

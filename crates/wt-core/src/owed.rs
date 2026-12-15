@@ -20,6 +20,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     Landing, VerifyStage, WorkState, WorkStatusRecord, check_standings,
+    provided::{ProvidedBy, ProvidedStanding, RowProvided},
     watch::{self, Condition, LocalClock, RowState, Watch, WatchCondition},
 };
 
@@ -193,6 +194,125 @@ pub enum OwedWhen {
     Held { what: String },
 }
 
+/// What makes an item a verification provider's check and not wt's own:
+/// the provider keeps its result, so wt closes nothing and gives the
+/// provider's commands instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidedItem {
+    /// The provider's short name.
+    pub source: String,
+    pub pr: u64,
+    /// `None` for a pull request whose checks the provider has not listed
+    /// yet.
+    pub check_id: Option<String>,
+    pub by: ProvidedBy,
+    #[serde(flatten)]
+    pub standing: ProvidedStanding,
+    /// Set while the provider cannot be read: when this was last read.
+    pub stale_since_ms: Option<i64>,
+    /// The commands that record a pass, a failure and the fix.
+    pub pass: Option<String>,
+    pub fail: Option<String>,
+    pub fix: Option<String>,
+    /// What went wrong, for a check recorded broken.
+    pub note: Option<String>,
+}
+
+impl ProvidedItem {
+    /// `relay #412 deploy-config`: the check as its provider names it.
+    pub fn label(&self) -> String {
+        match &self.check_id {
+            Some(id) => format!("{} #{} {id}", self.source, self.pr),
+            None => format!("{} #{}", self.source, self.pr),
+        }
+    }
+
+    pub const fn broken(&self) -> bool {
+        matches!(
+            self.standing,
+            ProvidedStanding::Broken
+                | ProvidedStanding::AwaitingFix(_)
+                | ProvidedStanding::Recheck(_)
+        )
+    }
+
+    pub const fn fix_pr(&self) -> Option<u64> {
+        match self.standing {
+            ProvidedStanding::AwaitingFix(fix) | ProvidedStanding::Recheck(fix) => Some(fix),
+            _ => None,
+        }
+    }
+
+    /// The commands to give for where the check stands, each with what it
+    /// is for: `pass` and `fail` while it can be run, `fix` once it is
+    /// broken and needs one.
+    pub fn commands(&self) -> Vec<(&'static str, &str)> {
+        fn listed<'a>(
+            label: &'static str,
+            command: &'a Option<String>,
+        ) -> Option<(&'static str, &'a str)> {
+            command.as_deref().map(|command| (label, command))
+        }
+        match self.standing {
+            ProvidedStanding::Due | ProvidedStanding::Recheck(_) => {
+                [listed("pass", &self.pass), listed("fail", &self.fail)]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            ProvidedStanding::Broken => listed("fix", &self.fix).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Where the check stands in a few words, for a narrow column. A check
+    /// that is simply due says nothing: its mark does.
+    pub fn brief(&self) -> Option<String> {
+        match self.standing {
+            ProvidedStanding::Closed | ProvidedStanding::AwaitingDeploy => None,
+            ProvidedStanding::Unlisted => Some("not listed yet".to_owned()),
+            ProvidedStanding::Automatic => Some("runs by itself".to_owned()),
+            ProvidedStanding::Due if self.by == ProvidedBy::Person => {
+                Some("needs a person".to_owned())
+            }
+            ProvidedStanding::Due => None,
+            ProvidedStanding::Broken => Some("broken, needs a fix".to_owned()),
+            ProvidedStanding::AwaitingFix(fix) => Some(format!("awaiting fix #{fix}")),
+            ProvidedStanding::Recheck(fix) => Some(format!("fix #{fix} deployed")),
+        }
+    }
+
+    fn words(&self, stage: VerifyStage, clock: LocalClock) -> String {
+        let stage = stage.as_str();
+        let words = match self.standing {
+            ProvidedStanding::Closed => "closed".to_owned(),
+            ProvidedStanding::Unlisted => format!("not listed by {} yet", self.source),
+            ProvidedStanding::AwaitingDeploy => format!("awaiting {stage} deploy"),
+            ProvidedStanding::Automatic => "runs by itself".to_owned(),
+            ProvidedStanding::Due if self.by == ProvidedBy::Person => {
+                format!("due in {stage}, needs a person")
+            }
+            ProvidedStanding::Due => format!("due in {stage}"),
+            ProvidedStanding::Broken => format!("broken in {stage}, needs a fix"),
+            ProvidedStanding::AwaitingFix(fix) => {
+                format!("broken, awaiting the deploy of fix #{fix}")
+            }
+            ProvidedStanding::Recheck(fix) => {
+                format!("fix #{fix} is deployed, check again in {stage}")
+            }
+        };
+        match self.stale_since_ms {
+            Some(at) => format!(
+                "{words}; {} unreachable, last read {}",
+                self.source,
+                watch::describe_instant(at, clock)
+            ),
+            None => words,
+        }
+    }
+}
+
 /// One thing a worktree owes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,6 +346,9 @@ pub struct OwedItem {
     /// that all hold and are waiting out a delay.
     #[serde(default)]
     pub next_at_ms: Option<i64>,
+    /// Set for a verification provider's check.
+    #[serde(default)]
+    pub provided: Option<ProvidedItem>,
 }
 
 impl OwedItem {
@@ -258,6 +381,9 @@ impl OwedItem {
     /// `due in staging`, `awaiting production deploy`, `in production, not
     /// before Nov 27 18:12`, `until a person clears it`.
     pub fn when_words(&self, clock: LocalClock) -> String {
+        if let (Some(provided), Some(stage)) = (&self.provided, self.stage) {
+            return provided.words(stage, clock);
+        }
         match &self.when {
             OwedWhen::Person => "until a person clears it".into(),
             OwedWhen::Conditions { when } if self.kind == OwedKind::Gate => {
@@ -302,6 +428,16 @@ impl OwedItem {
         if self.state == OwedState::Due {
             return None;
         }
+        if let Some(provided) = &self.provided {
+            // A fix waits for its deploy as the change itself did, and a
+            // merge the provider has not listed has not been deployed.
+            return match provided.standing {
+                ProvidedStanding::AwaitingDeploy
+                | ProvidedStanding::AwaitingFix(_)
+                | ProvidedStanding::Unlisted => self.stage,
+                _ => None,
+            };
+        }
         match &self.when {
             OwedWhen::Stage { stage, .. } => self.next_at_ms.is_none().then_some(*stage),
             OwedWhen::Conditions { when } => {
@@ -315,8 +451,12 @@ impl OwedItem {
     }
 
     /// What `wt done` takes to close the item: a step's id or a check's
-    /// stage. `None` for a gate and for a step that is still waiting.
+    /// stage. `None` for a gate, for a step that is still waiting and for a
+    /// provider's check, whose result is recorded with the provider.
     pub fn done_target(&self) -> Option<String> {
+        if self.provided.is_some() {
+            return None;
+        }
         match self.kind {
             OwedKind::Check => self.stage.map(|stage| stage.as_str().to_owned()),
             OwedKind::Step if self.state == OwedState::Due => self.id.clone(),
@@ -371,6 +511,7 @@ pub fn owed_items(
     landing: &Landing,
     watches: &[Watch],
     due: &[OwedRecord],
+    provided: &RowProvided,
     now_ms: i64,
 ) -> Vec<OwedItem> {
     let item = |kind, state, what: &str, when| OwedItem {
@@ -387,6 +528,7 @@ pub fn owed_items(
         unconfirmed: false,
         due_at_ms: None,
         next_at_ms: None,
+        provided: None,
     };
     let mut items = Vec::new();
     // Each waiting item with what it sorts by: what it waits for, then when.
@@ -425,6 +567,74 @@ pub fn owed_items(
             waiting.push(((3, at), owed));
         } else {
             waiting.push(((stage_rank(owed.stage), 0), owed));
+        }
+    }
+    // A provider's checks stand where the provider says, whatever the
+    // row's own landing reads: it is the record.
+    for entry in &provided.prs {
+        let stage = entry.stage.runs_in();
+        let of = |check_id: Option<&str>, standing| ProvidedItem {
+            source: provided.source.clone(),
+            pr: entry.pr,
+            check_id: check_id.map(str::to_owned),
+            by: ProvidedBy::Agent,
+            standing,
+            stale_since_ms: provided.stale_since_ms,
+            pass: None,
+            fail: None,
+            fix: None,
+            note: None,
+        };
+        let when = OwedWhen::Stage {
+            stage,
+            not_before_ms: None,
+        };
+        if entry.unlisted(now_ms) {
+            let mut owed = item(
+                OwedKind::Check,
+                OwedState::Waiting,
+                &format!("#{}'s checks", entry.pr),
+                when,
+            );
+            owed.stage = Some(stage);
+            owed.provided = Some(of(None, ProvidedStanding::Unlisted));
+            waiting.push(((stage_rank(Some(stage)), 0), owed));
+            continue;
+        }
+        for check in &entry.checks {
+            let standing = check.standing(entry.stage);
+            if !standing.owed() {
+                continue;
+            }
+            let state = if standing.due() {
+                OwedState::Due
+            } else {
+                OwedState::Waiting
+            };
+            let mut owed = item(OwedKind::Check, state, check.text(), when.clone());
+            owed.stage = Some(stage);
+            owed.before_release = check.holds;
+            owed.provided = Some(ProvidedItem {
+                by: check.by,
+                pass: check.pass.clone(),
+                fail: check.fail.clone(),
+                fix: check.fix.clone(),
+                note: check
+                    .evidence
+                    .clone()
+                    .filter(|_| check.state == crate::provided::ProvidedState::Broken),
+                ..of(Some(&check.id), standing)
+            });
+            if standing.due() {
+                owed.due_at_ms = check.due_since_ms;
+                items.push(owed);
+            } else {
+                let rank = match owed.awaits_stage() {
+                    Some(stage) => stage_rank(Some(stage)),
+                    None => 2,
+                };
+                waiting.push(((rank, 0), owed));
+            }
         }
     }
     let mut steps: Vec<&OwedRecord> = due.iter().collect();
@@ -660,10 +870,13 @@ pub fn owes_anything(
     record: Option<&WorkStatusRecord>,
     watches: &[Watch],
     due: &[OwedRecord],
+    provided: &RowProvided,
+    now_ms: i64,
 ) -> bool {
     record.is_some_and(|record| !record.open_checks().is_empty())
         || watches.iter().any(Watch::wakes_owner)
         || !due.is_empty()
+        || provided.owes(now_ms)
 }
 
 /// The removal hazard for what [`owes_anything`] counts: one line,
@@ -678,9 +891,10 @@ pub fn owed_hazards(
     record: Option<&WorkStatusRecord>,
     watches: &[Watch],
     due: &[OwedRecord],
+    provided: &RowProvided,
     clock: LocalClock,
 ) -> Vec<String> {
-    let items = owed_items(record, &Landing::NONE, watches, due, clock.now_ms)
+    let items = owed_items(record, &Landing::NONE, watches, due, provided, clock.now_ms)
         .iter()
         .filter_map(|item| {
             if item.kind == OwedKind::Gate {
@@ -695,6 +909,11 @@ pub fn owed_hazards(
                     watch::headline(watch.then.wake.as_deref()?),
                     watch::when_described(&watch.when, clock)
                 ));
+            }
+            // Named by the provider's own name for it, which stays the
+            // same wherever the check stands.
+            if let Some(provided) = &item.provided {
+                return Some(format!("{} ({})", item.headline(), provided.label()));
             }
             Some(format!("{} ({})", item.headline(), item.when_words(clock)))
         })

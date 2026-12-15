@@ -12,6 +12,7 @@ mod merge_edges;
 mod notes;
 mod other_branches;
 pub mod owed;
+pub mod provided;
 pub mod releases;
 pub mod session_state;
 mod stack_layout;

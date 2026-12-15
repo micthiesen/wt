@@ -660,6 +660,10 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
                     facts.push(token(glyphs::DOT_OUTLINE, theme::FG_DIM, stage.clone()));
                     ("check prompt not confirmed", None)
                 }
+                Prompt::Provided { source } => {
+                    facts.push(token(glyphs::DOT_OUTLINE, theme::FG_DIM, source.clone()));
+                    ("check prompt not confirmed", None)
+                }
             };
             facts.push(dim("not sent again, check the session"));
             (

@@ -951,6 +951,10 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             // A dropped check goes in the same write as the rest, so a
             // command that is refused drops nothing.
             let drops = unverify.clone();
+            let staging_steps = verify
+                .iter()
+                .find(|check| check.stage == VerifyStage::Staging)
+                .map(|check| check.steps.clone());
             let write = update_status(&ctx.database, &slug, move |previous| {
                 let merged = merge_note(
                     previous.as_ref().and_then(|p| p.note.as_deref()),
@@ -998,6 +1002,7 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 }
             };
             report_dropped_checks(&slug, previous.as_ref(), &unverify);
+            provider_notes(ctx, &slug, staging_steps.as_deref(), &unverify).await;
             let started = previous
                 .as_ref()
                 .is_some_and(|previous| wt_ops::status_checks::start_gate_ends(previous, &next));
@@ -1132,6 +1137,7 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
                 && until.is_none()
             {
                 let dropped = drop_checks(ctx, &slug, &unverify).await?;
+                provider_notes(ctx, &slug, None, &unverify).await;
                 print_owed(&inventory, &record, &super::owed::read(ctx, &record).await?);
                 return Ok(i32::from(!dropped));
             }
@@ -1153,6 +1159,10 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             // Otherwise it goes in the same write as the rest, so an
             // amendment that is refused drops nothing.
             let drops = unverify.clone();
+            let staging_steps = verify
+                .iter()
+                .find(|check| check.stage == VerifyStage::Staging)
+                .map(|check| check.steps.clone());
             let needs_gate = until.is_some();
             let write = update_status(&ctx.database, &slug, {
                 let slug = slug.clone();
@@ -1190,6 +1200,7 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             };
             let previous = previous.expect("an amend is refused without a previous status");
             report_dropped_checks(&slug, Some(&previous), &unverify);
+            provider_notes(ctx, &slug, staging_steps.as_deref(), &unverify).await;
             let dropped = unverify
                 .iter()
                 .any(|stage| previous.open_check(*stage).is_some());
@@ -1326,14 +1337,16 @@ fn record_owes(record: &WorkStatusRecord) -> bool {
     record.blocked_on.is_some() || !record.open_checks().is_empty()
 }
 
-/// Whether the worktree owes steps outside its status: a wake still to
-/// come, or one that came due and was not closed.
+/// Whether the worktree owes something outside its status: a wake still
+/// to come, one that came due and was not closed, or a provider's check.
 fn steps_owed(state: &Value, slug: &str) -> bool {
     let created_at = state["slugs"][slug]["createdAt"].as_str();
     wt_core::owes_anything(
         None,
         &wt_core::owed::row_watches(&wt_store::stored_watches(state), slug, created_at),
         &wt_core::owed::row_due(&wt_store::stored_owed(state), slug, created_at),
+        &wt_core::provided::row_provided(&wt_store::stored_provided(state), slug, created_at),
+        super::watch::now_ms(),
     )
 }
 
@@ -1372,6 +1385,70 @@ fn drop_edit(stage: VerifyStage) -> wt_ops::status_checks::CheckEdit {
 
 /// Say what became of each check a status write was asked to drop.
 /// `previous` is the status the write replaced.
+/// What the verification provider changes about the checks this command
+/// touched: the description line that hands it a new staging check, and
+/// its own checks that wt cannot drop.
+async fn provider_notes(
+    ctx: &AppContext,
+    slug: &str,
+    staging_steps: Option<&str>,
+    dropped: &[VerifyStage],
+) {
+    let Some(config) = &ctx.config.verification else {
+        return;
+    };
+    let Ok(state) = read_state(&ctx.database).await else {
+        return;
+    };
+    let clock = super::watch::clock();
+    let created_at = state["slugs"][slug]["createdAt"].as_str();
+    let mirror = wt_store::stored_provided(&state);
+    let provided = wt_core::provided::row_provided(&mirror, slug, created_at);
+    // A merge the provider is still deciding about has passed the point
+    // where its description can hand the check over. One it has listed is
+    // earlier work: the check being set is for the next pull request.
+    let landed = provided
+        .prs
+        .iter()
+        .max_by_key(|entry| entry.pr)
+        .is_some_and(|entry| entry.unlisted(clock.now_ms));
+    if let (Some(steps), Some(line), false) = (staging_steps, &config.description_line, landed) {
+        let headline = wt_core::sanitize_terminal_text(&wt_app_core::watch_view::headline(steps));
+        println!(
+            "  {} takes this check from the pull request's description: put this line in it before it merges, and its result is then recorded there\n    {}",
+            config.name,
+            line.replace("{{headline}}", &headline)
+        );
+    }
+    if dropped.is_empty() {
+        return;
+    }
+    let items = wt_core::owed_items(
+        None,
+        &wt_core::Landing::NONE,
+        &[],
+        &[],
+        &provided,
+        clock.now_ms,
+    );
+    let kept: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            item.provided.is_some() && item.stage.is_some_and(|stage| dropped.contains(&stage))
+        })
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    // The owed list printed next shows each one with its commands.
+    println!(
+        "  {} keeps {} for this worktree, which wt cannot drop; {} closed there",
+        config.name,
+        if kept.len() == 1 { "a check" } else { "checks" },
+        if kept.len() == 1 { "it is" } else { "they are" }
+    );
+}
+
 fn report_dropped_checks(slug: &str, previous: Option<&WorkStatusRecord>, stages: &[VerifyStage]) {
     for stage in stages {
         match previous.and_then(|previous| previous.open_check(*stage)) {

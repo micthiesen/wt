@@ -466,6 +466,15 @@ async fn a_populated_board_round_trips() {
         used: "3d ago".into(),
     }];
     board.session_full_permissions.insert("@box/one".into());
+    board.rows[0].owes[0].provided = Some(wt_board::ProvidedView {
+        label: "relay #412 deploy-config".into(),
+        by: wt_core::provided::ProvidedBy::Person,
+        broken: true,
+        standing: Some("awaiting fix #436".into()),
+        stale: true,
+        commands: vec![("fix".into(), "relay fixed-by 412 <fix>".into())],
+        note: Some("second attempt never fired".into()),
+    });
     board.rows[2].later = true;
     board.rows[0].notes = vec![wt_board::NoteView {
         id: "1765825200000".into(),

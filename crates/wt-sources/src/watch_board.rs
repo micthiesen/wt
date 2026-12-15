@@ -107,6 +107,7 @@ fn attach(
     let state = &**state;
     let watches = wt_store::stored_watches(state);
     let due_steps = wt_store::stored_owed(state);
+    let provided = wt_store::stored_provided(state);
     let ids = wt_store::last_worktree_ids(state);
     let mut board = board.as_ref().clone();
     let mut next = None::<Duration>;
@@ -144,6 +145,7 @@ fn attach(
             &landing,
             &own,
             &wt_core::owed::row_due(&due_steps, &row.slug, created_at),
+            &wt_core::provided::row_provided(&provided, &row.slug, created_at),
             clock.now_ms,
         );
         // A task that needed no code is over once asserted so, with nothing
@@ -321,6 +323,25 @@ pub(crate) fn owed_view(
             .filter(|at_ms| *at_ms > clock.now_ms)
             .map(|at_ms| wt_core::watch::countdown(at_ms - clock.now_ms)),
         block: Some(wt_core::OwedBlock::of_item(item)),
+        provided: item
+            .provided
+            .as_ref()
+            .map(|provided| wt_board::ProvidedView {
+                label: sanitize_terminal_text(&provided.label()),
+                by: provided.by,
+                broken: provided.broken(),
+                standing: provided.brief(),
+                stale: provided.stale_since_ms.is_some(),
+                commands: provided
+                    .commands()
+                    .into_iter()
+                    .map(|(label, command)| (label.to_owned(), sanitize_terminal_text(command)))
+                    .collect(),
+                note: provided
+                    .note
+                    .as_deref()
+                    .map(wt_core::sanitize_terminal_lines),
+            }),
     }
 }
 

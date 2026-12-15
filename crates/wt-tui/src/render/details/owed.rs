@@ -132,7 +132,11 @@ fn delivery_tail(met: bool, held: bool) -> Option<Span<'static>> {
 /// overdue), the gate's slash, a question mark while a condition it waits
 /// for cannot be read, and a hollow dot while it waits.
 pub(super) fn owed_mark(item: &OwedView) -> (&'static str, ratatui::style::Color) {
-    if item.overdue {
+    let broken = item
+        .provided
+        .as_ref()
+        .is_some_and(|provided| provided.broken);
+    if item.overdue || (broken && item.due()) {
         (glyphs::OWED_DUE, theme::ERR)
     } else if item.due() {
         (glyphs::OWED_DUE, theme::WARN)
@@ -192,6 +196,17 @@ fn owed_detail(item: &OwedView) -> Option<(String, ratatui::style::Color)> {
     }
     if item.overdue {
         return Some(("overdue".to_owned(), theme::ERR));
+    }
+    // Where a provider's check stands, when its mark does not say.
+    if let Some(provided) = &item.provided
+        && let Some(standing) = &provided.standing
+    {
+        let color = match (provided.broken, item.due()) {
+            (true, true) => theme::ERR,
+            (_, true) => theme::WARN,
+            _ => theme::FG_DIM,
+        };
+        return Some((standing.clone(), color));
     }
     if item.awaiting_deploy && !item.due() {
         return dim("awaiting deploy".to_owned());
@@ -377,6 +392,26 @@ fn owed_item_lines(
         detail.as_ref().map(|(text, _)| text.as_str()),
         said,
     ));
+    if let Some(provided) = &item.provided {
+        // Who keeps the result, by the name its commands take.
+        head.push(Span::styled(
+            format!(" ·\u{a0}{}", provided.label.replace(' ', "\u{a0}")),
+            theme::dim(),
+        ));
+        if item.before_release
+            && detail
+                .as_ref()
+                .is_some_and(|(text, _)| text != BEFORE_RELEASE)
+        {
+            head.push(Span::styled(" ·\u{a0}before\u{a0}release", theme::dim()));
+        }
+        if provided.stale {
+            head.push(Span::styled(
+                " ·\u{a0}as\u{a0}last\u{a0}read",
+                theme::fg(theme::WARN),
+            ));
+        }
+    }
     keep_apart(&mut detail, &mut head, inner);
     let mut lines = wrap_under(
         vec![Span::styled(format!("{glyph} "), theme::fg(mark_color))],
@@ -405,12 +440,46 @@ fn owed_item_lines(
     };
     lines.extend(part_lines(sections, &indent(), mark_color, lead, width));
     lines.extend(step_lines(&steps, item.due(), OWED_LEAD_CELLS, width));
+    if let Some(provided) = &item.provided {
+        lines.extend(provided_lines(provided, item.due(), width));
+    }
     if gate {
         for line in wrap_at_hyphens(gate_clears(item, times, said), inner) {
             let mut spans = vec![indent()];
             spans.extend(line.spans);
             lines.push(Line::from(spans));
         }
+    }
+    lines
+}
+
+/// Under a provider's check: what went wrong when it is broken, and the
+/// commands that record a result with the provider, each named for what
+/// it records and whole, so it can be copied.
+fn provided_lines(
+    provided: &wt_board::ProvidedView,
+    due: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let indent = || Span::raw(" ".repeat(OWED_LEAD_CELLS));
+    let mut lines = Vec::new();
+    if let Some(note) = &provided.note {
+        lines.extend(wrap_under(
+            vec![indent(), Span::styled("why   ", theme::fg(theme::ERR))],
+            vec![Span::styled(
+                note.replace('\n', " "),
+                theme::fg(theme::FG_MID),
+            )],
+            width,
+        ));
+    }
+    let command = if due { theme::FG } else { theme::FG_MID };
+    for (label, text) in &provided.commands {
+        lines.extend(wrap_under(
+            vec![indent(), Span::styled(format!("{label:<6}"), theme::dim())],
+            vec![Span::styled(text.clone(), theme::fg(command))],
+            width,
+        ));
     }
     lines
 }

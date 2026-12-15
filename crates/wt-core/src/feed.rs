@@ -196,6 +196,8 @@ pub enum Prompt {
     Wake { watch: String },
     /// The prompt for a check due in `stage`.
     Check { stage: String },
+    /// The prompt for the checks a verification provider lists as due.
+    Provided { source: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +322,7 @@ impl FeedEvent {
                 match prompt {
                     Prompt::Wake { watch } => clean(watch),
                     Prompt::Check { stage } => clean(stage),
+                    Prompt::Provided { source } => clean(source),
                 }
             }
             Self::LateWatches { watches, .. } => watches.iter_mut().for_each(clean),
@@ -460,6 +463,9 @@ impl FeedEvent {
                 Prompt::Wake { watch } => format!("Wake-up for {slug} {NOT_SENT_AGAIN}: {watch}"),
                 Prompt::Check { stage } => {
                     format!("The prompt for {slug}'s check in {stage} {NOT_SENT_AGAIN}.")
+                }
+                Prompt::Provided { source } => {
+                    format!("The prompt for {slug}'s checks from {source} {NOT_SENT_AGAIN}.")
                 }
             },
             Self::LateWatches { watches, unjudged } => {

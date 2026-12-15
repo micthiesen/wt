@@ -11,6 +11,7 @@ mod maintenance;
 mod migrations;
 mod mutations;
 mod owed;
+mod provided;
 mod release_seen;
 mod sessions;
 mod stamps;
@@ -40,6 +41,7 @@ pub use owed::{
     RemovedChecksClosed, WakeCompletion, kept_checks_lost, removed_due_untold, removed_landing,
     removed_owed_items, stored_owed,
 };
+pub use provided::{AdoptedCheck, LandedPr, stored_provided};
 pub use release_seen::{ReleaseSeen, stored_release_seen};
 pub use sessions::{
     ConversationSwap, SLOT_SLUGS, SlotConversation, TargetSessions, conversation_key,

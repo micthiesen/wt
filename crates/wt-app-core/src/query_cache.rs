@@ -63,6 +63,9 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         // What follows decides how the board is drawn or what wt does with
         // it, never what a source read: editing one keeps the cache.
         checks: _,
+        // What the provider says is kept in the state database, not in a
+        // cached leaf.
+        verification: _,
         diff: _,
         editor: _,
         guides: _,

@@ -570,6 +570,9 @@ pub async fn prepare(
         check_settle_seconds,
         unmet_requirements,
         organize_new: ctx.config.manager.organize_new,
+        // Set on every pass from the stored mirror.
+        provided_due: Vec::new(),
+        provided_unlisted: BTreeSet::new(),
     };
     context.pauses.apply_global(&global_pause, now_ms);
     context.local_day = OffsetDateTime::now_utc().date().to_string();

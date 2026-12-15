@@ -305,3 +305,97 @@ fn a_reason_every_condition_shares_is_said_once_per_pane() {
     assert_eq!(text.matches(off).count(), 1, "{text}");
     assert!(text.contains("vault sealed"), "{text}");
 }
+
+#[test]
+fn a_providers_check_names_itself_and_lists_the_commands_that_record_it() {
+    let mut due = check(
+        VerifyStage::Staging,
+        OwedState::Due,
+        "Confirm the variable is set",
+    );
+    due.before_release = true;
+    due.provided = Some(wt_board::ProvidedView {
+        label: "relay #412 deploy-config".into(),
+        by: wt_core::provided::ProvidedBy::Agent,
+        broken: false,
+        standing: None,
+        stale: false,
+        commands: vec![
+            ("pass".into(), "relay pass 412 deploy-config".into()),
+            ("fail".into(), "relay fail 412 deploy-config".into()),
+        ],
+        note: None,
+    });
+    let lines = owed_item_lines(&due, "eng-12-fix", &Times::new(), 86, &mut Said::default());
+    assert_eq!(
+        plain(&lines),
+        [
+            edge(
+                "\u{f111} staging · relay #412 deploy-config",
+                "before release",
+                86
+            ),
+            "  Confirm the variable is set".to_owned(),
+            "  pass  relay pass 412 deploy-config".to_owned(),
+            "  fail  relay fail 412 deploy-config".to_owned(),
+        ]
+    );
+    assert_eq!(color_of(&lines, "relay pass"), Some(theme::FG));
+
+    // Broken: a red mark, what went wrong, and only the fix to link.
+    let mut broken = due.clone();
+    broken.before_release = false;
+    broken.provided = Some(wt_board::ProvidedView {
+        label: "relay #398 reported".into(),
+        by: wt_core::provided::ProvidedBy::Agent,
+        broken: true,
+        standing: Some("broken, needs a fix".into()),
+        stale: true,
+        commands: vec![("fix".into(), "relay fixed-by 398 <fix>".into())],
+        note: Some("zero bytes".into()),
+    });
+    let lines = owed_item_lines(
+        &broken,
+        "eng-12-fix",
+        &Times::new(),
+        86,
+        &mut Said::default(),
+    );
+    assert_eq!(
+        plain(&lines),
+        [
+            edge(
+                "\u{f111} staging · relay #398 reported · as last read",
+                "broken, needs a fix",
+                86
+            ),
+            "  Confirm the variable is set".to_owned(),
+            "  why   zero bytes".to_owned(),
+            "  fix   relay fixed-by 398 <fix>".to_owned(),
+        ]
+    );
+    assert_eq!(owed_mark(&broken).1, theme::ERR);
+    assert_eq!(color_of(&lines, "broken, needs a fix"), Some(theme::ERR));
+    assert_eq!(color_of(&lines, "as\u{a0}last"), Some(theme::WARN));
+
+    // Waiting on the provider itself: dim, with nothing to run.
+    let mut automatic = check(VerifyStage::Staging, OwedState::Waiting, "Call test");
+    automatic.provided = Some(wt_board::ProvidedView {
+        label: "relay #412 call-test".into(),
+        by: wt_core::provided::ProvidedBy::Automatic,
+        broken: false,
+        standing: Some("runs by itself".into()),
+        stale: false,
+        commands: Vec::new(),
+        note: None,
+    });
+    let lines = owed_item_lines(
+        &automatic,
+        "eng-12-fix",
+        &Times::new(),
+        86,
+        &mut Said::default(),
+    );
+    assert_eq!(lines.len(), 2);
+    assert_eq!(color_of(&lines, "runs by itself"), Some(theme::FG_DIM));
+}

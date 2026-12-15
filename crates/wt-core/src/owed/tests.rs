@@ -6,6 +6,38 @@ use crate::{
     watch::{Delay, WatchActions, parse},
 };
 
+// These tests are about wt's own items; the provider's are tested with
+// the provider (`provided/tests.rs`).
+fn owed_items(
+    record: Option<&WorkStatusRecord>,
+    landing: &Landing,
+    watches: &[Watch],
+    due: &[OwedRecord],
+    now_ms: i64,
+) -> Vec<OwedItem> {
+    super::owed_items(
+        record,
+        landing,
+        watches,
+        due,
+        &RowProvided::default(),
+        now_ms,
+    )
+}
+
+fn owes_anything(record: Option<&WorkStatusRecord>, watches: &[Watch], due: &[OwedRecord]) -> bool {
+    super::owes_anything(record, watches, due, &RowProvided::default(), NOON)
+}
+
+fn owed_hazards(
+    record: Option<&WorkStatusRecord>,
+    watches: &[Watch],
+    due: &[OwedRecord],
+    clock: LocalClock,
+) -> Vec<String> {
+    super::owed_hazards(record, watches, due, &RowProvided::default(), clock)
+}
+
 /// 2026-11-24 12:00:00 UTC.
 const NOON: i64 = 1_795_521_600_000;
 const AT: &str = "2026-11-24T11:00:00.000Z";

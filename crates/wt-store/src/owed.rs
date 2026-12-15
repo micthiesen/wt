@@ -863,7 +863,16 @@ pub fn removed_owed_items(
 ) -> (Vec<wt_core::OwedItem>, Landing) {
     let landing = removed_landing(entry, separate_production);
     let record = entry.work_with_checks().and_then(|work| work.to_core());
-    let items = wt_core::owed_items(record.as_ref(), &landing, &[], &entry.owed(), now_ms);
+    // A removed row's provider checks are not its own any more: they are
+    // listed with the pull requests that have no worktree.
+    let items = wt_core::owed_items(
+        record.as_ref(),
+        &landing,
+        &[],
+        &entry.owed(),
+        &wt_core::provided::RowProvided::default(),
+        now_ms,
+    );
     (items, landing)
 }
 

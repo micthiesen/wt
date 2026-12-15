@@ -481,13 +481,20 @@ fn present(
             production_landed == Some(true),
             separate_production,
         );
-        wt_core::owed_items(record.as_ref(), &landing, &[], &entry.owed(), now)
-            .iter()
-            .filter(|item| item.kind != wt_core::OwedKind::Gate)
-            .map(|item| {
-                crate::watch_board::owed_view(item, &[], clock, None, false, &Default::default())
-            })
-            .collect()
+        wt_core::owed_items(
+            record.as_ref(),
+            &landing,
+            &[],
+            &entry.owed(),
+            &wt_core::provided::RowProvided::default(),
+            now,
+        )
+        .iter()
+        .filter(|item| item.kind != wt_core::OwedKind::Gate)
+        .map(|item| {
+            crate::watch_board::owed_view(item, &[], clock, None, false, &Default::default())
+        })
+        .collect()
     };
     let day_label = removal_day_label(&entry.removed_at);
     let removed_time = removal_clock(&entry.removed_at);

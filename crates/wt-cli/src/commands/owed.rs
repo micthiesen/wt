@@ -33,6 +33,9 @@ pub(crate) struct RowOwed {
     /// Each worktree's ID, a removed one's while held: the list names
     /// another worktree a condition waits on `B4 <slug>`.
     pub names: WorktreeIds,
+    /// Why the verification provider could not be read for this list, when
+    /// the command tried: its checks are then the last known.
+    pub provider_error: Option<String>,
 }
 
 /// What the live worktree `slug` owes under `landing`, from one state
@@ -48,13 +51,16 @@ pub(crate) fn derive(state: &Value, slug: &str, read: RowLanding, now_ms: i64) -
     let created_at = stored["createdAt"].as_str();
     let watches = wt_core::owed::row_watches(&wt_store::stored_watches(state), slug, created_at);
     let due = wt_core::owed::row_due(&wt_store::stored_owed(state), slug, created_at);
-    let items = wt_core::owed_items(record.as_ref(), &landing, &watches, &due, now_ms);
+    let provided =
+        wt_core::provided::row_provided(&wt_store::stored_provided(state), slug, created_at);
+    let items = wt_core::owed_items(record.as_ref(), &landing, &watches, &due, &provided, now_ms);
     RowOwed {
         phase: wt_core::owed_phase(&items, landing.base || read.ended())
             .filter(|_| read.ended() || !read.is_unknown()),
         landing: read,
         items,
         names: wt_store::last_worktree_ids(state),
+        provider_error: None,
     }
 }
 
@@ -73,6 +79,7 @@ pub(crate) fn derive_removed(
         landing: RowLanding::known(landing),
         items,
         names: WorktreeIds::new(),
+        provider_error: None,
     }
 }
 
@@ -94,7 +101,7 @@ pub(crate) fn owes_json(items: &[OwedItem], clock: LocalClock) -> Value {
     items
         .iter()
         .map(|item| {
-            json!({
+            let mut entry = json!({
                 "id": item.id,
                 "kind": item.kind.as_str(),
                 "state": item.state.as_str(),
@@ -104,7 +111,25 @@ pub(crate) fn owes_json(items: &[OwedItem], clock: LocalClock) -> Value {
                 "before_release": item.before_release,
                 "overdue": item.overdue,
                 "due_at": item.due_at_ms.and_then(iso),
-            })
+            });
+            // A verification provider's check: who keeps its result, and
+            // the commands that record one. Absent on wt's own items.
+            if let Some(provided) = &item.provided {
+                let commands: serde_json::Map<String, Value> = provided
+                    .commands()
+                    .into_iter()
+                    .map(|(label, command)| (label.to_owned(), json!(command)))
+                    .collect();
+                entry["source"] = json!(provided.source);
+                entry["pr"] = json!(provided.pr);
+                entry["check_id"] = json!(provided.check_id);
+                entry["by"] = json!(provided.by.as_str());
+                entry["broken"] = json!(provided.broken());
+                entry["fix_pr"] = json!(provided.fix_pr());
+                entry["stale"] = json!(provided.stale_since_ms.is_some());
+                entry["commands"] = Value::Object(commands);
+            }
+            entry
         })
         .collect()
 }
@@ -118,14 +143,20 @@ fn row_json(
     owed: &RowOwed,
     clock: LocalClock,
 ) -> Value {
-    json!({
+    let mut row = json!({
         "slug": slug,
         "id": id,
         "kind": kind,
         "landing": owed.landing.word(),
         "owed_phase": phase_json(owed.phase),
         "owes": owes_json(&owed.items, clock),
-    })
+    });
+    // The verification provider could not be read for this answer: its
+    // checks are as last known.
+    if let Some(error) = &owed.provider_error {
+        row["provider_error"] = json!(error);
+    }
+    row
 }
 
 /// Why a check cannot be closed on a worktree known not to have merged: a
@@ -199,6 +230,17 @@ fn item_line_from(
         item.for_reader(&|slug: &str| names.get(slug).copied())
             .when_words(clock)
     );
+    // An unlisted pull request has no check to name yet: its text says it.
+    if let Some(provided) = item
+        .provided
+        .as_ref()
+        .filter(|provided| provided.check_id.is_some())
+    {
+        line.push_str(&format!(
+            " · {}",
+            wt_core::sanitize_terminal_text(&provided.label())
+        ));
+    }
     if item.before_release {
         line.push_str(" · before release");
     }
@@ -210,6 +252,21 @@ fn item_line_from(
     }
     if removed {
         line.push_str(" · removed row");
+    }
+    // The provider keeps the result: its own commands, as it gave them.
+    if let Some(provided) = &item.provided {
+        if let Some(note) = &provided.note {
+            line.push_str(&format!(
+                "{under}what went wrong: {}",
+                wt_core::sanitize_terminal_text(note)
+            ));
+        }
+        for (label, command) in provided.commands() {
+            line.push_str(&format!(
+                "{under}{label}: {}",
+                wt_core::sanitize_terminal_text(command)
+            ));
+        }
     }
     if item.state == OwedState::Due
         && let Some(target) = item.done_target()
@@ -247,6 +304,11 @@ pub(crate) fn owed_text(who: &str, slug: &str, owed: &RowOwed, clock: LocalClock
     }
     if owed.landing.is_unknown() {
         text.push_str(&format!("\n  {LANDING_UNKNOWN}"));
+    }
+    if let Some(error) = &owed.provider_error {
+        text.push_str(&format!(
+            "\n  the verification provider could not be read just now, so its checks are as last known: {error}"
+        ));
     }
     text
 }
@@ -300,6 +362,17 @@ async fn read_with_state(
         .await?;
     let owed = read_from(ctx, record, &state, want).await;
     Ok((state, owed))
+}
+
+/// Read the verification provider for this worktree before listing what it
+/// owes, so a result recorded there a moment ago shows now and not at the
+/// engine's next read. Only `wt owed` and `wt done` ask: every other
+/// command that prints the list takes the engine's last read, and none of
+/// them waits on a provider that is slow. Returns why it could not be read.
+async fn read_provider(ctx: &AppContext, record: &WorktreeRecord) -> Option<String> {
+    wt_ops::provider::refresh(ctx, record.target.slug())
+        .await
+        .err()
 }
 
 async fn read_from(
@@ -447,8 +520,10 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
     };
     if let Some(record) = record {
         let slug = record.target.slug();
+        let provider_error = read_provider(ctx, &record).await;
         if args.json {
-            let owed = read_for(ctx, &record, Want::Phases).await?;
+            let mut owed = read_for(ctx, &record, Want::Phases).await?;
+            owed.provider_error = provider_error;
             let id = inventory
                 .as_ref()
                 .ok()
@@ -459,7 +534,8 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
             );
             return Ok(0);
         }
-        let owed = read(ctx, &record).await?;
+        let mut owed = read(ctx, &record).await?;
+        owed.provider_error = provider_error;
         let who = who(&inventory?, &record);
         println!("{}", owed_text(&who, slug, &owed, clock));
         return Ok(0);
@@ -499,17 +575,35 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         }
     }
     if args.json {
-        let listing = fleet
+        let mut listing = fleet
             .iter()
             .map(|(slug, kind, owed)| {
                 let id = wt_store::last_worktree_id(&state, slug);
                 row_json(slug, id, kind, owed, clock)
             })
             .collect::<Vec<_>>();
+        // Checks with no worktree are one more entry, of a kind of its own,
+        // so a reader of the worktree entries sees nothing new.
+        let (_, unowned) = unowned_items(&state, clock.now_ms);
+        if !unowned.is_empty() {
+            listing.push(json!({
+                "slug": Value::Null,
+                "id": Value::Null,
+                "kind": "no-worktree",
+                "owes": owes_json(&unowned, clock),
+            }));
+        }
         println!("{}", serde_json::to_string_pretty(&listing)?);
         return Ok(0);
     }
-    let text = fleet_text(&fleet, &state, clock);
+    let mut text = fleet_text(&fleet, &state, clock);
+    let unowned = unowned_text(&state, clock);
+    if !unowned.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&unowned);
+    }
     if text.is_empty() {
         println!("no worktree owes anything");
     } else {
@@ -524,6 +618,43 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         println!("\n{LANDING_UNKNOWN}: {}", unknown.join(", "));
     }
     Ok(0)
+}
+
+/// The pull requests the provider lists as the user's with something open
+/// and no worktree to do it in, each with its checks.
+fn unowned_items(state: &Value, now_ms: i64) -> (String, Vec<OwedItem>) {
+    let mirror = wt_store::stored_provided(state);
+    let prs: Vec<_> = wt_core::provided::unowned(&mirror)
+        .into_iter()
+        .cloned()
+        .collect();
+    let provided = wt_core::provided::RowProvided {
+        source: mirror.source.clone(),
+        prs,
+        stale_since_ms: mirror.stale_since_ms(),
+    };
+    let items = wt_core::owed_items(None, &Landing::NONE, &[], &[], &provided, now_ms);
+    (mirror.source, items)
+}
+
+fn unowned_text(state: &Value, clock: LocalClock) -> String {
+    let (source, items) = unowned_items(state, clock.now_ms);
+    if items.is_empty() {
+        return String::new();
+    }
+    let lines = items
+        .iter()
+        .map(|item| {
+            format!(
+                "  {}",
+                item_line_from(item, "", clock, true, false, 2, &WorktreeIds::new())
+            )
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "No worktree · listed by {source} for pull requests of yours\n{}",
+        lines.join("\n")
+    )
 }
 
 fn fleet_text(fleet: &[(String, &str, RowOwed)], state: &Value, clock: LocalClock) -> String {
@@ -699,7 +830,9 @@ pub async fn run_done(ctx: &AppContext, args: &DoneArgs) -> Result<i32> {
     let mut seen = None;
     let owed = match &record {
         Some(record) => {
-            let (state, owed) = read_with_state(ctx, record, Want::Lists).await?;
+            let provider_error = read_provider(ctx, record).await;
+            let (state, mut owed) = read_with_state(ctx, record, Want::Lists).await?;
+            owed.provider_error = provider_error;
             seen = Some(state);
             owed
         }
@@ -718,6 +851,65 @@ pub async fn run_done(ctx: &AppContext, args: &DoneArgs) -> Result<i32> {
         Some(record) => who(&inventory, record),
         None => removed_who(ctx, &slug).await,
     };
+    // A verification provider's check is recorded with the provider: wt
+    // closes nothing for it and gives the command that does.
+    let own_check = |stage: VerifyStage| {
+        owed.items.iter().any(|item| {
+            item.kind == OwedKind::Check && item.provided.is_none() && item.stage == Some(stage)
+        })
+    };
+    let asked_stages: Vec<VerifyStage> = args
+        .targets
+        .iter()
+        .filter_map(|raw| match Target::parse(raw) {
+            Target::Check(stage) => Some(stage),
+            Target::Step(_) => None,
+        })
+        .collect();
+    let provided_only = |item: &&OwedItem| {
+        item.provided.is_some()
+            && if asked_stages.is_empty() {
+                item.state == OwedState::Due
+            } else {
+                item.stage
+                    .is_some_and(|stage| asked_stages.contains(&stage) && !own_check(stage))
+            }
+    };
+    let mut redirected: Vec<&OwedItem> = owed.items.iter().filter(provided_only).collect();
+    let recordable = |item: &&OwedItem| {
+        item.provided
+            .as_ref()
+            .is_some_and(|provided| !provided.commands().is_empty())
+    };
+    if redirected.iter().any(recordable) {
+        redirected.retain(recordable);
+    }
+    let nothing_own_due = !owed
+        .items
+        .iter()
+        .any(|item| item.state == OwedState::Due && item.provided.is_none());
+    if !redirected.is_empty() && (!asked_stages.is_empty() || nothing_own_due) {
+        let source = redirected[0]
+            .provided
+            .as_ref()
+            .map(|provided| provided.source.clone())
+            .unwrap_or_default();
+        eprintln!(
+            "{source} keeps the result of {}, so wt done closes nothing here. Record it there:",
+            if redirected.len() == 1 {
+                "this check"
+            } else {
+                "these checks"
+            }
+        );
+        for item in redirected {
+            eprintln!(
+                "  {}",
+                item_line_from(item, &slug, clock, record.is_none(), false, 2, &owed.names)
+            );
+        }
+        return Ok(1);
+    }
     let targets = if args.targets.is_empty() {
         // A removed row's deploys cannot be read: every check it still
         // owes can be closed.
@@ -2133,6 +2325,7 @@ mod tests {
             phase: Some(OwedPhase::Done),
             landing: RowLanding::known(Landing::new(true, false, true)),
             names: WorktreeIds::new(),
+            provider_error: None,
         };
         assert_eq!(
             row_json(

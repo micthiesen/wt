@@ -233,6 +233,7 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
             activity: session_activity.clone(),
             edits: local_sources.edits,
             deploys: deploys.view(),
+            verification: crate::verification_source::start(scope, context),
         },
     );
     let board = crate::update_source::overlay(

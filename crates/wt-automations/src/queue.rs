@@ -108,7 +108,7 @@ pub fn cancellable_fires(input: CancellableFiresInput<'_>) -> Vec<AutomationFire
         // wt's own wake for a due check is derived from the status the same
         // way, and once its key were cancelled nothing would bring the check
         // to its session.
-        if crate::is_check_wake(&fire) {
+        if crate::is_due_wake(&fire) {
             continue;
         }
         let id = fire_identity(&fire);

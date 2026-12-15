@@ -1940,7 +1940,14 @@ mod tests {
             at + two_days
         ));
         // The list says since when it has been due.
-        let items = crate::owed_items(Some(&reasserted), &landed, &[], &[], at + 1);
+        let items = crate::owed_items(
+            Some(&reasserted),
+            &landed,
+            &[],
+            &[],
+            &crate::provided::RowProvided::default(),
+            at + 1,
+        );
         assert_eq!(items[0].due_at_ms, Some(at));
         // The dates survive a write by a build that does not know them:
         // the check as that build declared it, which keeps unknown keys.

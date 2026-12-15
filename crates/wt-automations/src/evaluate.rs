@@ -10,10 +10,11 @@ use crate::types::{
 };
 
 pub const FLEET_SLUG: &str = "_fleet";
-pub use wt_config::{CHECK_RULE_ID, ORGANIZE_RULE_ID, WATCH_RULE_ID};
+pub use wt_config::{CHECK_RULE_ID, ORGANIZE_RULE_ID, PROVIDED_RULE_ID, WATCH_RULE_ID};
 pub const WATCH_RUN: &str = "builtin:watch";
 pub const CHECK_RUN: &str = "builtin:check";
 pub const ORGANIZE_RUN: &str = "builtin:organize";
+pub const PROVIDED_RUN: &str = "builtin:provided";
 /// The run that records a verification in the pull request's description.
 pub const VERIFIED_NOTE_RUN: &str = "builtin:pr-verified-note";
 /// GitHub's answer about a merge armed more recently than this may predate
@@ -88,6 +89,75 @@ pub fn is_check_wake(fire: &AutomationFire) -> bool {
     fire.rule.run == CHECK_RUN && fire.check.is_some()
 }
 
+/// The rule that wakes a worktree's session when checks its verification
+/// provider lists come due. It exists without configuration, and
+/// configuration cannot declare it.
+pub fn provided_rule() -> AutomationDef {
+    AutomationDef {
+        id: PROVIDED_RULE_ID.into(),
+        on: AutomationTrigger::StatusVerificationDue,
+        run: PROVIDED_RUN.into(),
+        busy: wt_config::AutomationBusyPolicy::Queue,
+        settle_seconds: 0.0,
+        ..AutomationDef::default()
+    }
+}
+
+/// Whether the fire is wt's wake for the provider's due checks.
+pub fn is_provided_wake(fire: &AutomationFire) -> bool {
+    fire.rule.run == PROVIDED_RUN
+}
+
+/// Whether the fire is a wake wt sends for something due that no rule
+/// asked for: its own check's, or the provider's.
+pub fn is_due_wake(fire: &AutomationFire) -> bool {
+    is_check_wake(fire) || is_provided_wake(fire)
+}
+
+/// One fire per worktree with provider checks due, holding a key for each:
+/// the session is prompted once for all of them, and again only when a
+/// check comes due that it was not prompted for. The provider keeps the
+/// results, so this is the prompt even where a `status.verification_due`
+/// rule is configured: that rule's text closes with `wt done`.
+fn evaluate_provided(
+    rows: &[AutomationRow],
+    context: &AutomationEvalContext,
+) -> Vec<AutomationFire> {
+    let rule = provided_rule();
+    let mut fires = Vec::new();
+    for due in &context.provided_due {
+        let Some(row) = rows
+            .iter()
+            .find(|row| row.slug == due.slug && row.created_at == due.created_at && !row.removing)
+        else {
+            continue;
+        };
+        if due.checks.is_empty() || context.pauses.holds(&row.slug) {
+            continue;
+        }
+        let created = row.created_at.as_deref().unwrap_or_default();
+        let keys: Vec<String> = due
+            .checks
+            .iter()
+            .map(|(pr, id, round)| format!("{}:{}:{created}:{pr}:{id}:{round}", rule.id, row.slug))
+            .collect();
+        let named: Vec<String> = due
+            .checks
+            .iter()
+            .map(|(pr, id, _)| format!("#{pr} {id}"))
+            .collect();
+        let mut fire = single(
+            &rule,
+            row,
+            keys[0].clone(),
+            &format!("checks due: {}", named.join(", ")),
+        );
+        fire.fire_keys = keys;
+        fires.push(fire);
+    }
+    fires
+}
+
 /// Evaluate level conditions from one consistent source snapshot. Callers
 /// supply freshness, durable pause state, local time, and lifecycle safety
 /// evidence; this function performs no I/O and has no ledger side effects.
@@ -132,6 +202,7 @@ pub fn evaluate(
         }
     }
     fires.extend(evaluate_own_checks(rules, rows, context));
+    fires.extend(evaluate_provided(rows, context));
     fires.extend(evaluate_watches(rows, context));
     fires.extend(evaluate_organize(rows, context));
     // Pausing the fleet holds what goes to the manager.
@@ -183,9 +254,13 @@ fn evaluate_checks_due(
     context: &AutomationEvalContext,
 ) -> Vec<AutomationFire> {
     let landing = row_landing(row, context);
+    // The provider may take the staging check over once it lists the merge:
+    // prompting for it before then would ask for a result in the wrong place.
+    let held = context.provided_unlisted.contains(&row.slug);
     wt_core::check_standings(row.work.as_ref(), landing, context.now_ms)
         .into_iter()
         .filter(|(_, standing)| standing.due)
+        .filter(|(_, standing)| !(held && standing.stage == wt_core::VerifyStage::Staging))
         .map(|(check, standing)| {
             let stage = standing.stage;
             // Keyed by the obligation, not the assertion: a run that fails and
@@ -2081,6 +2156,96 @@ mod tests {
             }),
             ..AutomationRow::default()
         }
+    }
+
+    #[test]
+    fn provider_checks_wake_a_worktree_once_for_all_of_them_and_again_for_a_new_one() {
+        let landed = AutomationRow {
+            slug: "feature-1".into(),
+            branch: "feature-1".into(),
+            created_at: Some("2026-12-01T00:00:00Z".into()),
+            ..AutomationRow::default()
+        };
+        let due = |checks: &[(u64, &str, &str)]| crate::types::ProvidedDue {
+            slug: "feature-1".into(),
+            created_at: Some("2026-12-01T00:00:00Z".into()),
+            checks: checks
+                .iter()
+                .map(|(pr, id, round)| (*pr, (*id).to_owned(), (*round).to_owned()))
+                .collect(),
+        };
+        let mut context = AutomationEvalContext::default();
+        assert!(evaluate(&[], std::slice::from_ref(&landed), &context).is_empty());
+
+        // Two pull requests, three checks: one prompt, one key per check.
+        context.provided_due = vec![due(&[(7, "a", "due"), (7, "b", "due"), (8, "a", "broken")])];
+        let fires = evaluate(&[], std::slice::from_ref(&landed), &context);
+        assert_eq!(fires.len(), 1);
+        assert!(is_provided_wake(&fires[0]) && is_due_wake(&fires[0]));
+        assert!(!is_check_wake(&fires[0]));
+        assert_eq!(
+            fires[0].fire_keys,
+            [
+                "wt.provided:feature-1:2026-12-01T00:00:00Z:7:a:due",
+                "wt.provided:feature-1:2026-12-01T00:00:00Z:7:b:due",
+                "wt.provided:feature-1:2026-12-01T00:00:00Z:8:a:broken",
+            ]
+        );
+        assert_eq!(fires[0].detail, "checks due: #7 a, #7 b, #8 a");
+
+        // A check due again after its fix is a key the first prompt did not
+        // hold, so the session is told.
+        context.provided_due = vec![due(&[(8, "a", "recheck-9")])];
+        let again = evaluate(&[], std::slice::from_ref(&landed), &context);
+        assert_eq!(
+            again[0].fire_keys,
+            ["wt.provided:feature-1:2026-12-01T00:00:00Z:8:a:recheck-9"]
+        );
+
+        // Not for another creation of the slug, a row being removed, or a
+        // paused worktree.
+        let none = |row: AutomationRow, context: &AutomationEvalContext| {
+            assert!(evaluate(&[], &[row], context).is_empty());
+        };
+        none(
+            AutomationRow {
+                created_at: Some("2026-12-02T00:00:00Z".into()),
+                ..landed.clone()
+            },
+            &context,
+        );
+        none(
+            AutomationRow {
+                removing: true,
+                ..landed.clone()
+            },
+            &context,
+        );
+        context.pauses.slugs.insert("feature-1".into());
+        none(landed, &context);
+    }
+
+    #[test]
+    fn the_worktrees_own_staging_check_waits_while_the_provider_has_not_listed_the_merge() {
+        let due = rule("verify", AutomationTrigger::StatusVerificationDue, "verify");
+        let mut context = AutomationEvalContext::default();
+        let mut row = row();
+        let mut work = WorkStatusRecord::new(WorkState::Ready, "2026-01-01T00:00:00Z");
+        work.set_check(wt_core::VerifyStage::Staging, "check staging");
+        row.work = Some(work);
+        row.local_merged = Some(true);
+        let fires = |context: &AutomationEvalContext| {
+            evaluate(
+                std::slice::from_ref(&due),
+                std::slice::from_ref(&row),
+                context,
+            )
+        };
+        assert_eq!(fires(&context).len(), 1);
+        // The provider may be about to take this check over: prompting for
+        // it now would have it done and recorded twice.
+        context.provided_unlisted.insert("feature-1".into());
+        assert!(fires(&context).is_empty());
     }
 
     #[test]

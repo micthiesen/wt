@@ -479,10 +479,16 @@ impl LifecycleService {
                 .map(|watch| watch.utc_offset_minutes)
                 .or_else(|| due.first().map(|step| step.utc_offset_minutes))
                 .unwrap_or(0);
+            let provided = wt_core::provided::row_provided(
+                &wt_store::stored_provided(&store.read_wt_state()?),
+                &slug,
+                created_at,
+            );
             let owed = wt_core::owed_hazards(
                 record.as_ref(),
                 &watches,
                 &due,
+                &provided,
                 wt_core::watch::LocalClock {
                     now_ms: now_ms(),
                     utc_offset_minutes,

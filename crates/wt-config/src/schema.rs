@@ -498,6 +498,44 @@ impl Default for EnvironmentConfig {
     }
 }
 
+/// `[verification]`: a provider of post-merge checks. An external service
+/// decides which checks a merged pull request owes and keeps their results;
+/// wt asks it through this command and shows what it says in the owed list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VerificationConfig {
+    /// The provider's short name, shown beside each of its checks.
+    pub name: String,
+    /// Argv, run in the main clone with no shell. wt appends the numbers of
+    /// the merged pull requests it asks about, and reads one JSON object
+    /// from its stdout.
+    pub run: Vec<String>,
+    pub every_seconds: u64,
+    pub timeout_seconds: u64,
+    /// The line a pull request's description needs for the provider to
+    /// track the worktree's own staging check, with `{{headline}}` where
+    /// the check's first line goes. `wt status --verify-in-staging` prints
+    /// it filled in.
+    pub description_line: Option<String>,
+}
+
+impl VerificationConfig {
+    pub const MIN_EVERY_SECONDS: u64 = 30;
+    pub const MAX_NAME_CHARS: usize = 24;
+}
+
+impl Default for VerificationConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            run: Vec::new(),
+            every_seconds: 60,
+            timeout_seconds: 30,
+            description_line: None,
+        }
+    }
+}
+
 /// A probe a watch can wait on as `check:<id>` or `check:<id>=<arg>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -764,6 +802,9 @@ pub struct Config {
     pub environments: EnvironmentsConfig,
     /// `[[checks]]`: probes a watch can wait on.
     pub checks: Vec<CheckConfig>,
+    /// `[verification]`: the provider of post-merge checks, when one is
+    /// configured.
+    pub verification: Option<VerificationConfig>,
     /// `[history]`: which skill uses a worktree's history records.
     pub history: HistoryConfig,
     pub lifecycle: LifecycleConfig,

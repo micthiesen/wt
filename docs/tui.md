@@ -692,6 +692,19 @@ beside a landed header:
       prod secret missing
       clears when ○ #3806 in production
 
+    ● staging · relay #412 deploy-config                   before release
+      Confirm SIGNING_KEY_ID is set in staging
+      pass  relay pass 412 deploy-config --evidence "<what you did and saw>"
+      fail  relay fail 412 deploy-config --note "<what went wrong>"
+
+- **A provider's check.** A check a
+  [verification provider](owed.md#checks-a-provider-keeps) keeps is named
+  after its "when" by the provider's own name for it, and lists under its
+  text the commands that record a result there, whole. Its detail says
+  where it stands when the mark does not: `needs a person`, `runs by
+  itself`, `awaiting fix #436`, `fix #436 deployed`, `not listed yet`, and
+  `broken, needs a fix` in red with a red mark and a `why` line. `as last
+  read` in yellow means the provider cannot be reached.
 - **Order.** What is due first, then what waits for staging, for
   production, for a known time (soonest first), for anything else, and the
   merge gate last.

@@ -50,6 +50,8 @@ pub struct AutomationSources {
     /// What each probed stage is running. The proof is read from Git; this
     /// tells the engine when it moved.
     pub deploys: SourceHandle<crate::deploy_source::DeploySnapshot>,
+    /// The verification provider's poll, when one is configured.
+    pub verification: Option<crate::verification_source::Verification>,
 }
 
 #[derive(Clone)]
@@ -584,6 +586,25 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 .and_then(|github| github.age())
                 .map(|age| facts.context.now_ms.saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX)));
             facts.context.watches.clear();
+            if let (Some(verification), Some(state), Some(config)) =
+                (&sources.verification, confirmed_metadata.as_deref(), &context.config.verification)
+            {
+                let landed = crate::verification_source::landed(&facts.rows);
+                let mut mirror = wt_store::stored_provided(state);
+                // Written in the pass that first sees a merge, before
+                // anything this pass decides: cleanup then finds the
+                // worktree held while the provider has yet to be asked.
+                if landed.iter().any(|pr| !mirror.tracks(&pr.slug, pr.created_at.as_deref(), pr.pr)) {
+                    let (name, merged, now) = (config.name.clone(), landed.clone(), facts.context.now_ms);
+                    match context.database.call(move |store| Ok(store.provided_track(&name, &merged, now)?)).await {
+                        Ok(tracked) => mirror = tracked,
+                        Err(error) => tracing::warn!(%error, "cannot record merged pull requests for the verification provider"),
+                    }
+                }
+                verification.landed(landed);
+                (facts.context.provided_due, facts.context.provided_unlisted) =
+                    crate::verification_source::facts(&mirror, facts.context.now_ms);
+            }
             if let Some(state) = confirmed_metadata.as_deref() {
                 let watches = wt_store::stored_watches(state);
                 let now = facts.context.now_ms;
@@ -1318,6 +1339,8 @@ async fn dispatch_claim(
         wt_ops::watch_actions::dispatch(&context, &fire).await
     } else if wt_automations::is_check_wake(&fire) {
         wt_ops::watch_actions::dispatch_check(&context, &fire).await
+    } else if wt_automations::is_provided_wake(&fire) {
+        wt_ops::provider::dispatch(&context, &fire).await
     } else if fire.rule.run == wt_automations::ORGANIZE_RUN {
         (
             wt_ops::action_dispatch::organize(&context, &fire.slug).await,
@@ -2750,6 +2773,7 @@ mod tests {
                 activity,
                 edits,
                 deploys: crate::deploy_source::start(&scope, &fixture.ctx).view(),
+                verification: None,
             },
         );
         tokio::time::timeout(Duration::from_secs(5), async {

@@ -81,9 +81,20 @@ pub(crate) fn next_step(
         .filter(|item| item.state == OwedState::Due)
         .collect::<Vec<_>>();
     if let Some(first) = due.first() {
-        let close = first
-            .done_target()
-            .map(|target| format!(", then wt done {target} -m \"<evidence>\""))
+        // A provider's check is recorded with the provider's own command.
+        let recorded = first.provided.as_ref().and_then(|provided| {
+            let (label, command) = provided.commands().into_iter().next()?;
+            Some(match label {
+                "fix" => format!(", fix it with wt next, then {command}"),
+                _ => format!(", then record it: {command}"),
+            })
+        });
+        let close = recorded
+            .or_else(|| {
+                first
+                    .done_target()
+                    .map(|target| format!(", then wt done {target} -m \"<evidence>\""))
+            })
             .unwrap_or_default();
         let headline = wt_core::sanitize_terminal_text(&first.headline());
         return Some(if due.len() == 1 {
@@ -295,6 +306,7 @@ mod tests {
             unconfirmed: false,
             due_at_ms: None,
             next_at_ms: None,
+            provided: None,
         }
     }
 

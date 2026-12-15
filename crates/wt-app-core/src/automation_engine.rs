@@ -2070,7 +2070,7 @@ fn is_wake(fire: &AutomationFire) -> bool {
     fire.watch
         .as_ref()
         .is_some_and(|watch| watch.action == wt_core::watch::WatchAction::Wake)
-        || wt_automations::is_check_wake(fire)
+        || wt_automations::is_due_wake(fire)
 }
 
 /// The rule name a person reads: every watch fire runs under one implicit
@@ -2089,7 +2089,7 @@ fn still_waiting(rule: &str, waited_ms: i64, reason: &str) -> FeedEvent {
 fn shown_rule(fire: &AutomationFire) -> String {
     if fire.watch.is_some() {
         "watch".into()
-    } else if wt_automations::is_check_wake(fire) {
+    } else if wt_automations::is_due_wake(fire) {
         "check".into()
     } else {
         fire.rule.id.clone()
@@ -2177,7 +2177,7 @@ fn breaker_exempt(fire: &AutomationFire, manager_run: bool) -> bool {
         // A watch is met once and each of its actions is delivered once.
         || fire.watch.is_some()
         // So is a due check: its key is the obligation.
-        || wt_automations::is_check_wake(fire)
+        || wt_automations::is_due_wake(fire)
         || fire.rule.run == "builtin:notify"
         || fire.rule.run == "builtin:close-issue"
         || fire.rule.run == "builtin:delete-branch"

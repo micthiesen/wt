@@ -80,6 +80,66 @@ state, `waiting` or `due`.
 Order: due checks by stage, due steps oldest first, the gate, then waiting
 items by what they wait for: staging, production, anything else, a time.
 
+## Checks a provider keeps
+
+With a [`[verification]`](configuration.md#verification-an-outside-record-of-post-merge-checks)
+provider configured, the checks it lists for a worktree's merged pull
+requests are items of this same list: kind `check`, in the stage the
+provider says, labelled `<provider> #<pr> <check id>`. The provider is the
+record. wt mirrors its last answer into the state (`provided`), every
+surface derives from that mirror, and nothing in wt closes one of these
+checks: `wt owed` prints the provider's own commands under the item, and
+`wt done` on one closes nothing and prints them too.
+
+| the provider says | the item |
+|---|---|
+| nothing yet for a merged pull request | `waiting`, `not listed by <provider> yet` |
+| open, pull request not deployed | `waiting`, `awaiting staging deploy` |
+| open, deployed, by an agent or a person | `due` (a person's says `needs a person`), with the pass and fail commands |
+| open, run by the provider itself | `waiting`, `runs by itself`; nobody is prompted |
+| broken, no fix linked | `due`, `broken in staging, needs a fix`, with what went wrong and the command that links the fix |
+| broken, fix linked and not deployed | `waiting`, `broken, awaiting the deploy of fix #N`; nothing can be recorded |
+| broken, fix deployed | `due` again, `fix #N is deployed, check again` |
+| done or waived | not listed; the result and who recorded it are a history event |
+
+- **They hold cleanup like any check.** Every row of the table but the last
+  is owed, so `owes_anything` keeps the worktree. That includes a merge the
+  provider has not listed yet: the engine pass that first sees the merge
+  records it before it decides anything else, and `wt next` records the
+  pull request it leaves, so a worktree is not cleaned in the minutes
+  before its checks exist. A pull request the provider answers it does not
+  know stops holding one hour after it merged. A mirror this build cannot
+  read whole (a newer build wrote it) holds every pull request it names
+  until the provider is read again.
+- **An unreachable provider is not "nothing owed".** A failed read leaves
+  the mirror as it was, and the items say they are as last read.
+- **One item per check.** A worktree that set `--verify-in-staging` and
+  whose pull request carries the provider's description line would owe the
+  same check twice. When the provider lists that pull request with a check
+  read from its description, wt drops the worktree's own staging check in
+  the same write (history: dropped, `<provider> tracks it as #<pr> <id>`)
+  and keeps its steps as the text of the provider's check. Until the
+  provider has listed the merge, the worktree's own check is not prompted
+  for. A staging check the provider does not track stays the worktree's own
+  and closes with `wt done staging` as before. No verification is written to
+  the status for a provider's check, so nothing that fires on one does.
+- **Several pull requests.** Each pull request a worktree merged
+  (`wt next`) keeps its own checks; all of them are the worktree's.
+- **A check added later** to a pull request whose checks were all closed
+  appears again on its worktree when the provider's list of open checks
+  names it.
+- **No worktree.** The user's pull requests the provider lists with something
+  open and that no live worktree here merged are listed by `wt owed --all`
+  alone, under `No worktree` (kind `no-worktree` in JSON). Nobody is
+  prompted for them. A removed worktree's open checks move there.
+- **JSON.** A provider's item has the same keys as any item plus `source`,
+  `pr`, `check_id`, `by`, `broken`, `fix_pr`, `stale` and `commands`.
+  `wt owed --json` for one worktree adds `provider_error` when its own
+  read of the provider failed and the items are as last known.
+
+How its session is woken is in
+[automations.md](automations.md#the-providers-due-wake).
+
 ## Delivery is not completion
 
 A wake is a promise to come back. What delivering it means depends on whether

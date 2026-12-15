@@ -502,6 +502,13 @@ async fn run_with(ctx: &AppContext, args: &NextArgs, github: bool) -> Result<i32
     let mut left_notes = Vec::new();
     let left = left_for(&prs, &landed_head, &trunk);
     let label = left.label();
+    if let wt_core::LeftFor::Pr(pr) = &left
+        && let Err(error) = wt_ops::provider::track(ctx, &slug, *pr).await
+    {
+        left_notes.push(format!(
+            "  warning: #{pr} was not recorded for the verification provider ({error}); its checks may not be listed for this worktree"
+        ));
+    }
     let write_slug = slug.clone();
     match ctx
         .database

@@ -36,6 +36,7 @@ pub mod sources;
 pub mod titles;
 mod update_restart;
 pub mod update_source;
+pub mod verification_source;
 pub mod wait_facts;
 pub mod watch_board;
 pub mod watch_facts;

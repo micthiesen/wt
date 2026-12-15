@@ -339,6 +339,7 @@ impl Config {
         }
 
         let environments = parse_environments(&raw, &mut errors);
+        let verification = parse_verification(&raw, &mut errors);
         let checks = parse_checks(&raw, &mut errors);
         let history = parse_history(&raw, &mut errors);
 
@@ -612,6 +613,7 @@ impl Config {
             branch,
             environments,
             checks,
+            verification,
             history,
             lifecycle,
             issue_tracker,
@@ -1097,6 +1099,62 @@ fn parse_environments(raw: &toml::Value, errors: &mut Vec<String>) -> Environmen
         }
     }
     environments
+}
+
+/// `[verification]`: the provider of post-merge checks.
+fn parse_verification(raw: &toml::Value, errors: &mut Vec<String>) -> Option<VerificationConfig> {
+    let value = raw.get("verification")?;
+    if !value.is_table() {
+        errors.push("verification must be a table".into());
+        return None;
+    }
+    let provider: VerificationConfig = match value.clone().try_into() {
+        Ok(provider) => provider,
+        Err(error) => {
+            errors.push(format!("verification: {error}"));
+            return None;
+        }
+    };
+    let name = provider.name.trim();
+    if name.is_empty()
+        || name.chars().count() > VerificationConfig::MAX_NAME_CHARS
+        || name.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        errors.push(format!(
+            "verification.name must be one word of at most {} characters: the provider's name, shown beside its checks",
+            VerificationConfig::MAX_NAME_CHARS
+        ));
+        return None;
+    }
+    if provider.run.is_empty() || provider.run.iter().any(|arg| arg.trim().is_empty()) {
+        errors.push("verification.run must be an array of nonempty strings (argv, not a shell command) that prints the checks of the pull requests it is given".into());
+        return None;
+    }
+    if provider.run[0].contains("{{") {
+        errors.push("verification.run[0] is the program to run and cannot be a template".into());
+        return None;
+    }
+    if provider.every_seconds < VerificationConfig::MIN_EVERY_SECONDS {
+        errors.push(format!(
+            "verification.every_seconds must be at least {}",
+            VerificationConfig::MIN_EVERY_SECONDS
+        ));
+        return None;
+    }
+    if provider.timeout_seconds == 0 {
+        errors.push("verification.timeout_seconds must be a positive integer".into());
+        return None;
+    }
+    if let Some(line) = &provider.description_line
+        && (!line.contains("{{headline}}") || line.contains('\n'))
+    {
+        errors.push("verification.description_line must be one line with {{headline}} where the check's first line goes".into());
+        return None;
+    }
+    Some(VerificationConfig {
+        name: name.to_owned(),
+        ..provider
+    })
 }
 
 /// `[[checks]]`: probes a watch names as `check:<id>`. The id is part of a
@@ -1760,10 +1818,23 @@ pub const CHECK_RULE_ID: &str = "wt.check";
 pub const ORGANIZE_RULE_ID: &str = "wt.organize";
 /// What wt's own rules run. No newer wt offers these to configuration, so
 /// naming one is a mistake and not a rule to skip.
-const OWN_RUNS: [&str; 3] = ["builtin:watch", "builtin:check", "builtin:organize"];
+const OWN_RUNS: [&str; 4] = [
+    "builtin:watch",
+    "builtin:check",
+    "builtin:organize",
+    "builtin:provided",
+];
+/// The rule wt itself runs to wake a session whose checks from the
+/// verification provider came due.
+pub const PROVIDED_RULE_ID: &str = "wt.provided";
 /// Ids configuration cannot use: their fire keys and history belong to
 /// wt's own rules.
-const RESERVED_AUTOMATION_IDS: [&str; 3] = [WATCH_RULE_ID, CHECK_RULE_ID, ORGANIZE_RULE_ID];
+const RESERVED_AUTOMATION_IDS: [&str; 4] = [
+    WATCH_RULE_ID,
+    CHECK_RULE_ID,
+    ORGANIZE_RULE_ID,
+    PROVIDED_RULE_ID,
+];
 
 /// An `on` this build does not know, whose rule is skipped whole: its other
 /// fields may be ones only a newer wt reads.

@@ -239,6 +239,43 @@ or 30 when both stages have deploy probes). Configuration cannot use the id.
   with no pull request) its session is woken: a second prompt costs less
   than a missed one.
 
+## The provider's due wake
+
+With a [`[verification]`](configuration.md#verification-an-outside-record-of-post-merge-checks)
+provider, a worktree whose [provider checks](owed.md#checks-a-provider-keeps)
+are due is woken by a third implicit rule: id `wt.provided`, run
+`builtin:provided`. Configuration cannot use the id.
+
+- **One prompt per worktree** for everything that came due together,
+  grouped by pull request:
+  each check's id and text, what went wrong for a broken one, and the
+  provider's commands to record a pass or a failure or to link a fix. It
+  says the provider keeps the result (not `wt done`), how a failure is
+  fixed from the same worktree (`wt next`), and for a check that needs a
+  person to prepare it, ask with `wt status needs-human` and record the
+  person's own words.
+- **Once per check and round.** Each due check is a key,
+  `wt.provided:<slug>:<worktree creation time>:<pr>:<check id>:<round>`,
+  where the round is how it is due (`due`, `broken`, `recheck-<fix pr>`)
+  and since when. A check closing never prompts again for the rest. A
+  check that comes due later is prompted for alone, and so is one due
+  again: after its fix deployed, after a recheck failed, or after a result
+  was taken back.
+- **The provider is read again before sending.** A check recorded since the
+  fire was queued, by the session itself in the middle of its own flow, is
+  left out, and a prompt with nothing left is not sent. A check that came
+  due since then waits for its own prompt. If the provider
+  cannot be read the fire waits and retries: an agent could record nothing
+  then either.
+- **It is this prompt even where a `status.verification_due` rule exists.**
+  That rule and `wt.check` are for the worktree's own checks, whose text
+  closes with `wt done`.
+- **Like a wake.** It waits for the session to take input and resumes a
+  stopped one, is held while the worktree or everything is paused, skips
+  rows being removed, and is exempt from the breaker: its key is the
+  obligation. Turning the provider on prompts every worktree whose checks
+  are already due, once: nobody was told about them before.
+
 ## Recovering a dropped merge
 
 Arming a merge is the decision to merge that pull request, whoever armed it:

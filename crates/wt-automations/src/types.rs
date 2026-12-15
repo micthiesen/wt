@@ -287,6 +287,22 @@ pub struct AutomationEvalContext {
     /// `[manager] organize_new`: the manager is asked to file each unfiled
     /// row.
     pub organize_new: bool,
+    /// Each worktree's checks from the verification provider that are due.
+    pub provided_due: Vec<ProvidedDue>,
+    /// Worktrees with a merged pull request the provider has not listed
+    /// yet: their own staging check waits, since the provider may take it
+    /// over.
+    pub provided_unlisted: BTreeSet<String>,
+}
+
+/// One worktree's due checks from the verification provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProvidedDue {
+    pub slug: String,
+    pub created_at: Option<String>,
+    /// Each due check: its pull request, its id and the round it is due
+    /// for (`wt_core::provided::ProvidedStanding::round`).
+    pub checks: Vec<(u64, String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
