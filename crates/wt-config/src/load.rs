@@ -1355,6 +1355,10 @@ fn parse_automations(
         return Vec::new();
     };
     let action_ids: BTreeSet<&str> = actions.iter().map(|action| action.id.as_str()).collect();
+    // A wt older than 0.2.55 refuses the whole config for a builtin it does
+    // not know on a trigger it does, and sessions keep the wt that started
+    // them: while such sessions may be running, a new builtin needs a
+    // trigger that is new with it, as builtin:pr-verified-note has.
     let builtins = [
         "builtin:restack",
         "builtin:clean",
@@ -1390,6 +1394,23 @@ fn parse_automations(
                 .and_then(toml::Value::as_str)
                 .unwrap_or_default();
             warnings.push(format!("{tag} (\"{id}\") is skipped: this wt does not know the trigger on = \"{raw_on}\". Known triggers: {KNOWN_TRIGGERS}. A newer wt may support it; a misspelling never fires."));
+            continue;
+        }
+        // The same for a builtin a newer wt added to a trigger this one
+        // knows.
+        let raw_run = value
+            .get("run")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        if raw_run.starts_with("builtin:")
+            && !builtins.contains(&raw_run)
+            && !OWN_RUNS.contains(&raw_run)
+        {
+            let id = value
+                .get("id")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default();
+            warnings.push(format!("{tag} (\"{id}\") is skipped: this wt does not know run = \"{raw_run}\". Known builtins: {}. If a newer wt added it, update wt or restart this session; otherwise fix the name.", builtins.join(", ")));
             continue;
         }
         let input: RawAutomation = match value.clone().try_into() {
@@ -1469,19 +1490,21 @@ fn parse_automations(
                 continue;
             }
         }
-        if input.run == "builtin:pr-verified-note" {
-            if on != AutomationTrigger::StatusVerified {
-                errors.push(format!(
-                    "{tag}: run \"builtin:pr-verified-note\" requires on = \"status.verified\""
-                ));
-                continue;
-            }
-            if result.iter().any(|a| a.run == input.run) {
-                errors.push(format!(
-                    "{tag}: only one builtin:pr-verified-note rule is allowed"
-                ));
-                continue;
-            }
+        // The trigger exists for this run, and is new with it: a rule on
+        // it is one an older wt skips instead of refusing its whole config.
+        if (input.run == "builtin:pr-verified-note")
+            != (on == AutomationTrigger::StatusVerificationRecorded)
+        {
+            errors.push(format!(
+                "{tag}: run \"builtin:pr-verified-note\" and on = \"status.verification_recorded\" go together"
+            ));
+            continue;
+        }
+        if input.run == "builtin:pr-verified-note" && result.iter().any(|a| a.run == input.run) {
+            errors.push(format!(
+                "{tag}: only one builtin:pr-verified-note rule is allowed"
+            ));
+            continue;
         }
         if input
             .cooldown_minutes
@@ -1723,7 +1746,7 @@ fn parse_mcp_filter(
     })
 }
 
-const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.working, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, branch.advanced, stage.deployed, mcp.event";
+const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.working, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, status.verification_recorded, branch.advanced, stage.deployed, mcp.event";
 
 /// The implicit watch rule's trigger. `parse_trigger` does not know it, so
 /// no `[[automations]]` rule can carry it.
@@ -1735,6 +1758,9 @@ pub const CHECK_RULE_ID: &str = "wt.check";
 /// The rule wt itself runs to ask the manager to file a worktree made with
 /// the board's `n` (`[manager] organize_new`).
 pub const ORGANIZE_RULE_ID: &str = "wt.organize";
+/// What wt's own rules run. No newer wt offers these to configuration, so
+/// naming one is a mistake and not a rule to skip.
+const OWN_RUNS: [&str; 3] = ["builtin:watch", "builtin:check", "builtin:organize"];
 /// Ids configuration cannot use: their fire keys and history belong to
 /// wt's own rules.
 const RESERVED_AUTOMATION_IDS: [&str; 3] = [WATCH_RULE_ID, CHECK_RULE_ID, ORGANIZE_RULE_ID];
@@ -1762,6 +1788,7 @@ fn parse_trigger(value: &str) -> Option<AutomationTrigger> {
         "status.verified" => AutomationTrigger::StatusVerified,
         "status.verification_due" => AutomationTrigger::StatusVerificationDue,
         "status.verification_overdue" => AutomationTrigger::StatusVerificationOverdue,
+        "status.verification_recorded" => AutomationTrigger::StatusVerificationRecorded,
         "branch.advanced" => AutomationTrigger::BranchAdvanced,
         "stage.deployed" => AutomationTrigger::StageDeployed,
         "mcp.event" => AutomationTrigger::McpEvent,
@@ -1785,6 +1812,7 @@ fn trigger_name(value: AutomationTrigger) -> &'static str {
         AutomationTrigger::StatusVerified => "status.verified",
         AutomationTrigger::StatusVerificationDue => "status.verification_due",
         AutomationTrigger::StatusVerificationOverdue => "status.verification_overdue",
+        AutomationTrigger::StatusVerificationRecorded => "status.verification_recorded",
         AutomationTrigger::BranchAdvanced => "branch.advanced",
         AutomationTrigger::StageDeployed => "stage.deployed",
         AutomationTrigger::McpEvent => "mcp.event",
@@ -1815,6 +1843,7 @@ fn default_settle(on: AutomationTrigger, environments: &EnvironmentsConfig) -> f
         | AutomationTrigger::StatusReady
         | AutomationTrigger::StatusVerified
         | AutomationTrigger::StatusVerificationOverdue
+        | AutomationTrigger::StatusVerificationRecorded
         | AutomationTrigger::McpEvent
         | AutomationTrigger::WatchMet => 0.0,
         AutomationTrigger::StatusVerificationDue => verification_due_settle_seconds(environments),

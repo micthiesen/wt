@@ -328,7 +328,7 @@ Sessions keep the build that started them for days and share the state.
   `verified` said again over `verified`, which keeps the stages. Older
   builds carry the key through an edit and do not read it.
   [`builtin:pr-verified-note`](automations.md#built-in-runs) writes it to
-  the pull request.
+  the pull request, on `status.verification_recorded`.
 - **History** gains the `owed` event, unknown to older builds. No existing
   JSON key changed meaning: `verify_in` and `verify_after_merge` follow the
   legacy mirror, so read `owes` instead.

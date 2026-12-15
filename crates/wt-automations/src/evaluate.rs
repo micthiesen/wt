@@ -723,9 +723,6 @@ fn evaluate_row(
         | AutomationTrigger::StatusNeedsTesting
         | AutomationTrigger::StatusReady
         | AutomationTrigger::StatusVerified => {
-            if rule.run == VERIFIED_NOTE_RUN {
-                return evaluate_verified_note(rule, row);
-            }
             let wanted = status_trigger_state(trigger)?;
             let work = row.work.as_ref()?;
             if work.state != wanted || (wanted == WorkState::Ready && status_is_gated(work)) {
@@ -772,6 +769,7 @@ fn evaluate_row(
             }
             Some(fire)
         }
+        AutomationTrigger::StatusVerificationRecorded => evaluate_verified_note(rule, row),
         AutomationTrigger::StatusVerificationOverdue => {
             let work = row.work.as_ref()?;
             let overdue = wt_core::checks_overdue_with_days(
@@ -2629,7 +2627,7 @@ mod tests {
     fn a_verification_is_recorded_on_the_pull_request_once_per_verifying() {
         let rules = [rule(
             "note",
-            AutomationTrigger::StatusVerified,
+            AutomationTrigger::StatusVerificationRecorded,
             VERIFIED_NOTE_RUN,
         )];
         let context = AutomationEvalContext::default();

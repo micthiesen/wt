@@ -277,6 +277,9 @@ pub enum AutomationTrigger {
     StatusVerificationDue,
     #[serde(rename = "status.verification_overdue")]
     StatusVerificationOverdue,
+    /// A check was closed, or the work verified, with evidence.
+    #[serde(rename = "status.verification_recorded")]
+    StatusVerificationRecorded,
     #[serde(rename = "branch.advanced")]
     BranchAdvanced,
     #[serde(rename = "stage.deployed")]

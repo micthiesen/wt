@@ -446,7 +446,7 @@ fn invalid_automation_pairs_and_issue_status_contract_fail_closed() {
 }
 
 #[test]
-fn the_verified_note_builtin_is_one_rule_on_status_verified() {
+fn the_verified_note_builtin_is_one_rule_on_its_own_trigger() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     fs::create_dir_all(&home).unwrap();
@@ -455,14 +455,18 @@ fn the_verified_note_builtin_is_one_rule_on_status_verified() {
         text.push_str(rules);
         Config::from_raw(toml_value(&text), &options(root.path(), &home, &[]))
     };
-    let rule =
-        "\n[[automations]]\nid='note'\non='status.verified'\nrun='builtin:pr-verified-note'\n";
+    let rule = "\n[[automations]]\nid='note'\non='status.verification_recorded'\nrun='builtin:pr-verified-note'\n";
     let config = load(rule).unwrap();
     assert_eq!(config.automations[0].run, "builtin:pr-verified-note");
-    let error = load(&rule.replace("status.verified", "wt.merged"))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("run \"builtin:pr-verified-note\" requires on = \"status.verified\""));
+    // An older wt refuses a builtin it does not know on a trigger it does,
+    // and with it every command, so the pair is fixed in both directions.
+    for wrong in [
+        rule.replace("status.verification_recorded", "status.verified"),
+        rule.replace("builtin:pr-verified-note", "builtin:notify"),
+    ] {
+        let error = load(&wrong).unwrap_err().to_string();
+        assert!(error.contains("go together"), "{error}");
+    }
     let error = load(&format!("{rule}{}", rule.replace("'note'", "'again'")))
         .unwrap_err()
         .to_string();
@@ -492,6 +496,26 @@ fn an_unknown_trigger_skips_its_rule_with_a_warning_instead_of_rejecting_the_con
     assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
     assert!(config.warnings[0].contains("\"future\""));
     assert!(config.warnings[0].contains("status.from_a_newer_wt"));
+
+    // A builtin a newer wt added to a trigger this one knows is the same
+    // case; a misspelt action id is still an error.
+    let mut newer = minimal_config(root.path());
+    newer.push_str("\n[[automations]]\nid='later'\non='wt.merged'\nrun='builtin:from-a-newer-wt'\nnew_field=1\n");
+    let config = Config::from_raw(toml_value(&newer), &options(root.path(), &home, &[])).unwrap();
+    assert!(config.automations.is_empty());
+    assert!(
+        config.warnings[0].contains("\"later\"")
+            && config.warnings[0].contains("builtin:from-a-newer-wt"),
+        "{:?}",
+        config.warnings
+    );
+    let error = Config::from_raw(
+        toml_value(&newer.replace("builtin:from-a-newer-wt", "no-such-action")),
+        &options(root.path(), &home, &[]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("automations[0]"), "{error}");
 
     let mut missing = minimal_config(root.path());
     missing.push_str("\n[[automations]]\nid='blank'\nrun='builtin:notify'\n");
