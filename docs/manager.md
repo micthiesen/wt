@@ -150,7 +150,10 @@ sender:
   possibly submitted; it never sends it again.
 - A message queued behind a running turn is reported delivered as soon as the
   transcript records it as queued. If the person then stops that turn with
-  Esc, Claude Code drops what a mod queued, and wt does not send it again.
+  Esc, Claude Code removes what a mod queued and refuses a mod's prompts
+  until the person sends one. The mod keeps a removed message and submits it
+  again every 5 seconds until Claude Code takes it, so it runs after the
+  person's next prompt; it is lost only when the session ends first.
 - Text starting with `/` that does not name one of the session's commands is
   not given to the mod, whose API cannot submit it as text.
 - A message sent with `--steer` is marked `steer`, and the mod submits it

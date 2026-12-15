@@ -23,14 +23,18 @@ const HEARTBEAT_MS = 5000
 // Refusals that mean nothing was queued: after a Stop (Esc) Claude Code
 // refuses work a mod starts until the person types, and drops what a mod
 // had queued.
-const STOPPED = [
-  'the session was stopped and nobody has sent input since',
-  'was removed from the queue before it ran',
-]
+const REMOVED = 'was removed from the queue before it ran'
+const STOPPED = ['the session was stopped and nobody has sent input since', REMOVED]
+// A prompt removed from the queue had been recorded as queued, so wt has
+// already reported it delivered and nothing else will send it: it is held
+// here and submitted again at this interval until Claude Code takes it.
+const RETRY_MS = 5000
 
 let inbox = null
 let draining = false
 let lastBeat = 0
+let held = []
+let lastRetry = 0
 
 export function register(on) {
   on('session.start', async ($, e, next) => {
@@ -57,7 +61,15 @@ async function tick($) {
   if (draining) return
   draining = true
   try {
-    if ((await $.clock.now()) - lastBeat >= HEARTBEAT_MS) await beat($)
+    const now = await $.clock.now()
+    if (now - lastBeat >= HEARTBEAT_MS) await beat($)
+    if (held.length > 0 && now - lastRetry >= RETRY_MS) {
+      lastRetry = now
+      const again = held
+      held = []
+      // Not awaited, as in claim.
+      for (const one of again) void deliver($, one.id, one.message, true)
+    }
     const entries = await $.fs.list(inbox + '/new')
     const names = entries
       .filter((entry) => entry.kind === 'file' && entry.name.endsWith('.json'))
@@ -94,7 +106,7 @@ async function claim($, name) {
   void deliver($, id, message)
 }
 
-async function deliver($, id, message) {
+async function deliver($, id, message, again) {
   let result
   try {
     if (typeof message.command === 'string') {
@@ -116,6 +128,14 @@ async function deliver($, id, message) {
   } catch (err) {
     const why = reason(err)
     result = STOPPED.some((text) => why.includes(text)) ? { dropped: why } : { error: why }
+  }
+  // A first refusal after a Stop queued nothing and is wt's to send another
+  // way; once held, either refusal only means the person has not typed yet.
+  const refusal = typeof message.text === 'string' && typeof result.dropped === 'string' ? result.dropped : ''
+  if (again ? STOPPED.some((text) => refusal.includes(text)) : refusal.includes(REMOVED)) {
+    if (held.length === 0) lastRetry = await $.clock.now()
+    held.push({ id, message })
+    return
   }
   await answer($, id, result)
 }

@@ -12,14 +12,15 @@ session. Every prompt is a trivial one-word reply.
 Cases: a message to an idle session with a draft in its input box, a slash
 command, a message to a busy session, a message after Esc, one with the
 mod switched off (WT_INSPECT=off), a steering message taken into a
-running turn between its tool calls, and a restart onto an installed update
+running turn between its tool calls, a message that Esc removed from the
+queue and the mod submits again once the person types, and a restart onto an installed update
 (`restart_if_outdated`): refused while a terminal is attached or text sits
 unsent in the prompt box, then carrying a permission mode switched with
 Shift+Tab onto the new process and the worker protocol with it. The project allows `sleep` in Bash so the steering
 turn has a tool call to wait on. The restart case runs the two newest builds
 in ~/.local/share/claude/versions from clonefile copies in the scratch
 directory, put first on PATH, so the person's install is never changed.
-`--restart-only` runs that case alone.
+`--restart-only` runs that case alone, and `--delivery-only` the cases before it.
 
 The compact-close case (`--compact-close-only` alone) grows the
 conversation past 100K context tokens by having the session read files of
@@ -198,8 +199,12 @@ def main() -> None:
             protocol_case(send, step, tmux, screen, check, idle, records, env, cwd)
             print("All cases passed against a real Claude Code session.")
             return
+        if "--delivery-only" in sys.argv:
+            delivery_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env)
+            print("All cases passed against a real Claude Code session.")
+            return
         if "--restart-only" not in sys.argv:
-            six_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env)
+            delivery_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env)
             protocol_case(send, step, tmux, screen, check, idle, records, env, cwd)
         restart_case(send, step, tmux, screen, check, idle, registry, records, user_texts, base, example, env, home, scratch, socket)
         if "--restart-only" not in sys.argv:
@@ -212,7 +217,7 @@ def main() -> None:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def six_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env) -> None:
+def delivery_cases(send, step, tmux, screen, check, idle, registry, records, user_texts, inbox, env) -> None:
     print("Case 1: idle session with a draft")
     tmux("send-keys", "-t", "=smoke:", "-l", DRAFT)
     wait_for("the draft on screen", lambda: DRAFT in screen(), 10, screen)
@@ -306,6 +311,26 @@ def six_cases(send, step, tmux, screen, check, idle, registry, records, user_tex
     wait_for("the reply to the steering message", lambda: any("zeta" in text.lower() for text in replies()), 60, screen)
     check("the turn finished its tool call and answered both in one reply", "done" in replies()[-1].lower(), replies()[-2:])
     check("nothing was interrupted", not any("Request interrupted" in json.dumps(r) for r in records()[start:]), "")
+
+    print("Case 7: Esc with a message queued behind the turn")
+    send("Count from 1 to 200, one number per line.")
+    queued = "Reply with only the word eta."
+    outcome = send(queued)
+    check("queued behind the running turn and confirmed", outcome.get("transport") == "Mod" and outcome.get("delivered") is True, outcome)
+    tmux("send-keys", "-t", "=smoke:", "Escape")
+    wait_for("the stopped session to be idle", idle, 30, screen)
+    # Two of the mod's retries, each refused until the person types.
+    time.sleep(12)
+    check("Esc removed the queued prompt and the stopped session stays idle", queued not in user_texts() and idle(), user_texts()[-3:])
+    typed = "Reply with only the word theta."
+    tmux("send-keys", "-t", "=smoke:", "-l", typed)
+    tmux("send-keys", "-t", "=smoke:", "Enter")
+    wait_for("the person's prompt to run", lambda: typed in user_texts(), 60, screen)
+    wait_for("the removed prompt to be submitted again", lambda: queued in user_texts(), 120, screen)
+    wait_for("the turn to end", idle, 120, screen)
+    texts = user_texts()
+    check("it ran once, after the person's prompt", texts.count(queued) == 1 and texts.index(typed) < texts.index(queued), texts[-4:])
+
     leftovers = sorted(p.name for p in (inbox / "new").iterdir()) + sorted(p.name for p in (inbox / "cur").iterdir() if not p.name.endswith(".result"))
     check("no message is left in the inbox", not leftovers, leftovers)
 
