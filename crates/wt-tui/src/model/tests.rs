@@ -2325,6 +2325,38 @@ fn resolving_an_existing_worktree_does_not_move_it_into_the_create_section() {
 }
 
 #[test]
+fn shift_z_opens_the_verification_page_or_says_there_is_none() {
+    let model = |verification_url: Option<String>| Model {
+        board: std::sync::Arc::new(Board {
+            rows: vec![BoardRow {
+                key: "one".into(),
+                verification_url,
+                ..BoardRow::default()
+            }],
+            ..Board::default()
+        }),
+        selected: Some(0),
+        ..Model::default()
+    };
+    let z = || KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT);
+    assert_eq!(
+        model(Some("https://relay.example/page/7".into())).input(z(), 20),
+        InputResult::Action(UiAction::OpenUrl {
+            key: "one".into(),
+            kind: crate::UrlKind::Verification,
+        })
+    );
+    let mut missing = model(None);
+    assert_eq!(missing.input(z(), 20), InputResult::Draw);
+    assert!(
+        missing
+            .toast
+            .as_ref()
+            .is_some_and(|(text, _)| text.starts_with("no verification page"))
+    );
+}
+
+#[test]
 fn z_opens_the_recorded_guide_only_when_guides_are_enabled() {
     let model = |guides: bool, guide: Option<crate::GuideView>| Model {
         board: std::sync::Arc::new(Board {

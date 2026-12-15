@@ -593,3 +593,44 @@ fn a_pull_request_with_no_worktree_is_asked_about_until_it_closes() {
     );
     assert!(mirror.prs.is_empty());
 }
+
+#[test]
+fn a_page_is_a_plain_web_address_and_the_row_opens_the_one_that_owes() {
+    let said = answer(
+        r#"{"prs": [
+            {"pr": 1, "url": "https://relay.example/page/1"},
+            {"pr": 2, "url": "javascript:alert(1)"},
+            {"pr": 3, "url": "https://relay.example/a b"},
+            {"pr": 4}
+        ]}"#,
+    );
+    let urls: Vec<_> = said.prs.iter().map(|pr| pr.url.as_deref()).collect();
+    assert_eq!(
+        urls,
+        [Some("https://relay.example/page/1"), None, None, None]
+    );
+
+    let pr = |pr: u64, state: ProvidedState| ProvidedPr {
+        pr,
+        slug: Some("one".into()),
+        tracked: Some(true),
+        stage: ProvidedStage::Staging,
+        url: Some(format!("https://relay.example/page/{pr}")),
+        checks: vec![ProvidedCheck {
+            id: "c".into(),
+            state,
+            ..ProvidedCheck::default()
+        }],
+        ..ProvidedPr::default()
+    };
+    let row = |prs| RowProvided {
+        prs,
+        ..RowProvided::default()
+    };
+    // The pull request that still owes something, else the latest.
+    let owing = row(vec![pr(7, ProvidedState::Open), pr(9, ProvidedState::Done)]);
+    assert_eq!(owing.page(0), Some("https://relay.example/page/7"));
+    let settled = row(vec![pr(7, ProvidedState::Done), pr(9, ProvidedState::Done)]);
+    assert_eq!(settled.page(0), Some("https://relay.example/page/9"));
+    assert_eq!(row(Vec::new()).page(0), None);
+}

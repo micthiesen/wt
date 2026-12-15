@@ -217,6 +217,9 @@ pub struct ProvidedItem {
     pub fix: Option<String>,
     /// What went wrong, for a check recorded broken.
     pub note: Option<String>,
+    /// The provider's page for the pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl ProvidedItem {
@@ -590,6 +593,7 @@ pub fn owed_items(
             fail: None,
             fix: None,
             note: None,
+            url: entry.url.clone(),
         };
         let when = OwedWhen::Stage {
             stage,

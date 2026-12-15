@@ -435,6 +435,8 @@ pub enum UrlKind {
     DevServer,
     /// The change guide recorded with `wt guide`.
     Guide,
+    /// The verification provider's page for the row's pull request.
+    Verification,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

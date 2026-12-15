@@ -309,6 +309,7 @@ The command exits 0 and prints one JSON object:
       "tracked": true,
       "stage": "staging",
       "title": "Rotate the signing key",
+      "url": "https://relay.example/page/412",
       "checks": [
         {
           "id": "deploy-config",
@@ -340,6 +341,9 @@ The command exits 0 and prints one JSON object:
   the key out when the provider cannot list them: wt then goes on asking
   by number about a removed worktree's pull request while it has a check
   open.
+- `url` is optional: the provider's own page for the pull request. `Z`
+  on the board opens it for the row, and `wt owed --all` prints it for a
+  pull request with no worktree. Only an `http` or `https` address is kept.
 - `stage` is how far the pull request has got: `pending` (merged, not
   deployed), `staging` or `production`. Its checks are run on staging
   until it reaches production.

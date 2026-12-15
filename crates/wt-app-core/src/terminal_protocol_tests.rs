@@ -466,6 +466,7 @@ async fn a_populated_board_round_trips() {
         used: "3d ago".into(),
     }];
     board.session_full_permissions.insert("@box/one".into());
+    board.rows[0].verification_url = Some("https://relay.example/page/412".into());
     board.rows[0].owes[0].provided = Some(wt_board::ProvidedView {
         label: "relay #412 deploy-config".into(),
         by: wt_core::provided::ProvidedBy::Person,

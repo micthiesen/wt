@@ -15,7 +15,7 @@ vim file tree. A lowercase letter acts on the row under the cursor; its
 capital is the same verb at a wider scope or that verb's palette (`d` removes
 a worktree, `D` dissolves its section; `w` sets a row aside, `W` lists the
 rows set aside). `U`, `P`, `Q`, `H` and `T` open
-views and predate the rule, and `F` (notes) is not `f` writ large either. Frequent actions get one unshifted key; rare ones
+views and predate the rule, and `F` (notes) is not `f` writ large either; `Z` opens the verification page as `z` opens the change guide. Frequent actions get one unshifted key; rare ones
 live in a palette (`a` for the row, `;`, `M`), and any of them is found and
 run from `?`.
 One key per action, no aliases (`F12` stays beside `Enter` because it also

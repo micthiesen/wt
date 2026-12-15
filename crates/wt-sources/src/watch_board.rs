@@ -140,12 +140,14 @@ fn attach(
         // reads it: a gate is matched to its watch by its text.
         let record = wt_core::parse_work_status(&state["slugs"][&row.slug]["work"]);
         let landing = row_landing(row, separate_production);
+        let row_provided = wt_core::provided::row_provided(&provided, &row.slug, created_at);
+        row.verification_url = row_provided.page(clock.now_ms).map(str::to_owned);
         let items = wt_core::owed_items(
             record.as_ref(),
             &landing,
             &own,
             &wt_core::owed::row_due(&due_steps, &row.slug, created_at),
-            &wt_core::provided::row_provided(&provided, &row.slug, created_at),
+            &row_provided,
             clock.now_ms,
         );
         // A task that needed no code is over once asserted so, with nothing

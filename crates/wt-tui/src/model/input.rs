@@ -760,6 +760,7 @@ impl Model {
                     self.notify("change guides are not configured ([guides] enabled = true)")
                 }
             }
+            KeyCode::Char('Z') if !control => self.url_action(UrlKind::Verification),
             KeyCode::F(10) if shift => self.row_action(|key| UiAction::PrepareStopTerminal {
                 key,
                 target: SessionTarget::Shell,
@@ -959,6 +960,9 @@ impl Model {
                 .guide
                 .is_none()
                 .then_some("no change guide recorded (the agent records one with wt guide)"),
+            UrlKind::Verification => row.verification_url.is_none().then_some(
+                "no verification page (a [verification] provider gives one once the pull request has merged)",
+            ),
         };
         if let Some(missing) = missing {
             return self.notify(missing);

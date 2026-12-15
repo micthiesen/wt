@@ -692,6 +692,7 @@ pub async fn execute_with_shutdown(
                 UrlKind::PrimaryIssue => row.issue_url.as_deref(),
                 UrlKind::DevServer => row.dev_url.as_deref(),
                 UrlKind::Guide => row.guide.as_ref().map(|guide| guide.url.as_str()),
+                UrlKind::Verification => row.verification_url.as_deref(),
             }
             .context("no URL is available for this worktree")?;
             wt_app_core::editor::open_url(ctx, url).await?;

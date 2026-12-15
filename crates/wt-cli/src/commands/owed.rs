@@ -660,10 +660,15 @@ fn unowned_text(state: &Value, clock: LocalClock) -> String {
     let lines = items
         .iter()
         .map(|item| {
-            format!(
+            let mut line = format!(
                 "  {}",
                 item_line_from(item, "", clock, true, false, 2, &WorktreeIds::new())
-            )
+            );
+            // No row on the board opens this one's page.
+            if let Some(url) = item.provided.as_ref().and_then(|p| p.url.as_deref()) {
+                line.push_str(&format!("\n           page: {url}"));
+            }
+            line
         })
         .collect::<Vec<_>>();
     format!(

@@ -1499,6 +1499,10 @@ pub struct BoardRow {
     /// The change guide the worktree's agent recorded with `wt guide`.
     #[serde(default)]
     pub guide: Option<GuideView>,
+    /// The verification provider's page for the row's merged pull request,
+    /// where the provider gives one.
+    #[serde(default)]
+    pub verification_url: Option<String>,
     /// The branch was deleted from the remote.
     #[serde(default)]
     pub branch_gone: bool,

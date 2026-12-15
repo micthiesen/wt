@@ -221,6 +221,9 @@ pub struct ProvidedPr {
     pub stage: ProvidedStage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The provider's own page for this pull request, for a person to open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub checks: Vec<ProvidedCheck>,
 }
 
@@ -436,6 +439,7 @@ impl Provided {
                         tracked: Some(true),
                         stage: said.stage,
                         title: said.title.clone(),
+                        url: said.url.clone(),
                         checks: said.checks.clone(),
                         ..ProvidedPr::default()
                     });
@@ -459,6 +463,7 @@ impl Provided {
             if said.title.is_some() {
                 entry.title.clone_from(&said.title);
             }
+            entry.url.clone_from(&said.url);
             let kept = std::mem::take(&mut entry.checks);
             let own = |id: &str| kept.iter().find(|check| check.id == id);
             let mut checks: Vec<ProvidedCheck> = said
@@ -546,6 +551,16 @@ impl RowProvided {
     pub fn owes(&self, now_ms: i64) -> bool {
         self.prs.iter().any(|entry| entry.owes(now_ms))
     }
+
+    /// The provider's page to open for this worktree: that of a pull
+    /// request that still owes something, else of its latest one.
+    pub fn page(&self, now_ms: i64) -> Option<&str> {
+        let pages = || self.prs.iter().filter(|entry| entry.url.is_some());
+        pages()
+            .find(|entry| entry.owes(now_ms))
+            .or_else(|| pages().max_by_key(|entry| entry.pr))
+            .and_then(|entry| entry.url.as_deref())
+    }
 }
 
 /// What the mirror holds for the worktree `slug` created at `created_at`.
@@ -608,6 +623,7 @@ pub struct AnswerPr {
     pub tracked: bool,
     pub stage: ProvidedStage,
     pub title: Option<String>,
+    pub url: Option<String>,
     /// The user's own pull request.
     pub mine: bool,
     pub checks: Vec<ProvidedCheck>,
@@ -629,6 +645,8 @@ struct RawPr {
     stage: Option<String>,
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
     #[serde(default)]
     mine: bool,
     #[serde(default)]
@@ -680,6 +698,8 @@ fn line(text: Option<String>) -> Option<String> {
     text.map(|text| bounded(&sanitize_terminal_text(&text), MAX_LINE))
         .filter(|text| !text.is_empty())
 }
+
+const MAX_URL: usize = 2000;
 
 fn read_pr(raw: RawPr) -> Result<AnswerPr, String> {
     let at = format!("#{}", raw.pr);
@@ -760,6 +780,13 @@ fn read_pr(raw: RawPr) -> Result<AnswerPr, String> {
         tracked: raw.tracked,
         stage,
         title: line(raw.title),
+        // Opened in a browser as given: anything but a plain web address
+        // is left out, and the pull request then has no page.
+        url: raw.url.filter(|url| {
+            (url.starts_with("https://") || url.starts_with("http://"))
+                && url.len() <= MAX_URL
+                && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        }),
         mine: raw.mine,
         checks,
     })

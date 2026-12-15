@@ -32,6 +32,7 @@ pub(crate) const LINES: &[&str] = &[
     "  #                  Set the tracker id (empty clears)",
     "  s                  Open the dev server // browser url port localhost",
     "  z                  Open the change guide ([guides] enabled)",
+    "  Z                  Open the verification provider's page for the merged pull request ([verification]) // checks owed release",
     "  y                  Copy picker: b d p n i I r, j/k, y/Enter, 1-9 // clipboard yank branch path url",
     "  y on folded        Copy section name (n), slugs (s), branches (b), list (l)",
     "  t                  Rename the worktree title // name retitle label",
