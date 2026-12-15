@@ -1272,6 +1272,7 @@ mod tests {
             fire_keys: vec![],
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: Some("feature".into()),
             delete_branch_pr: Some(2451),
             branch_range: None,
@@ -1432,6 +1433,7 @@ mod tests {
             fire_keys: vec!["in-review-on-merge:merged:removed:3092".into()],
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1469,6 +1471,7 @@ mod tests {
             fire_keys: vec![],
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: Some(wt_automations::BranchRange {

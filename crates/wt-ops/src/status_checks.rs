@@ -36,6 +36,9 @@ pub fn assert_checks(
 ) {
     if next.is_terminal() {
         next.clear_checks();
+        if let Some(previous) = previous {
+            next.carry_proved(previous);
+        }
         return;
     }
     if let Some(previous) = previous {

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::{collections::BTreeSet, path::Path};
 use wt_automations::AutomationFire;
 use wt_core::{ChainMember, build_stack_index};
-use wt_github::{GithubClient, GithubOptions};
+use wt_github::{GithubClient, GithubError, GithubOptions};
 use wt_platform::process::{CommandSpec, ProcessRunner};
 use wt_stack::{RestackOptions, RestackOutcome, StackConfig, StackService, StateConfig};
 use wt_store::RepositoryIdentity;
@@ -50,6 +50,7 @@ async fn execute_inner(ctx: &AppContext, fire: &AutomationFire) -> Result<Builti
         "builtin:notify" => notify(ctx, fire).await,
         "builtin:close-issue" => close_issue(ctx, fire).await,
         "builtin:delete-branch" => delete_branch(ctx, fire).await,
+        wt_automations::VERIFIED_NOTE_RUN => pr_verified_note(ctx, fire).await,
         run => Ok(BuiltinExecution::Failed {
             message: format!("unknown automation builtin {run:?}"),
         }),
@@ -360,6 +361,67 @@ async fn close_issue(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinE
             )
         },
     })
+}
+
+/// Write the fire's verification into its pull request's description, as a
+/// section of its own that the next verification of the same stage replaces.
+async fn pr_verified_note(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecution> {
+    let Some(note) = &fire.verified_note else {
+        return Ok(BuiltinExecution::Completed {
+            message: "fire carried no verification; nothing to record".into(),
+        });
+    };
+    let (execution, wrote) =
+        record_verification(&github_client(ctx), note, &ctx.cancellation).await;
+    if wrote && let BuiltinExecution::Completed { message } = &execution {
+        attention(ctx, "info", &format!("auto {}: {message}", fire.rule.id)).await?;
+    }
+    Ok(execution)
+}
+
+/// [`pr_verified_note`] against GitHub, and whether the description changed.
+async fn record_verification(
+    client: &GithubClient,
+    note: &wt_automations::VerifiedNoteFire,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> (BuiltinExecution, bool) {
+    let (pr, heading) = (note.pr, note.verification.heading());
+    let body = match client.pull_request_body(pr, cancellation).await {
+        Ok(body) => body,
+        // Nothing was written, and a rate limit or an outage passes.
+        Err(error @ (GithubError::RateLimit { .. } | GithubError::Transient { .. })) => {
+            let reason = format!("cannot read #{pr} to record \"{heading}\": {error}");
+            let frozen = Default::default();
+            return (BuiltinExecution::Defer { reason, frozen }, false);
+        }
+        Err(error) => {
+            let message = format!("\"{heading}\" was not added to #{pr}: {error}");
+            return (BuiltinExecution::Failed { message }, false);
+        }
+    };
+    let written = note.verification.write_into(&body);
+    if written == body {
+        let message = format!("#{pr} already says \"{heading}\"");
+        return (BuiltinExecution::Completed { message }, false);
+    }
+    let result = client
+        .set_pull_request_body(pr, &written, cancellation)
+        .await;
+    if result.ok {
+        let message = format!("added \"{heading}\" to #{pr}");
+        return (BuiltinExecution::Completed { message }, true);
+    }
+    // A reply that never came is not permission to send again.
+    let message = format!(
+        "\"{heading}\" {} added to #{pr}: {}",
+        if result.ambiguous {
+            "may not have been"
+        } else {
+            "was not"
+        },
+        result.error.unwrap_or_default()
+    );
+    (BuiltinExecution::Failed { message }, false)
 }
 
 #[derive(Deserialize)]
@@ -863,6 +925,100 @@ mod tests {
     };
     use std::{path::Path, process::Command};
     use wt_platform::process::ProcessRunner;
+
+    /// A client whose gh answers a read with `reply` (a script) and keeps
+    /// the description a write sends in `written`.
+    fn description_client(dir: &Path, reply: &str) -> wt_github::GithubClient {
+        use std::os::unix::fs::PermissionsExt;
+        let gh = dir.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *PATCH*) for a in \"$@\"; do last=\"$a\"; done; printf '%s' \"${{last#body=}}\" > '{}'; exit 0;; esac\n{reply}\n",
+                dir.join("written").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        wt_github::GithubClient::new(
+            ProcessRunner::default(),
+            dir.to_owned(),
+            wt_github::GithubOptions {
+                base_branch: "main".into(),
+                reviewers_enabled: false,
+                ignored_checks: vec![],
+                review_bot_name: String::new(),
+                review_bot_login: String::new(),
+                review_bot_contexts: vec![],
+                review_bot_mode: wt_config::ReviewBotMode::Threads,
+                review_bot_summary_markers: vec![],
+                review_bot_pending_marker: None,
+                review_bot_gate: false,
+                repo_has_ci: false,
+            },
+        )
+        .with_gh_program(&gh)
+        .with_repository(wt_github::RepoSlug::parse("owner/repo").unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_verification_is_written_into_the_description_once_and_waits_out_a_rate_limit() {
+        use super::{BuiltinExecution, record_verification};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let note = wt_automations::VerifiedNoteFire {
+            pr: 7,
+            verification: wt_core::Verification {
+                stages: vec![wt_core::VerifyStage::Staging],
+                at: "2026-12-14T22:17:44.000Z".into(),
+                note: "Passed on staging; it's `fine` & $HOME stays text.".into(),
+            },
+        };
+        let reply = dir.join("reply");
+        let read = format!("cat '{}'", reply.display());
+        std::fs::write(&reply, r###"{"body":"## Summary\n\nText"}"###).unwrap();
+        let (execution, wrote) =
+            record_verification(&description_client(dir, &read), &note, &cancel).await;
+        assert_eq!(
+            (execution, wrote),
+            (
+                BuiltinExecution::Completed {
+                    message: "added \"Verified on staging\" to #7".into()
+                },
+                true
+            )
+        );
+        let written = std::fs::read_to_string(dir.join("written")).unwrap();
+        assert_eq!(
+            written,
+            format!("## Summary\n\nText\n\n{}", note.verification.section())
+        );
+
+        // The description already says so: nothing is sent.
+        std::fs::remove_file(dir.join("written")).unwrap();
+        std::fs::write(&reply, serde_json::json!({ "body": written }).to_string()).unwrap();
+        let (execution, wrote) =
+            record_verification(&description_client(dir, &read), &note, &cancel).await;
+        assert!(matches!(execution, BuiltinExecution::Completed { .. }) && !wrote);
+        assert!(!dir.join("written").exists());
+
+        let limited = "echo 'HTTP 403: You have exceeded a secondary rate limit.' >&2; exit 1";
+        let (execution, _) =
+            record_verification(&description_client(dir, limited), &note, &cancel).await;
+        assert!(
+            matches!(execution, BuiltinExecution::Defer { .. }),
+            "{execution:?}"
+        );
+        let gone = "echo 'gh: Not Found (HTTP 404)' >&2; exit 1";
+        let (execution, _) =
+            record_verification(&description_client(dir, gone), &note, &cancel).await;
+        assert!(
+            matches!(execution, BuiltinExecution::Failed { .. }),
+            "{execution:?}"
+        );
+        assert!(!dir.join("written").exists());
+    }
 
     fn git(cwd: &Path, args: &[&str]) -> String {
         let output = Command::new("git")

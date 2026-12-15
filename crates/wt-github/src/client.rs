@@ -962,6 +962,68 @@ impl GithubClient {
         )
         .await
     }
+    /// The description of pull request `number`, empty when it has none.
+    pub async fn pull_request_body(
+        &self,
+        number: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<String, GithubError> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            body: Option<String>,
+        }
+        let repo = self.repository(cancellation).await?;
+        let out = self
+            .run(
+                [
+                    "api".to_owned(),
+                    format!("repos/{}/pulls/{number}", repo.as_str()),
+                    "--jq".to_owned(),
+                    "{body}".to_owned(),
+                ],
+                cancellation,
+            )
+            .await?;
+        if !out.status.success() {
+            return Err(classify_output(&out));
+        }
+        let reply: Reply = serde_json::from_slice(&out.stdout).map_err(|e| {
+            GithubError::Protocol(format!("unparseable pull request #{number} reply: {e}"))
+        })?;
+        Ok(reply.body.unwrap_or_default())
+    }
+
+    /// Replace the description of pull request `number`, which a merged or
+    /// closed one takes too. The REST API has no conditional update: write
+    /// what was just read with [`Self::pull_request_body`], and an edit
+    /// someone makes between the two calls is lost.
+    pub async fn set_pull_request_body(
+        &self,
+        number: u64,
+        body: &str,
+        cancellation: &CancellationToken,
+    ) -> GhActionResult {
+        let repo = match self.repository(cancellation).await {
+            Ok(repo) => repo,
+            Err(e) => return GhActionResult::error(e.to_string()),
+        };
+        self.write(
+            [
+                "api".into(),
+                "--method".into(),
+                "PATCH".into(),
+                format!("repos/{}/pulls/{number}", repo.as_str()),
+                "--silent".into(),
+                // A raw field: gh sends the text as it is, whatever it
+                // starts with.
+                "--raw-field".into(),
+                format!("body={body}"),
+            ],
+            cancellation,
+        )
+        .await
+    }
+
     pub async fn delete_remote_branch(
         &self,
         branch: &str,
@@ -3191,6 +3253,54 @@ mod transport_tests {
         // A fresh client for the same checkout does not ask again.
         assert_eq!(client().repository(&cancel).await.unwrap(), first);
         assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_description_is_read_whole_and_written_as_given() {
+        let dir = tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let args = dir.path().join("args");
+        // Prints each argument on its own line, then answers the read.
+        let gh = fake_gh(
+            dir.path(),
+            "body",
+            &format!(
+                "for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\ncase \"$*\" in *PATCH*) exit 0;; esac\nprintf '%s' '{{\"body\":\"## Summary\\r\\n\\r\\nText\\n\"}}'",
+                args.display()
+            ),
+        );
+        let client = GithubClient::new(ProcessRunner::default(), dir.path().to_owned(), options())
+            .with_gh_program(gh)
+            .with_repository(RepoSlug::parse("owner/repo").unwrap());
+        assert_eq!(
+            client.pull_request_body(7, &cancel).await.unwrap(),
+            "## Summary\r\n\r\nText\n"
+        );
+        fs::remove_file(&args).unwrap();
+        let written = client
+            .set_pull_request_body(7, "@file is text\n\nsecond = line", &cancel)
+            .await;
+        assert!(written.ok, "{written:?}");
+        assert_eq!(
+            fs::read_to_string(&args).unwrap(),
+            "api\n--method\nPATCH\nrepos/owner/repo/pulls/7\n--silent\n--raw-field\nbody=@file is text\n\nsecond = line\n"
+        );
+
+        let none = GithubClient::new(ProcessRunner::default(), dir.path().to_owned(), options())
+            .with_gh_program(fake_gh(dir.path(), "none", "printf '%s' '{\"body\":null}'"))
+            .with_repository(RepoSlug::parse("owner/repo").unwrap());
+        assert_eq!(none.pull_request_body(7, &cancel).await.unwrap(), "");
+        let limited = GithubClient::new(ProcessRunner::default(), dir.path().to_owned(), options())
+            .with_gh_program(fake_gh(
+                dir.path(),
+                "limited",
+                "echo 'HTTP 403: You have exceeded a secondary rate limit.' >&2; exit 1",
+            ))
+            .with_repository(RepoSlug::parse("owner/repo").unwrap());
+        assert!(matches!(
+            limited.pull_request_body(7, &cancel).await,
+            Err(GithubError::RateLimit { .. })
+        ));
     }
 
     /// Only gh's explicit "no PR" answer proves absence; any other failure,

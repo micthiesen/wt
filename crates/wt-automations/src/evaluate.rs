@@ -5,7 +5,7 @@ use wt_core::{WorkState, watch::WatchAction};
 
 use crate::types::{
     ActionAudience, AutomationEvalContext, AutomationFire, AutomationRow, BranchRange, CheckFire,
-    FrozenPr, GuideOwner, McpEvent, WatchFire, status_is_gated, status_suffix,
+    FrozenPr, GuideOwner, McpEvent, VerifiedNoteFire, WatchFire, status_is_gated, status_suffix,
     status_trigger_state,
 };
 
@@ -14,6 +14,8 @@ pub use wt_config::{CHECK_RULE_ID, ORGANIZE_RULE_ID, WATCH_RULE_ID};
 pub const WATCH_RUN: &str = "builtin:watch";
 pub const CHECK_RUN: &str = "builtin:check";
 pub const ORGANIZE_RUN: &str = "builtin:organize";
+/// The run that records a verification in the pull request's description.
+pub const VERIFIED_NOTE_RUN: &str = "builtin:pr-verified-note";
 /// GitHub's answer about a merge armed more recently than this may predate
 /// the arming, so it is not yet evidence that the merge was dropped. It is
 /// the age up to which the sources still call GitHub data fresh.
@@ -401,6 +403,7 @@ fn evaluate_watches(
                 fire_keys: vec![wt_core::watch::action_key(&watch.id, *action)],
                 stack_id: None,
                 close_issue: None,
+                verified_note: None,
                 delete_branch: None,
                 delete_branch_pr: None,
                 branch_range: None,
@@ -720,6 +723,9 @@ fn evaluate_row(
         | AutomationTrigger::StatusNeedsTesting
         | AutomationTrigger::StatusReady
         | AutomationTrigger::StatusVerified => {
+            if rule.run == VERIFIED_NOTE_RUN {
+                return evaluate_verified_note(rule, row);
+            }
             let wanted = status_trigger_state(trigger)?;
             let work = row.work.as_ref()?;
             if work.state != wanted || (wanted == WorkState::Ready && status_is_gated(work)) {
@@ -887,6 +893,30 @@ pub fn finished_merge_arms(
         .collect()
 }
 
+/// A verification with evidence, for the row's pull request to record: the
+/// verified status, or the close of one stage's check while another is
+/// still owed, which leaves the status as it was. Keyed by when it was
+/// recorded, so verifying again writes again.
+fn evaluate_verified_note(rule: &AutomationDef, row: &AutomationRow) -> Option<AutomationFire> {
+    let verification = row.work.as_ref()?.last_verification()?;
+    // A row whose pull request has not been read yet fires once it has.
+    let pr = row.pr.as_ref()?.number;
+    let mut fire = single(
+        rule,
+        row,
+        format!("{}:verified:{}:{}", rule.id, row.slug, verification.at),
+        &format!(
+            "{}: recording it on #{pr}",
+            verification.heading().to_lowercase()
+        ),
+    );
+    // Nothing in the checkout is read, and the worktree is usually removed
+    // within moments of being verified.
+    fire.quiesce_slugs.clear();
+    fire.verified_note = Some(VerifiedNoteFire { pr, verification });
+    Some(fire)
+}
+
 fn evaluate_merged(
     rule: &AutomationDef,
     row: &AutomationRow,
@@ -953,6 +983,7 @@ fn evaluate_merged(
             fire_keys: keys.clone(),
             stack_id: None,
             close_issue: Some(issue),
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -976,6 +1007,7 @@ fn evaluate_merged(
             fire_keys: keys.clone(),
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: Some(row.branch.clone()),
             delete_branch_pr: row.pr.as_ref().map(|pr| pr.number),
             branch_range: None,
@@ -996,6 +1028,7 @@ fn evaluate_merged(
             fire_keys: keys,
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1147,6 +1180,7 @@ fn evaluate_stack(
             fire_keys: keys,
             stack_id: Some(stack_id.clone()),
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1180,6 +1214,7 @@ fn evaluate_branch(
         fire_keys: vec![format!("{}:branch:{}:{}", rule.id, branch, tip.now)],
         stack_id: None,
         close_issue: None,
+        verified_note: None,
         delete_branch: None,
         delete_branch_pr: None,
         branch_range: Some(BranchRange {
@@ -1223,6 +1258,7 @@ fn evaluate_stage(rule: &AutomationDef, context: &AutomationEvalContext) -> Opti
         )],
         stack_id: None,
         close_issue: None,
+        verified_note: None,
         delete_branch: None,
         delete_branch_pr: None,
         branch_range: Some(BranchRange {
@@ -1301,6 +1337,7 @@ fn evaluate_mcp(
             fire_keys: vec![mcp_fire_key(&rule.id, &event.event_id)],
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1563,6 +1600,7 @@ fn single(rule: &AutomationDef, row: &AutomationRow, key: String, detail: &str) 
         fire_keys: vec![key],
         stack_id: None,
         close_issue: None,
+        verified_note: None,
         delete_branch: None,
         delete_branch_pr: None,
         branch_range: None,
@@ -2585,6 +2623,67 @@ mod tests {
         // A run into the worktree's session still needs the worktree.
         assert_eq!(fires[1].quiesce_slugs, [row.slug.clone()]);
         assert!(fires[1].frozen_vars.is_none());
+    }
+
+    #[test]
+    fn a_verification_is_recorded_on_the_pull_request_once_per_verifying() {
+        let rules = [rule(
+            "note",
+            AutomationTrigger::StatusVerified,
+            VERIFIED_NOTE_RUN,
+        )];
+        let context = AutomationEvalContext::default();
+        let fires = |row: &AutomationRow| evaluate(&rules, std::slice::from_ref(row), &context);
+        let mut row = row();
+        row.pr.as_mut().unwrap().state = "MERGED".into();
+        let mut ready = WorkStatusRecord::new(WorkState::Ready, "2026-10-01T00:00:00Z");
+        ready.note = Some("ready to merge".into());
+        row.work = Some(ready.clone());
+        assert!(fires(&row).is_empty(), "nothing is verified yet");
+
+        // Staging's check closes while production's is still owed: the
+        // status stays ready, and the evidence is recorded all the same.
+        ready.set_proved(
+            &[VerifyStage::Staging],
+            "2026-10-02T00:00:00Z",
+            Some("saw the page"),
+        );
+        row.work = Some(ready);
+        let staged = fires(&row);
+        assert_eq!(staged.len(), 1);
+        assert_eq!(
+            staged[0].fire_keys,
+            ["note:verified:feature-1:2026-10-02T00:00:00Z"]
+        );
+        assert_eq!(staged[0].detail, "verified on staging: recording it on #42");
+        // It needs nothing from the checkout and outlives the worktree.
+        assert!(staged[0].quiesce_slugs.is_empty());
+        assert!(crate::is_frozen_external_fire(&staged[0]));
+        let note = staged[0].verified_note.as_ref().unwrap();
+        assert_eq!(note.pr, 42);
+        assert_eq!(note.verification.note, "saw the page");
+
+        // The verified status is a later verification with its own key.
+        let mut verified = WorkStatusRecord::new(WorkState::Verified, "2026-10-03T00:00:00Z");
+        verified.note = Some("logs are clean".into());
+        verified.set_proved(
+            &[VerifyStage::Production],
+            "2026-10-03T00:00:00Z",
+            Some("logs are clean"),
+        );
+        row.work = Some(verified);
+        let done = fires(&row);
+        assert_eq!(
+            done[0].fire_keys,
+            ["note:verified:feature-1:2026-10-03T00:00:00Z"]
+        );
+        let note = done[0].verified_note.as_ref().unwrap();
+        assert_eq!(note.verification.heading(), "Verified on production");
+        assert_eq!(note.verification.note, "logs are clean");
+
+        // With no pull request read there is no description to write to.
+        row.pr = None;
+        assert!(fires(&row).is_empty());
     }
 
     #[test]

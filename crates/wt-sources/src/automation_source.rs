@@ -2533,6 +2533,7 @@ mod tests {
             fire_keys: vec!["key".into()],
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,

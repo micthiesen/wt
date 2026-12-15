@@ -339,6 +339,15 @@ impl WorkStatusRecord {
         });
     }
 
+    /// Record that the checks in `stages` were closed at `at` on `evidence`;
+    /// see [`wt_core::WorkStatusRecord::set_proved`].
+    pub fn set_proved(&mut self, stages: &[VerifyStage], at: &str, evidence: Option<&str>) {
+        let own = self.state == "verified" && self.at == at;
+        let entry =
+            wt_core::proved_entry(stages, at, evidence, self.note.as_deref().filter(|_| own));
+        self.extra.insert(wt_core::PROVED.to_owned(), entry);
+    }
+
     /// The record as the pure rules in `wt_core` read it. `None` when a
     /// newer build wrote a state this one cannot name.
     pub fn to_core(&self) -> Option<wt_core::WorkStatusRecord> {

@@ -330,7 +330,19 @@ pub struct AutomationFire {
     /// persisted before checks were owed per stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<CheckFire>,
+    /// What a `builtin:pr-verified-note` fire writes, and to which pull
+    /// request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_note: Option<VerifiedNoteFire>,
     pub detail: String,
+}
+
+/// A verification and the pull request whose description records it, both
+/// as they stood when the rule fired.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VerifiedNoteFire {
+    pub pr: u64,
+    pub verification: wt_core::Verification,
 }
 
 impl AutomationFire {

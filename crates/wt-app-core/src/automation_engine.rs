@@ -2181,6 +2181,8 @@ fn breaker_exempt(fire: &AutomationFire, manager_run: bool) -> bool {
         || fire.rule.run == "builtin:notify"
         || fire.rule.run == "builtin:close-issue"
         || fire.rule.run == "builtin:delete-branch"
+        // Each verification is written once, keyed by when it was recorded.
+        || fire.verified_note.is_some()
         || fire.frozen_vars.is_some()
         || manager_run
 }
@@ -2760,6 +2762,7 @@ mod tests {
             "builtin:notify",
             "builtin:close-issue",
             "builtin:delete-branch",
+            wt_automations::VERIFIED_NOTE_RUN,
         ] {
             assert_eq!(class(run), CostClass::Light, "{run}");
         }

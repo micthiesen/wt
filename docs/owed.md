@@ -320,6 +320,15 @@ Sessions keep the build that started them for days and share the state.
   once. It forgets the record instead when the worktree is gone or the
   history shows the step closed, dropped or its wake cancelled, which is
   how an older build's `wt done` and `wt watch cancel` are honoured.
+- **What a close proved.** Closing checks with evidence writes `proved` on
+  the status record: when, which stages, and the evidence itself when the
+  close left another check owed, where the status and its note stay as they
+  were and the evidence was otherwise kept only cut short in the history.
+  A record holds its latest close; a status asserted afresh has none, except
+  `verified` said again over `verified`, which keeps the stages. Older
+  builds carry the key through an edit and do not read it.
+  [`builtin:pr-verified-note`](automations.md#built-in-runs) writes it to
+  the pull request.
 - **History** gains the `owed` event, unknown to older builds. No existing
   JSON key changed meaning: `verify_in` and `verify_after_merge` follow the
   legacy mirror, so read `owes` instead.

@@ -1100,6 +1100,10 @@ fn close_in(
         next = verified.clone();
         next.clear_checks();
     }
+    // A close that leaves a check owed keeps the status it had, so its
+    // evidence is kept beside it; either way the record says which stages.
+    let stages: Vec<VerifyStage> = closed.iter().map(|(stage, _)| *stage).collect();
+    next.set_proved(&stages, &verified.at, evidence);
     let written = write_work_status(state, slug, Some(&previous), Some(&next))?;
     let by = verified.by.as_deref();
     log.best_effort(|log| {

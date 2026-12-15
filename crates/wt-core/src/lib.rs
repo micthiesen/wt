@@ -16,6 +16,7 @@ pub mod session_state;
 mod stack_layout;
 mod stamp;
 mod time;
+mod verification;
 pub use time::{age, clock_time, clock_time_seconds, countdown, elapsed, parse_iso_millis};
 pub mod watch;
 mod work_status;
@@ -39,6 +40,7 @@ pub use owed::{
 pub use session_state::SessionState;
 pub use stack_layout::*;
 pub use stamp::*;
+pub use verification::{PROVED, Verification, proved_entry};
 pub use work_status::*;
 pub use worktree_event::*;
 pub use worktree_id::*;

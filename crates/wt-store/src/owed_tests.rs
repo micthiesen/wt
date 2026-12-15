@@ -396,6 +396,15 @@ fn verified_closes_what_is_due_and_only_the_last_check_changes_the_state() {
     );
     assert_eq!(work(&store)["state"], "ready");
     assert_eq!(work(&store)["verifyAfterMerge"], "watch the logs");
+    // The evidence of a close that verifies nothing yet is kept beside them.
+    assert_eq!(
+        record.to_core().unwrap().last_verification(),
+        Some(wt_core::Verification {
+            stages: vec![STAGING],
+            at: verified.at.clone(),
+            note: "saw the page".into(),
+        })
+    );
     // Nothing is due now, so the earliest open check closes: the last one.
     let ChecksClosed::Closed {
         remaining, record, ..
@@ -406,7 +415,16 @@ fn verified_closes_what_is_due_and_only_the_last_check_changes_the_state() {
         panic!("production was owed");
     };
     assert!(remaining.is_empty());
-    assert_eq!(*record, verified);
+    // The verified status as given, and the stage its close proved.
+    assert!(record.same_claim(&verified) && record.at == verified.at);
+    assert_eq!(
+        record.to_core().unwrap().last_verification(),
+        Some(wt_core::Verification {
+            stages: vec![PRODUCTION],
+            at: verified.at.clone(),
+            note: "logs are clean".into(),
+        })
+    );
     assert_eq!(work(&store)["state"], "verified");
     assert_eq!(work(&store)["checks"], json!({}));
     assert_eq!(

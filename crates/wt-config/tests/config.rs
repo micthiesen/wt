@@ -446,6 +446,30 @@ fn invalid_automation_pairs_and_issue_status_contract_fail_closed() {
 }
 
 #[test]
+fn the_verified_note_builtin_is_one_rule_on_status_verified() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let load = |rules: &str| {
+        let mut text = minimal_config(root.path());
+        text.push_str(rules);
+        Config::from_raw(toml_value(&text), &options(root.path(), &home, &[]))
+    };
+    let rule =
+        "\n[[automations]]\nid='note'\non='status.verified'\nrun='builtin:pr-verified-note'\n";
+    let config = load(rule).unwrap();
+    assert_eq!(config.automations[0].run, "builtin:pr-verified-note");
+    let error = load(&rule.replace("status.verified", "wt.merged"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("run \"builtin:pr-verified-note\" requires on = \"status.verified\""));
+    let error = load(&format!("{rule}{}", rule.replace("'note'", "'again'")))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("only one builtin:pr-verified-note rule is allowed"));
+}
+
+#[test]
 fn an_unknown_trigger_skips_its_rule_with_a_warning_instead_of_rejecting_the_config() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");

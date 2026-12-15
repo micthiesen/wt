@@ -668,6 +668,7 @@ mod tests {
             fire_keys: vec![wt_core::watch::action_key(&id, WatchAction::Unblock)],
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,

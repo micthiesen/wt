@@ -1361,6 +1361,7 @@ fn parse_automations(
         "builtin:notify",
         "builtin:close-issue",
         "builtin:delete-branch",
+        "builtin:pr-verified-note",
     ];
     let mut result: Vec<AutomationDef> = Vec::new();
     let mut ids = BTreeSet::new();
@@ -1464,6 +1465,20 @@ fn parse_automations(
             if result.iter().any(|a| a.run == input.run) {
                 errors.push(format!(
                     "{tag}: only one builtin:delete-branch rule is allowed"
+                ));
+                continue;
+            }
+        }
+        if input.run == "builtin:pr-verified-note" {
+            if on != AutomationTrigger::StatusVerified {
+                errors.push(format!(
+                    "{tag}: run \"builtin:pr-verified-note\" requires on = \"status.verified\""
+                ));
+                continue;
+            }
+            if result.iter().any(|a| a.run == input.run) {
+                errors.push(format!(
+                    "{tag}: only one builtin:pr-verified-note rule is allowed"
                 ));
                 continue;
             }

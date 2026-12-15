@@ -326,6 +326,7 @@ pub fn is_frozen_external_fire(fire: &AutomationFire) -> bool {
     fire.quiesce_slugs.is_empty()
         && (fire.close_issue.is_some()
             || fire.delete_branch.is_some()
+            || fire.verified_note.is_some()
             || fire.frozen_vars.is_some())
 }
 
@@ -350,6 +351,7 @@ mod tests {
             fire_keys: vec![key.into()],
             stack_id: None,
             close_issue: None,
+            verified_note: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
