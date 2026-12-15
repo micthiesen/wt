@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.61"
+date = "2026-12-15"
+title = "Notes left on a worktree reach its agent with its next prompt"
+highlights = [
+  "F opens a worktree's notes inbox: a adds a note, d d deletes one",
+  "Notes ride along with the agent's next prompt; nothing is started",
+]
+
+[[release]]
 version = "0.2.60"
 date = "2026-12-15"
 title = "Worktrees can be set aside for later, off the board"
