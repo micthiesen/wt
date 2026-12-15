@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.55"
+date = "2026-12-14"
+title = "A newer builtin no longer breaks sessions on an older wt"
+highlights = [
+  "builtin:pr-verified-note now runs on status.verification_recorded",
+  "An unknown builtin skips its rule with a warning, as an unknown trigger does",
+]
+
+[[release]]
 version = "0.2.54"
 date = "2026-12-14"
 title = "New checkouts skip the seed for pnpm's virtualStoreType: global"
