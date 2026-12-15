@@ -739,7 +739,7 @@ fn listing_json(watch: &Watch, ids: &WorktreeIds, clock: LocalClock, evaluating:
     json!({
         "id": watch.id,
         "slug": watch.slug,
-        "id": ids.get(&watch.slug),
+        "worktree_id": ids.get(&watch.slug),
         "by": watch.by,
         "created_at": iso(watch.created_at_ms),
         "when": watch.when.iter().map(|cond| {
@@ -1179,7 +1179,8 @@ mod tests {
             "aaaaaa  B4 one  set by B4 one, 1m ago\n  not yet  05:00PM (04:00PM UTC)\n  holds    merged\n  not evaluated yet #7 in production (the wt engine evaluates watches)\n  not evaluated yet PR checks green (the wt engine evaluates watches)\n  then: clear the gate \"the release\"\n  then: wake the session: Run the smoke test."
         );
         let listed = listing_json(&watch, &ids, clock, true);
-        assert_eq!(listed["id"], "B4");
+        assert_eq!(listed["id"], "aaaaaa");
+        assert_eq!(listed["worktree_id"], "B4");
         // A condition prints as it can be typed back, without a # for a
         // shell to take as a comment.
         assert_eq!(listed["when"][2]["arg"], "pr:7:production");

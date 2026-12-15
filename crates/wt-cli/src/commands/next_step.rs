@@ -306,6 +306,7 @@ mod tests {
             unconfirmed: false,
             due_at_ms: None,
             next_at_ms: None,
+            problem: None,
             provided: None,
         }
     }

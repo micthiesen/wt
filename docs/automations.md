@@ -172,8 +172,13 @@ its own process and without storing a watch, so it never reaches this engine.
   request merged at the removed head or at a head it was a copy of, else
   `landingCommitOid` when Git alone proves it because the base contains the
   head. A landing proven only by matching patches names neither, so the landing reads but cannot be followed to a stage. A
-  condition that can no longer hold (removed without merging, or a state
-  only a live worktree has) is reported as the watch's error in `wt watch`.
+  worktree removed before its work merged, whose record names a pull
+  request, is followed through that pull request: the condition becomes
+  `pr:<n>:merged`, `:staging` or `:production`. A
+  condition that can no longer hold (removed without merging and with no
+  pull request, or a state only a live worktree has) is reported as the
+  watch's error in `wt watch`, and as `problem:` under the item in
+  `wt owed` (`problem` in its JSON).
 
 In the queue (`Q`, `wt automations`) a watch fire shows as rule `watch` with
 the action and what held as its detail.

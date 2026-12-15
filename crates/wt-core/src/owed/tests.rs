@@ -546,3 +546,24 @@ fn an_instant_and_a_countdown_read_in_the_fewest_words() {
         assert_eq!(countdown(ms), expected);
     }
 }
+
+#[test]
+fn a_step_whose_watch_cannot_hold_says_why() {
+    let mut stuck = wake("gone22", &["wt:other:production"], "retire the flag");
+    stuck.last_error = Some("other was removed without merging".into());
+    let waiting = wake("fine22", &["17:00"], "look at the queue");
+    let items = owed_items(None, &Landing::NONE, &[stuck, waiting], &[], NOON);
+    let problem = |id: &str| {
+        items
+            .iter()
+            .find(|item| item.id.as_deref() == Some(id))
+            .unwrap()
+            .problem
+            .clone()
+    };
+    assert_eq!(
+        problem("gone22").as_deref(),
+        Some("other was removed without merging")
+    );
+    assert_eq!(problem("fine22"), None);
+}

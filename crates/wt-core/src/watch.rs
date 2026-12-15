@@ -1496,7 +1496,7 @@ pub fn probe_failing_prefix(stage: VerifyStage) -> String {
 pub fn removed_unmerged(slug: &str, pr: Option<u64>) -> String {
     match pr {
         Some(number) => format!(
-            "{slug} was removed before its work merged; to wait for its pull request use pr:{number}:merged"
+            "{slug} was removed before its work merged; this follows its pull request #{number}"
         ),
         None => format!(
             "{slug} was removed without merging, so this cannot hold unless a worktree named {slug} is created again and merges"
@@ -1536,8 +1536,12 @@ pub fn never_holds(cond: &WatchCondition, facts: &WatchFacts) -> Option<String> 
             )
         });
     }
+    if follows_landing && facts.removed_prs.contains_key(slug) {
+        // Its pull request may still merge: the condition follows that.
+        return None;
+    }
     Some(if follows_landing {
-        removed_unmerged(slug, facts.removed_prs.get(slug).copied())
+        removed_unmerged(slug, None)
     } else {
         format!(
             "{slug} was removed and can no longer become {}",
@@ -1894,7 +1898,27 @@ fn observe(
         },
         Condition::Worktree { slug, state } => match facts.rows.get(&slug) {
             None => no_data(&slug),
-            Some(row) if !row.exists => observe_removed(&slug, state, row, next, facts, commit),
+            Some(row) if !row.exists => {
+                // Removed before its work merged, with a pull request on
+                // record: nothing is left of the worktree to say it landed,
+                // so the pull request is asked from here on.
+                let goal = match state {
+                    RowState::Merged => Some(PrGoal::Merged),
+                    RowState::Staging => Some(PrGoal::Reached(VerifyStage::Staging)),
+                    RowState::Production => Some(PrGoal::Reached(VerifyStage::Production)),
+                    _ => None,
+                };
+                if let (Some(goal), Some(false), Some(number), false) =
+                    (goal, row.merged, facts.removed_prs.get(&slug), next.latched)
+                {
+                    next.cond = Condition::Pr {
+                        number: *number,
+                        goal,
+                    };
+                    return observe(watch, next, facts, now_ms, error);
+                }
+                observe_removed(&slug, state, row, next, facts, commit)
+            }
             Some(row) => Truth::known(row.get(state), || {
                 format!("not known whether {slug} is {}", state.as_str())
             }),

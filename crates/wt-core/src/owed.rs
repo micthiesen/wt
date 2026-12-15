@@ -346,6 +346,11 @@ pub struct OwedItem {
     /// that all hold and are waiting out a delay.
     #[serde(default)]
     pub next_at_ms: Option<i64>,
+    /// Why what the item waits for cannot be told or can no longer
+    /// happen, as its watch last recorded. Nothing will end the wait by
+    /// itself while this stands.
+    #[serde(default)]
+    pub problem: Option<String>,
     /// Set for a verification provider's check.
     #[serde(default)]
     pub provided: Option<ProvidedItem>,
@@ -528,6 +533,7 @@ pub fn owed_items(
         unconfirmed: false,
         due_at_ms: None,
         next_at_ms: None,
+        problem: None,
         provided: None,
     };
     let mut items = Vec::new();
@@ -678,6 +684,7 @@ pub fn owed_items(
         );
         owed.id = watch.map(|watch| watch.id.clone());
         owed.next_at_ms = watch.and_then(|watch| known_at_ms(&watch.when));
+        owed.problem = watch.and_then(|watch| watch.last_error.clone());
         items.push(owed);
     }
     for watch in watches {
@@ -702,6 +709,7 @@ pub fn owed_items(
         owed.by = Some(watch.by.clone());
         owed.before_release = watch.before_release();
         owed.next_at_ms = known_at_ms(&watch.when);
+        owed.problem.clone_from(&watch.last_error);
         let times = watch.when.iter().map(|cond| match cond.cond {
             Condition::At { at_ms } => Some(at_ms),
             _ => None,

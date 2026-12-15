@@ -1129,14 +1129,29 @@ mod tests {
             );
             wt_core::watch::never_holds(&waiting.when[0], &known).unwrap()
         };
-        let with_pr = "two was removed before its work merged; to wait for its pull request use pr:3806:merged";
-        assert_eq!(error("wt:two:merged"), with_pr);
-        assert_eq!(error("wt:two:production"), with_pr);
-        // The warning when the watch is set says the same.
-        assert_eq!(
-            wt_core::watch::removed_unmerged("two", removed.pr("two")),
-            with_pr
-        );
+        // Its pull request may still merge, and nothing is left of the
+        // worktree to say so: the condition becomes one on the pull request,
+        // with no problem to report.
+        for (arg, followed) in [
+            ("wt:two:merged", "pr:3806:merged"),
+            ("wt:two:production", "pr:3806:production"),
+        ] {
+            let waiting = watch("aaaaaa", "one", &[arg]);
+            let known = facts(
+                std::slice::from_ref(&waiting),
+                &live,
+                true,
+                &BTreeMap::new(),
+                &Externals::default(),
+                &removed,
+            );
+            assert_eq!(wt_core::watch::never_holds(&waiting.when[0], &known), None);
+            let stamped = stamps(std::slice::from_ref(&waiting), &known, NOON);
+            let mut judged = waiting.clone();
+            stamped[0].apply(&mut judged);
+            assert_eq!(judged.when[0].to_arg(0), followed);
+            assert_eq!(wt_core::watch::needs([&judged]).prs, [3806].into());
+        }
         // No pull request on the record: nothing else to watch.
         assert_eq!(
             error("wt:three:merged"),

@@ -112,6 +112,9 @@ pub(crate) fn owes_json(items: &[OwedItem], clock: LocalClock) -> Value {
                 "overdue": item.overdue,
                 "due_at": item.due_at_ms.and_then(iso),
             });
+            if let Some(problem) = &item.problem {
+                entry["problem"] = json!(problem);
+            }
             // A verification provider's check: who keeps its result, and
             // the commands that record one. Absent on wt's own items.
             if let Some(provided) = &item.provided {
@@ -246,6 +249,12 @@ fn item_line_from(
     }
     if item.unconfirmed {
         line.push_str(" · wake sent, delivery not confirmed");
+    }
+    if let Some(problem) = &item.problem {
+        line.push_str(&format!(
+            "{under}problem: {}",
+            wt_core::sanitize_terminal_text(problem)
+        ));
     }
     if let Some(by) = item.by.as_deref().filter(|by| *by != slug) {
         line.push_str(&format!(" · by {by}"));
