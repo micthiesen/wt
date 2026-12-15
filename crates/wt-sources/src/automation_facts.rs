@@ -259,6 +259,7 @@ pub async fn prepare(
     let stacks = build_stack_index(&members, &ctx.config.branch.base);
     let mut rows = Vec::with_capacity(records.len());
     let mut watch_rows = BTreeMap::new();
+    let head_askers = wt_core::watch::head_askers(&wt_store::stored_watches(state));
     let mut quiescence = BTreeMap::new();
     let global_pause = wt_store::stored_global_pause(state);
     let mut paused_slugs = BTreeSet::new();
@@ -392,6 +393,8 @@ pub async fn prepare(
                 queue: github.merge_queue.get(&branch),
                 queue_complete: github.merge_queue_complete,
                 merge_arm: serde_json::from_value(stored["mergeArm"].clone()).ok(),
+                read_before_push: head_askers.contains(&slug)
+                    && read_before_push(ctx, record, known_pr).await,
                 now_ms,
                 lifecycle: gathered,
                 separate_production: ctx.config.branch.separate_production(),
@@ -641,10 +644,46 @@ pub(crate) struct WatchRowInput<'a> {
     pub queue: Option<&'a wt_github::MergeQueueEntry>,
     pub queue_complete: bool,
     pub merge_arm: Option<wt_core::MergeArm>,
+    /// The read of `pr` is from before the branch's last push
+    /// ([`read_before_push`]).
+    pub read_before_push: bool,
     pub now_ms: i64,
     /// `None` when no landing evidence was gathered for the row.
     pub lifecycle: Option<LifecycleFacts>,
     pub separate_production: bool,
+}
+
+/// Whether `pr` was read before the branch was last pushed: its head is one
+/// `origin/<branch>` has since moved on from in this clone. Checks and a
+/// review on that head say nothing of the head that replaced it, which
+/// GitHub may not have started on. Git is asked only when the pull
+/// request's head is not the checkout's.
+pub(crate) async fn read_before_push(
+    ctx: &AppContext,
+    record: &WorktreeRecord,
+    pr: Option<&wt_github::PullRequest>,
+) -> bool {
+    let Some(seen) = pr
+        .filter(|pr| pr.state == "OPEN")
+        .and_then(|pr| pr.head_ref_oid.as_deref())
+        .filter(|oid| !oid.is_empty())
+    else {
+        return false;
+    };
+    if record.head_sha.as_deref() == Some(seen) || record.target.branch.is_empty() {
+        return false;
+    }
+    let path = std::path::Path::new(&record.target.path);
+    wt_vcs::origin_moved_past(&record.target.branch, seen, |args| async move {
+        let output = wt_ops::commands::resolve::run_git(ctx, path, args)
+            .await
+            .ok()?;
+        Some(wt_vcs::GitRead {
+            code: output.status.code(),
+            stdout: output.stdout_text(),
+        })
+    })
+    .await
 }
 
 /// One live worktree as watches see it, from the same landing the
@@ -652,6 +691,8 @@ pub(crate) struct WatchRowInput<'a> {
 /// and a fresh GitHub read of the branch, and is otherwise unknown.
 pub(crate) fn watch_row(input: WatchRowInput<'_>) -> wt_core::watch::RowFacts {
     let open = input.pr.filter(|pr| pr.state == "OPEN");
+    // What the read says of the head: nothing, once that head was replaced.
+    let head = open.filter(|_| !input.read_before_push);
     let evicted = match (open, &input.merge_arm) {
         (Some(_), _)
             if input
@@ -692,11 +733,9 @@ pub(crate) fn watch_row(input: WatchRowInput<'_>) -> wt_core::watch::RowFacts {
         ready: Some(input.work.is_some_and(|work| {
             work.state == wt_core::WorkState::Ready && !wt_automations::status_is_gated(work)
         })),
-        green: input.pr_read.then(|| {
-            input
-                .pr
-                .is_some_and(|pr| pr.state == "OPEN" && pr.checks == wt_github::PrChecks::Pass)
-        }),
+        green: input
+            .pr_read
+            .then(|| head.is_some_and(|pr| pr.checks == PrChecks::Pass)),
         verified: Some(
             input
                 .work
@@ -707,10 +746,10 @@ pub(crate) fn watch_row(input: WatchRowInput<'_>) -> wt_core::watch::RowFacts {
             .then(|| input.pr.is_some_and(|pr| pr.state == "CLOSED")),
         settled: input
             .pr_read
-            .then(|| open.is_some_and(|pr| matches!(pr.checks, PrChecks::Pass | PrChecks::Fail))),
+            .then(|| head.is_some_and(|pr| matches!(pr.checks, PrChecks::Pass | PrChecks::Fail))),
         // A verdict on an older head is not a review of this one.
         reviewed: input.pr_read.then(|| {
-            open.and_then(|pr| pr.review_bot.as_ref())
+            head.and_then(|pr| pr.review_bot.as_ref())
                 .is_some_and(|bot| {
                     matches!(bot.state.as_str(), "clean" | "unresolved") && bot.stale != Some(true)
                 })
@@ -1158,6 +1197,68 @@ mod tests {
         Persistence, RefreshPolicy, SourceSnapshot, SourceSpec, TaskScope, leaf_channel,
     };
 
+    /// In a real clone: a read holding the head a push replaced, by new
+    /// commits or by a rewritten branch, is from before that push.
+    #[tokio::test]
+    async fn a_read_of_the_head_a_push_replaced_is_from_before_the_push() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        fixture.add_empty_origin().await;
+        let one = || async {
+            ctx.repository
+                .inventory(&ctx.cancellation)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|record| record.target.slug() == "one")
+                .unwrap()
+        };
+        let path = std::path::PathBuf::from(&one().await.target.path);
+        let at = |args: &[&str]| wt_app_core::test_support::git_at(&path, args);
+        let push = || at(&["push", "-f", "origin", "HEAD:refs/heads/feature/one"]);
+        let commit = |args: &[&str]| {
+            at(&[&["commit", "--allow-empty"], args].concat());
+            at(&["rev-parse", "HEAD"])
+        };
+        let read = |state: &str, head: &str| {
+            serde_json::from_value::<wt_github::PullRequest>(serde_json::json!({
+                "number": 7, "url": "https://github.com/o/r/pull/7",
+                "headRefName": "feature/one", "headRefOid": head, "baseRefName": "main",
+                "title": "A PR", "isDraft": false, "state": state, "checks": "pass",
+                "failedChecks": [], "review": "pending", "reviewRequests": 0,
+                "requestedReviewers": [], "comments": [], "unresolvedThreads": 0,
+                "unresolvedThreadsTotal": 0, "reviewBot": null, "autoMerge": null,
+            }))
+            .unwrap()
+        };
+        let before = |state: &'static str, head: String| async move {
+            read_before_push(ctx, &one().await, Some(&read(state, &head))).await
+        };
+
+        let first = commit(&["-m", "first"]);
+        push();
+        assert!(!before("OPEN", first.clone()).await);
+        // Committed and not pushed: the read's head is still origin's.
+        let second = commit(&["-m", "second"]);
+        assert!(!before("OPEN", first.clone()).await);
+        push();
+        assert!(before("OPEN", first.clone()).await);
+        assert!(!before("OPEN", second.clone()).await);
+        // A rewritten branch leaves the head it replaced behind too.
+        let third = commit(&["--amend", "-m", "third"]);
+        push();
+        assert!(before("OPEN", second.clone()).await);
+        assert!(!before("OPEN", third).await);
+        // A head this clone never had is origin ahead of it, and a pull
+        // request that is not open has no head to wait on.
+        assert!(!before("OPEN", "f".repeat(40)).await);
+        assert!(!before("MERGED", second).await);
+        assert!(!read_before_push(ctx, &one().await, None).await);
+        fixture.close().await.unwrap();
+    }
+
     #[test]
     fn a_rows_pull_request_says_whether_it_settled_was_reviewed_or_was_evicted() {
         const ARMED: i64 = 1_000_000;
@@ -1205,6 +1306,7 @@ mod tests {
                 queue,
                 queue_complete,
                 merge_arm,
+                read_before_push: false,
                 now_ms: ARMED + wt_automations::MERGE_ARM_GRACE_MS,
                 lifecycle: None,
                 separate_production: false,
@@ -1227,6 +1329,25 @@ mod tests {
         assert_eq!(
             row(Some(&stale), true, None, true, None),
             (Some(true), Some(false), Some(false))
+        );
+        // A read from before the last push is of the head it replaced.
+        let passed = pr("OPEN", "pass", bot("clean", None), false);
+        let before_push = watch_row(WatchRowInput {
+            created_at: None,
+            work: None,
+            pr: Some(&passed),
+            pr_read: true,
+            queue: None,
+            queue_complete: true,
+            merge_arm: None,
+            read_before_push: true,
+            now_ms: ARMED,
+            lifecycle: None,
+            separate_production: false,
+        });
+        assert_eq!(
+            (before_push.green, before_push.settled, before_push.reviewed),
+            (Some(false), Some(false), Some(false))
         );
 
         // Evicted: armed and seen armed, now neither queued nor auto-merging.

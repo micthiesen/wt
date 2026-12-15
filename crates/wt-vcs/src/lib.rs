@@ -25,4 +25,4 @@ pub use repository::{
     operation_in_progress, stack_parent_refs,
 };
 pub use status::GitStatus;
-pub use unpushed::{origin_base_refs, unpushed_beyond};
+pub use unpushed::{origin_base_refs, origin_moved_past, unpushed_beyond};

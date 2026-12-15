@@ -1649,6 +1649,29 @@ pub fn needs<'a>(watches: impl IntoIterator<Item = &'a Watch>) -> Needs {
     needs
 }
 
+/// The worktrees an unmet condition asks about the head of their pull
+/// request (`green`, `settled`, `reviewed`): what a read made before the
+/// branch's last push answers for the head that push replaced.
+pub fn head_askers<'a>(watches: impl IntoIterator<Item = &'a Watch>) -> BTreeSet<String> {
+    let mut slugs = BTreeSet::new();
+    for watch in watches {
+        for cond in watch.when.iter().filter(|cond| !cond.latched) {
+            let (slug, state) = match &cond.cond {
+                Condition::Own(state) => (&watch.slug, *state),
+                Condition::Worktree { slug, state } => (slug, *state),
+                _ => continue,
+            };
+            if matches!(
+                state,
+                RowState::Green | RowState::Settled | RowState::Reviewed
+            ) {
+                slugs.insert(slug.clone());
+            }
+        }
+    }
+    slugs
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Truth {
     Holds,

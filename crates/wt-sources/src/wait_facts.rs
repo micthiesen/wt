@@ -32,7 +32,7 @@ use wt_github::{GithubClient, GithubData, GithubOptions};
 use wt_platform::lock::FileLock;
 
 use crate::{
-    automation_facts::{WatchRowInput, watch_row},
+    automation_facts::{WatchRowInput, read_before_push, watch_row},
     watch_facts::{PR_INTERVAL, epoch_ms},
 };
 
@@ -847,6 +847,7 @@ impl RowReader {
                 unheld.push(arm_key(slug, &arm));
             }
         }
+        let head_askers = wt_core::watch::head_askers(watches);
         let dropped = match fetch_started_ms {
             Some(fetch_ms) if !held.is_empty() || !unheld.is_empty() => {
                 settle_unheld(ctx, &held, &unheld, fetch_ms).await
@@ -912,6 +913,8 @@ impl RowReader {
                     pr_read: github.is_some() && data.covered_branches.contains(branch),
                     queue,
                     queue_complete: data.merge_queue_complete,
+                    read_before_push: head_askers.contains(slug)
+                        && read_before_push(ctx, record, pr).await,
                     merge_arm,
                     now_ms: read_started_ms,
                     lifecycle: lifecycle.get(slug).copied().map(|mut lifecycle| {
@@ -1730,6 +1733,64 @@ mod tests {
         );
         let read = reader.read(ctx, &watches).await.unwrap();
         assert!(!read.rows.contains_key("two"));
+        fixture.close().await.unwrap();
+    }
+
+    /// The case reported: `wt wait reviewed settled` seconds after a push,
+    /// answered from the read made before it.
+    #[tokio::test]
+    async fn a_read_from_before_a_push_does_not_answer_for_the_pushed_head() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        fixture.add_empty_origin().await;
+        let path = ctx
+            .repository
+            .inventory(&ctx.cancellation)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|record| record.target.slug() == "one")
+            .map(|record| PathBuf::from(&record.target.path))
+            .unwrap();
+        let git = |args: &[&str]| wt_app_core::test_support::git_at(&path, args);
+        let push = |message: &str| {
+            git(&["commit", "--allow-empty", "-m", message]);
+            git(&["push", "origin", "HEAD:refs/heads/feature/one"]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let read_of = |head: &str| {
+            let pr: wt_github::PullRequest = serde_json::from_value(serde_json::json!({
+                "number": 1, "url": "https://example.invalid/pull/1",
+                "headRefName": "feature/one", "headRefOid": head,
+                "baseRefName": "main", "mergeCommitOid": null,
+                "title": "T", "isDraft": false, "state": "OPEN",
+                "checks": "pass", "failedChecks": [], "review": "none",
+                "reviewRequests": 0, "requestedReviewers": [],
+                "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0,
+                "reviewBot": {"state": "clean", "unresolved": 0, "stale": false}
+            }))
+            .unwrap();
+            let mut data = GithubData::default();
+            data.prs.insert("feature/one".into(), pr);
+            data.covered_branches.insert("feature/one".into());
+            data
+        };
+        let watches = [watch("one", &["settled", "reviewed", "green"])];
+        let answers = || async {
+            let read = RowReader::default().read(ctx, &watches).await.unwrap();
+            let row = &read.rows["one"];
+            (row.settled, row.reviewed, row.green)
+        };
+        let now = epoch_ms();
+        let first = push("first");
+        record_read(ctx, &read_of(&first), now - 2_000).await;
+        assert_eq!(answers().await, (Some(true), Some(true), Some(true)));
+        let second = push("second");
+        assert_eq!(answers().await, (Some(false), Some(false), Some(false)));
+        record_read(ctx, &read_of(&second), now - 1_000).await;
+        assert_eq!(answers().await, (Some(true), Some(true), Some(true)));
         fixture.close().await.unwrap();
     }
 

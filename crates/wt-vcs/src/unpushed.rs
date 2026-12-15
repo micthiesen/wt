@@ -87,9 +87,57 @@ where
     Some(own.filter(|count| *count > 0).unwrap_or(plain_count))
 }
 
+/// Whether `origin/<branch>`, as this clone last pushed or fetched it, has
+/// moved on from `seen`: the ref's reflog names `seen` as an earlier value,
+/// which a push of a rebased or amended branch leaves there too. A commit
+/// the ref was never at is origin ahead of this clone, not behind it, and
+/// reads false, as does a ref with no reflog and every failed read.
+pub async fn origin_moved_past<F, Fut>(branch: &str, seen: &str, run: F) -> bool
+where
+    F: Fn(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Option<GitRead>>,
+{
+    let read = run(vec![
+        "reflog".into(),
+        "show".into(),
+        "--format=%H".into(),
+        "-n".into(),
+        "200".into(),
+        format!("refs/remotes/origin/{branch}"),
+        "--".into(),
+    ])
+    .await;
+    let Some(read) = read.filter(|read| read.code == Some(0)) else {
+        return false;
+    };
+    let mut values = read.stdout.lines().map(str::trim);
+    values.next().is_some_and(|tip| tip != seen) && values.any(|value| value == seen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn origin_moved_past_only_a_head_its_ref_was_at_before() {
+        let reflog = |stdout: &'static str, code: i32| {
+            move |args: Vec<String>| async move {
+                assert_eq!(args[5], "refs/remotes/origin/feature/one");
+                reply(code, stdout)
+            }
+        };
+        let pushed = reflog("new\nold\nfirst\n", 0);
+        assert!(origin_moved_past("feature/one", "old", &pushed).await);
+        assert!(origin_moved_past("feature/one", "first", &pushed).await);
+        // The head origin has here, and one this clone never had.
+        assert!(!origin_moved_past("feature/one", "new", &pushed).await);
+        assert!(!origin_moved_past("feature/one", "elsewhere", &pushed).await);
+        // Pushed back to where it was: the newest value decides.
+        assert!(!origin_moved_past("feature/one", "a", reflog("a\nb\na\n", 0)).await);
+        // No reflog, or no such ref.
+        assert!(!origin_moved_past("feature/one", "old", reflog("", 0)).await);
+        assert!(!origin_moved_past("feature/one", "old", reflog("", 128)).await);
+    }
 
     #[test]
     fn origin_copies_of_the_recorded_base_and_trunk_only() {
