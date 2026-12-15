@@ -320,6 +320,23 @@ pub async fn execute_with_shutdown(
                 crate::section_actions::section_name(board, &key)
             )))
         }
+        UiAction::SetLater { keys, later } => {
+            let rows = match keys.len() {
+                1 => "1 row".to_owned(),
+                count => format!("{count} rows"),
+            };
+            ctx.database
+                .call(move |store| {
+                    store.set_worktrees_later(&keys, later)?;
+                    Ok(())
+                })
+                .await?;
+            Ok(message(if later {
+                format!("Set {rows} aside for later (W lists them)")
+            } else {
+                format!("Brought {rows} back to the board")
+            }))
+        }
         UiAction::CyclePrimary => {
             let app = wt_app_core::harness::AppHarness::new(ctx);
             let config = ctx.config.clone();

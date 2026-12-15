@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde_json::Value;
-use wt_board::{Board, BoardRow, BoardSection, HostChoice, LANDED_SECTION};
+use wt_board::{Board, BoardRow, BoardSection, HostChoice, LANDED_SECTION, LATER_PREFIX};
 use wt_core::{
     ChainMember, SpineMember, build_display_stack_index, parse_work_status, spine_layout,
     work_record_rank,
@@ -255,6 +255,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             .as_str()
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
+        row.later = entry["later"] == true;
         row.creation_placement = entry
             .get("creationAfter")
             .filter(|_| !entry["order"].is_number())
@@ -264,7 +265,9 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
                 unfiled: entry["unfiled"] == true,
             });
     }
-    // Where each row is drawn: its stored section, or the Landed block.
+    // Where each row is drawn: its stored section, that section's part of
+    // the later view for a row set aside, or the Landed block. Landed wins:
+    // what a row owes after it lands is never kept off the board.
     let section_keys: Vec<String> = board
         .rows
         .iter()
@@ -272,6 +275,8 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
         .map(|(row, stored)| {
             if in_landed_block(row) {
                 LANDED_SECTION.to_owned()
+            } else if row.later {
+                format!("{LATER_PREFIX}{stored}")
             } else {
                 stored
             }
@@ -430,7 +435,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
                 .as_str()
                 .filter(|name| !name.is_empty())
                 .unwrap_or(INBOX);
-            stored.is_object() && filed == key.as_str()
+            stored.is_object() && filed == key.strip_prefix(LATER_PREFIX).unwrap_or(key)
         };
         // What each anchored unit is drawn behind. The row it was created
         // after may no longer be drawn here. Landed, being removed or
@@ -559,32 +564,41 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    board.sections = buckets
+    let (later, sections): (Vec<_>, Vec<_>) = buckets
         .into_iter()
         .map(|(key, rows)| BoardSection {
             folded: folded.iter().any(|value| value.as_str() == Some(&key)),
-            title: section_title(&key),
+            title: section_title(key.strip_prefix(LATER_PREFIX).unwrap_or(&key)),
             key,
             rows,
         })
-        .collect();
-    board.sections.sort_by(|a, b| {
+        .partition(BoardSection::later);
+    board.sections = sections;
+    board.later = later;
+    // The later view lists the sections in the board's order.
+    let by_stored_order = |a: &BoardSection, b: &BoardSection| {
         let position = |section: &BoardSection| {
-            if section.key == LANDED_SECTION {
+            let stored = section
+                .key
+                .strip_prefix(LATER_PREFIX)
+                .unwrap_or(&section.key);
+            if stored == LANDED_SECTION {
                 // After every stored section and the Inbox.
                 usize::MAX
             } else {
                 order
                     .iter()
-                    .position(|key| key.as_str() == Some(&section.key))
+                    .position(|key| key.as_str() == Some(stored))
                     .unwrap_or(order.len())
             }
         };
         position(a)
             .cmp(&position(b))
             .then_with(|| a.key.cmp(&b.key))
-    });
-    for section in &board.sections {
+    };
+    board.sections.sort_by(by_stored_order);
+    board.later.sort_by(by_stored_order);
+    for section in board.sections.iter().chain(&board.later) {
         // Only stacked rows draw a rail, and only to neighbours drawn in the
         // same contiguous group.
         let members = section
@@ -605,7 +619,10 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
         for &index in &section.rows {
             let split = parent_of(index)
                 .filter(|&parent| section_keys[parent] != section_keys[index])
-                .map(|parent| section_title(&section_keys[parent]));
+                .map(|parent| match &section_keys[parent] {
+                    key if key.starts_with(LATER_PREFIX) => wt_board::LATER_TITLE.to_owned(),
+                    key => section_title(key),
+                });
             let parent = parent_of(index).map(|parent| board.rows[parent].key.clone());
             let row = &mut board.rows[index];
             row.split_parent_section = split;
@@ -754,6 +771,67 @@ mod tests {
         assert!(!board.sections.iter().any(|section| section.key == "Shelf"));
         assert_eq!(board.section_order, ["Shelf", "Open", "Shipped", "Leaving"]);
         assert_eq!(board.rows[2].filed_in.as_deref(), Some("Shipped"));
+    }
+
+    /// A row set aside is drawn in the later view under the section it is
+    /// filed in, and in no section of the board. A row filed in that section
+    /// afterwards has no mark and is on the board; a landed row is in the
+    /// Landed block whatever its mark, so what it owes stays in sight.
+    #[test]
+    fn a_row_set_aside_is_laid_out_in_the_later_view_alone() {
+        let mut done = row("done");
+        done.git.landed_on = Some(wt_board::LandingKind::Base);
+        done.owed_block = Some(OwedBlock::Done);
+        let mut board = Board {
+            rows: vec![row("old-a"), row("old-b"), row("new"), row("idea"), done],
+            ..Board::default()
+        };
+        let state = json!({"slugs": {
+            "old-a": {"section": "MCP", "later": true, "order": 2},
+            "old-b": {"section": "MCP", "later": true, "order": 1},
+            "new": {"section": "MCP"},
+            "idea": {"later": true},
+            "done": {"section": "MCP", "later": true},
+        }, "sectionsOrder": ["MCP", "\0inbox"]});
+        prepare(&mut board, &state, "main");
+        let listed = |sections: &[BoardSection]| -> Vec<(String, Vec<String>)> {
+            sections
+                .iter()
+                .filter(|section| section.drawn())
+                .map(|section| {
+                    (
+                        section.title.clone(),
+                        section
+                            .rows
+                            .iter()
+                            .map(|&row| board.rows[row].key.clone())
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        let named = |title: &str, rows: &[&str]| {
+            (
+                title.to_owned(),
+                rows.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            listed(&board.sections),
+            [named("MCP", &["new"]), named("Landed", &["done"])]
+        );
+        assert_eq!(
+            listed(&board.later),
+            [named("MCP", &["old-b", "old-a"]), named("Inbox", &["idea"])]
+        );
+        assert!(
+            board
+                .later
+                .iter()
+                .all(|section| section.later() && !section.folded)
+        );
+        assert_eq!(board.later_count(), 3);
+        assert_eq!(board.rows[0].filed_in.as_deref(), Some("MCP"));
     }
 
     /// The picker's recent sections: stored, not on screen, used within the

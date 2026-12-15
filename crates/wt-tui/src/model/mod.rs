@@ -6,6 +6,7 @@ mod command_line;
 mod commands;
 mod input;
 mod interaction;
+mod later;
 mod list_keys;
 mod local_menu;
 mod palette;
@@ -50,13 +51,13 @@ pub(crate) use wt_board::board::INBOX_SECTION;
 pub use wt_board::board::{
     AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView, AutomationsView,
     Board, BoardRow, BoardSection, BusyView, CheckState, DiffStat, DisplayPolicy, GitPresentation,
-    GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE, LandingKind, LiveSlotView, LocalStamp,
-    MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView, PerfGroupView,
-    PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation, PreparedDetailGroup,
-    RemovalView, RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView, ReviewState,
-    SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView, TitleSource, UsageItem,
-    WatchActionKind, WatchConditionView, WatchTruth, WatchView, WorkPresentation, WorkRiskCount,
-    WorkStateCount, owed_block_refusal,
+    GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE, LATER_PREFIX, LATER_TITLE, LandingKind,
+    LiveSlotView, LocalStamp, MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView,
+    PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
+    PreparedDetailGroup, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView,
+    ReviewState, SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView, TitleSource,
+    UsageItem, WatchActionKind, WatchConditionView, WatchTruth, WatchView, WorkPresentation,
+    WorkRiskCount, WorkStateCount, owed_block_refusal,
 };
 
 /// How a footer toast reads: plain feedback, a notice that the key had
@@ -274,6 +275,11 @@ pub struct Model {
     pub(crate) selection_defaulted: bool,
     pub(crate) last_section_target: Option<Option<String>>,
     pub(crate) items: Vec<VisualItem>,
+    /// The list shows the rows set aside (`Board::later`) instead of the
+    /// board's sections.
+    pub(crate) later_view: bool,
+    /// Where the cursor was on the board when the later view opened.
+    pub(crate) later_return: Option<selection::ItemId>,
     /// Extra close key and periodic refresh request of the open Log overlay.
     pub(crate) log_close_key: Option<char>,
     /// The open log overlay's `/` search; a refresh of that log keeps it.
@@ -391,6 +397,8 @@ impl Default for Model {
             selection_defaulted: true,
             last_section_target: None,
             items: Vec::new(),
+            later_view: false,
+            later_return: None,
             log_close_key: None,
             log_search: ListSearch::default(),
             log_refresh: None,

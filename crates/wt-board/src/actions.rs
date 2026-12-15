@@ -133,6 +133,12 @@ pub enum UiAction {
         key: String,
         folded: bool,
     },
+    /// `w`: set rows aside for later, or bring them back. The value is the
+    /// one wanted, so a repeat changes nothing.
+    SetLater {
+        keys: Vec<String>,
+        later: bool,
+    },
     PrepareSection {
         key: String,
     },

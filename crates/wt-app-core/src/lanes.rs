@@ -121,6 +121,7 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::OpenUrl { .. }
         | A::RunCommand { .. } => Lane::Device,
         A::FoldSection { .. }
+        | A::SetLater { .. }
         | A::MoveSection { .. }
         | A::Reorder { .. }
         | A::RenameSection { .. }

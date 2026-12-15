@@ -95,7 +95,17 @@ struct ListLine {
 }
 
 pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
-    let block = super::status::pane("worktrees".into(), super::status::LIST, model);
+    let block = super::status::pane_with(
+        if model.later_view {
+            "later"
+        } else {
+            "worktrees"
+        }
+        .into(),
+        later_title(model),
+        super::status::LIST,
+        model,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 4 || inner.height == 0 {
@@ -198,6 +208,37 @@ fn scroll_margin(height: usize) -> usize {
     3.min(height.saturating_sub(1) / 2)
 }
 
+/// What the list's title says about the rows set aside: how to leave their
+/// view, or on the board how many there are and whether one needs the
+/// person, since nothing else on the board shows them.
+fn later_title(model: &Model) -> Vec<Span<'static>> {
+    let board = &model.board;
+    let count = board.later_count();
+    if model.later_view {
+        return vec![Span::styled(
+            format!("{count} · w brings back · Esc returns"),
+            theme::dim(),
+        )];
+    }
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut spans = vec![Span::styled(format!("{count} later (W)"), theme::dim())];
+    let needy = board
+        .later
+        .iter()
+        .flat_map(|section| &section.rows)
+        .filter(|&&row| board.rows.get(row).is_some_and(|row| row.needs_attention))
+        .count();
+    if needy > 0 {
+        spans.push(Span::styled(
+            format!(", {needy} {}", badges::needs_you(needy)),
+            theme::fg(badges::work_state_color(wt_core::WorkState::NeedsHuman)),
+        ));
+    }
+    spans
+}
+
 /// Keep the selected line in view with three lines of context (vim's
 /// scrolloff), and never scroll past the end.
 fn scroll_offset(offset: usize, selected: Option<usize>, total: usize, height: usize) -> usize {
@@ -218,7 +259,9 @@ fn build(model: &Model, width: usize) -> Vec<ListLine> {
     let mut lines = Vec::new();
     if model.item_count() == 0 {
         lines.push(blank());
-        let message = if super::status::status(model, super::status::LIST).loading
+        let message = if model.later_view {
+            vec![Span::styled(" Nothing is set aside.", theme::dim())]
+        } else if super::status::status(model, super::status::LIST).loading
             || matches!(model.source_state, wt_runtime::SourceState::Empty)
         {
             vec![Span::styled(" Loading worktrees…", theme::dim())]
@@ -247,7 +290,7 @@ fn build(model: &Model, width: usize) -> Vec<ListLine> {
         rails: true,
         margin: 1,
     };
-    if board.sections.is_empty() {
+    if model.flat() {
         lines.push(blank());
         for index in 0..board.rows.len() {
             let item = positions.get(&VisualItem::Row(index)).copied();
@@ -255,7 +298,7 @@ fn build(model: &Model, width: usize) -> Vec<ListLine> {
         }
         return lines;
     }
-    for (index, section) in board.sections.iter().enumerate() {
+    for (index, section) in model.sections().iter().enumerate() {
         context.section(&mut lines, index, section, &positions, true);
     }
     lines

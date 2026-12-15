@@ -452,13 +452,28 @@ fn row_section(board: &Board, index: usize) -> Option<usize> {
         .position(|section| section.rows.contains(&index))
 }
 
-/// Move a row between sections in the presentation only.
+/// Move a row between sections in the presentation only. A row set aside
+/// for later moves inside the later view, which lists no empty section.
 fn place(board: &mut Board, index: usize, key: &str, title: &str) {
-    for section in &mut board.sections {
+    for section in board.sections.iter_mut().chain(&mut board.later) {
         section.rows.retain(|row| *row != index);
     }
-    let target = section_index(board, key, title);
-    board.sections[target].rows.push(index);
+    if board.rows.get(index).is_some_and(|row| row.later) {
+        let key = format!("{}{key}", crate::LATER_PREFIX);
+        match board.later.iter_mut().find(|section| section.key == key) {
+            Some(section) => section.rows.push(index),
+            None => board.later.push(BoardSection {
+                key,
+                title: title.into(),
+                rows: vec![index],
+                ..Default::default()
+            }),
+        }
+    } else {
+        let target = section_index(board, key, title);
+        board.sections[target].rows.push(index);
+    }
+    board.later.retain(BoardSection::drawn);
 }
 
 const INBOX_TITLE: &str = "Inbox";

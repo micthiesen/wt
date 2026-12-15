@@ -53,8 +53,41 @@ fn with(edit: impl FnOnce(&mut Board)) -> Board {
     board
 }
 
+/// The board with its row set aside, as a read lays it out.
+fn set_aside() -> Board {
+    with(|b| {
+        b.rows[0].later = true;
+        b.sections[0].rows.clear();
+        b.later = vec![BoardSection {
+            key: format!("{}{INBOX_SECTION}", crate::LATER_PREFIX),
+            title: "Inbox".into(),
+            rows: vec![0],
+            ..Default::default()
+        }];
+    })
+}
+
 fn pr(board: &mut Board) -> &mut PrPresentation {
     board.rows[0].pr.as_mut().unwrap()
+}
+
+/// Bringing back one row of a unit set aside a moment ago is a claim of its
+/// own, and must not hold the unit's claim until its deadline.
+#[test]
+fn a_later_claim_is_shown_by_its_first_row() {
+    let unit = LayoutChange::Later {
+        rows: vec!["a".into(), "stacked".into()],
+        later: true,
+    };
+    let mut read = set_aside();
+    let mut stacked = read.rows[0].clone();
+    stacked.key = "stacked".into();
+    stacked.later = false;
+    read.rows.push(stacked);
+    read.sections[0].rows.push(1);
+    assert_eq!(read.rows[0].key, "a");
+    assert!(unit.observed(&Target::board(None), &read));
+    assert!(!unit.observed(&Target::board(None), &board()));
 }
 
 /// Every mutation kind meets the shared optimistic contract against data a
@@ -138,6 +171,22 @@ async fn every_mutation_kind_meets_the_contract() {
             }),
             board(),
             with(|b| b.sections[1].folded = true),
+        ),
+        (
+            whole(LayoutChange::Later {
+                rows: vec!["a".into()],
+                later: true,
+            }),
+            board(),
+            set_aside(),
+        ),
+        (
+            whole(LayoutChange::Later {
+                rows: vec!["a".into()],
+                later: false,
+            }),
+            set_aside(),
+            board(),
         ),
         (
             row(LayoutChange::Pass {
@@ -479,6 +528,10 @@ fn every_declared_domain_can_settle() {
         UiAction::FoldSection {
             key: "Batch".into(),
             folded: true,
+        },
+        UiAction::SetLater {
+            keys: vec!["a".into()],
+            later: true,
         },
         UiAction::MoveSection {
             key: "a".into(),

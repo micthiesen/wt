@@ -459,6 +459,9 @@ impl Model {
         if let Some(result) = self.feed_input(key) {
             return result;
         }
+        if let Some(result) = self.later_input(key) {
+            return result;
+        }
         match key.code {
             KeyCode::Char('r' | 'R') if control => {
                 InputResult::Action(UiAction::PrepareHardRefresh)
@@ -839,7 +842,7 @@ impl Model {
                     .find(|&index| match self.item(index) {
                         Some(VisualItem::Row(row)) => self.board.rows[row].needs_attention,
                         Some(VisualItem::Section(section)) => {
-                            let section = &self.board.sections[section];
+                            let section = &self.sections()[section];
                             section.folded
                                 && section
                                     .rows

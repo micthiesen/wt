@@ -45,7 +45,7 @@ impl Model {
             .filter(|&index| match self.item(index) {
                 Some(VisualItem::Row(row)) => self.row_matches(row, search),
                 Some(VisualItem::Section(section)) => {
-                    self.board.sections.get(section).is_some_and(|section| {
+                    self.sections().get(section).is_some_and(|section| {
                         section.folded
                             && section
                                 .rows

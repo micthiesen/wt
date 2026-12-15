@@ -3075,6 +3075,48 @@ fn a_remote_row_is_filed_in_the_controllers_layouts_after_the_last_one() {
     assert_eq!(state["remoteLayouts"]["@remote/box/two"]["section"], "S");
 }
 
+/// A row set aside keeps its mark through the writes that rewrite its
+/// layout, and loses it with its record: a slug made again starts on the
+/// board.
+#[test]
+fn a_row_set_aside_for_later_keeps_its_section_and_its_mark_until_it_is_removed() {
+    let (_temp, mut store) = fresh_store();
+    store.place_slug("a", Some("S"), false).unwrap();
+    let keys = ["a".to_owned(), "@remote/box/one".to_owned()];
+    assert_eq!(store.set_worktrees_later(&keys, true).unwrap(), keys);
+    assert!(store.set_worktrees_later(&keys, true).unwrap().is_empty());
+    store
+        .move_worktrees_to_section(&["a".to_owned()], Some("T"))
+        .unwrap();
+    store.place_slug("a", Some("U"), true).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(state["slugs"]["a"]["section"], "U");
+    assert_eq!(state["slugs"]["a"]["later"], true);
+    assert_eq!(state["remoteLayouts"]["@remote/box/one"]["later"], true);
+    assert!(state["slugs"].get("@remote/box/one").is_none());
+
+    assert_eq!(
+        store.set_worktrees_later(&keys[1..], false).unwrap(),
+        keys[1..]
+    );
+    // Nothing is stored for a row that was never set aside.
+    assert!(
+        store
+            .set_worktrees_later(&["never".to_owned()], false)
+            .unwrap()
+            .is_empty()
+    );
+    store.reap_wt_state(&Default::default()).unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert!(
+        state["remoteLayouts"]["@remote/box/one"]
+            .get("later")
+            .is_none()
+    );
+    assert!(state["slugs"].get("never").is_none());
+    assert!(state["slugs"].get("a").is_none());
+}
+
 /// Renaming a section onto one that exists merges them: its rows follow
 /// the existing ones in their own order, and the old name is gone from
 /// the order and the folds.

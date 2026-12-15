@@ -193,6 +193,7 @@ impl UiAction {
             | A::KillAction { .. }
             | A::RunAction { .. }
             | A::FoldSection { .. }
+            | A::SetLater { .. }
             | A::MoveSection { .. }
             | A::Reorder { .. }
             | A::RenameSection { .. }

@@ -36,6 +36,12 @@ pub struct Board {
     #[serde(default)]
     pub perf_view: Option<Box<PerfView>>,
     pub sections: Vec<BoardSection>,
+    /// Rows set aside for later, grouped by the section each is filed in.
+    /// None of them is in `sections`, so nothing that walks the board's
+    /// sections meets them: only the later view lists them. A row set aside
+    /// that has landed is drawn in the Landed block instead.
+    #[serde(default)]
+    pub later: Vec<BoardSection>,
     pub hosts: Vec<HostChoice>,
     /// Prepared host failures. Retained rows are not current host observations.
     #[serde(default)]
@@ -566,6 +572,12 @@ pub const OWED_BLOCK_PREFIX: &str = "\0owed:";
 pub const LANDED_SECTION: &str = "\0owed:landed";
 pub const LANDED_TITLE: &str = "Landed";
 
+/// Key prefix of a section of the later view: the rows of one stored section
+/// that were set aside. The rest of the key is that section's own.
+pub const LATER_PREFIX: &str = "\0later:";
+/// Where a row set aside is said to be.
+pub const LATER_TITLE: &str = "Later";
+
 /// Why the Landed block, or a row in it, cannot be moved. `title` is the
 /// block's.
 pub fn owed_block_refusal(title: &str) -> String {
@@ -710,6 +722,11 @@ impl Board {
             .collect()
     }
 
+    /// How many rows the later view lists.
+    pub fn later_count(&self) -> usize {
+        self.later.iter().map(|section| section.rows.len()).sum()
+    }
+
     /// The rows deleting a section would move: its members that are not
     /// being removed and not a pending creation. Sorted keys, so the TUI's
     /// witness and the host's check of the stored placement compare equal.
@@ -739,6 +756,12 @@ impl BoardSection {
     /// in it: rows cannot be moved into, out of or inside it.
     pub fn owed_block(&self) -> bool {
         self.key.starts_with(OWED_BLOCK_PREFIX)
+    }
+
+    /// A section of the later view. Like a derived block it is no place to
+    /// file a row in, fold or reorder.
+    pub fn later(&self) -> bool {
+        self.key.starts_with(LATER_PREFIX)
     }
 }
 
@@ -1363,6 +1386,10 @@ pub struct BoardRow {
     /// whose placement its host has not prepared here.
     #[serde(default)]
     pub filed_in: Option<String>,
+    /// Set aside for later: listed in the later view instead of where it
+    /// is filed.
+    #[serde(default)]
+    pub later: bool,
     /// The repository's main checkout.
     #[serde(default)]
     pub is_main: bool,

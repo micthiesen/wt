@@ -21,6 +21,11 @@ pub enum LayoutChange {
         section: String,
         folded: bool,
     },
+    /// `rows` are listed in the later view, or back on the board.
+    Later {
+        rows: Vec<String>,
+        later: bool,
+    },
     RenameSection {
         old: String,
         new: String,
@@ -144,6 +149,11 @@ impl Family for LayoutChange {
             Self::Creation { .. } => "creation-position".into(),
 
             Self::FoldSection { section, .. } => format!("fold:{section}"),
+            // One press writes one unit, named by its first row: a press on
+            // it again replaces the claim, one on other rows stands beside it.
+            Self::Later { rows, .. } => {
+                format!("later:{}", rows.first().map_or("", String::as_str))
+            }
             Self::RenameSection { old, .. } => format!("rename:{old}"),
             Self::AttentionSeen { .. } => "attention".into(),
             // One claim for a whole burst: a press carries the ones before
@@ -184,6 +194,8 @@ impl Family for LayoutChange {
                 format!("moving to {}", section.as_deref().unwrap_or(INBOX_TITLE))
             }
             Self::FoldSection { .. } => "folding".into(),
+            Self::Later { later: true, .. } => "setting aside".into(),
+            Self::Later { later: false, .. } => "bringing back".into(),
             Self::RenameSection { .. } => "renaming section".into(),
             Self::AttentionSeen { .. } => "marking seen".into(),
             Self::Pass { .. } => "reordering".into(),
@@ -229,6 +241,30 @@ impl Family for LayoutChange {
             Self::FoldSection { section, folded } => {
                 if let Some(found) = board.sections.iter_mut().find(|s| &s.key == section) {
                     found.folded = *folded;
+                }
+            }
+            Self::Later { rows, later } => {
+                for key in rows {
+                    let Some(index) = board.rows.iter().position(|row| row.key == *key) else {
+                        continue;
+                    };
+                    if board.rows[index].later == *later {
+                        continue;
+                    }
+                    board.rows[index].later = *later;
+                    // A landed row is drawn in the Landed block either way.
+                    if board
+                        .sections
+                        .iter()
+                        .any(|section| section.owed_block() && section.rows.contains(&index))
+                    {
+                        continue;
+                    }
+                    let (key, title) = match &board.rows[index].filed_in {
+                        None => (INBOX_SECTION.to_owned(), INBOX_TITLE.to_owned()),
+                        Some(name) => (name.clone(), wt_core::sanitize_terminal_text(name)),
+                    };
+                    place(board, index, &key, &title);
                 }
             }
             Self::RenameSection { old, new } => {
@@ -415,6 +451,17 @@ impl Family for LayoutChange {
                 .iter()
                 .find(|s| &s.key == section)
                 .is_none_or(|s| s.folded == *folded),
+            // One write marks every row, so the first row's mark shows the
+            // write. The others are not compared: a press on one of them
+            // since is a claim of its own, and would hold this one here
+            // until the deadline.
+            Self::Later { rows, later } => rows.first().is_none_or(|key| {
+                board
+                    .rows
+                    .iter()
+                    .find(|row| row.key == *key)
+                    .is_none_or(|row| row.later == *later)
+            }),
             Self::RenameSection { new, .. } => find_section(board, new).is_some(),
             Self::AttentionSeen { at_ms } => board.attention_seen_ms >= *at_ms,
             // A burst is shown when its last press is. The host stores a

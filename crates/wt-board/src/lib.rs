@@ -28,13 +28,13 @@ pub use actions::{
 pub use board::{
     AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView, AutomationsView,
     Board, BoardRow, BoardSection, BusyView, CheckState, DiffStat, DisplayPolicy, GitPresentation,
-    GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE, LandingKind, LiveSlotView, LocalStamp,
-    MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView, PerfGroupView,
-    PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation, PreparedDetailGroup,
-    RecentSection, ReleaseView, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot,
-    ReviewBotView, ReviewState, SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView,
-    TitleSource, UsageItem, WatchActionKind, WatchConditionView, WatchTruth, WatchView,
-    WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
+    GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE, LATER_PREFIX, LATER_TITLE, LandingKind,
+    LiveSlotView, LocalStamp, MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView,
+    PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
+    PreparedDetailGroup, RecentSection, ReleaseView, RemovalView, RemovedHistoryRow,
+    RemovedHistorySnapshot, ReviewBotView, ReviewState, SectionRollup, SessionMenuEntry,
+    SessionView, TerminalSlotView, TitleSource, UsageItem, WatchActionKind, WatchConditionView,
+    WatchTruth, WatchView, WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
 };
 pub use glyphs::harness_glyph;
 pub use menus::idle::{MANAGER_NAME as IDLE_MANAGER_NAME, idle_sessions};

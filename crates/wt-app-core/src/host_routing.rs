@@ -18,6 +18,7 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::Session { .. }
         | UiAction::SelectSession { .. }
         | UiAction::FoldSection { .. }
+        | UiAction::SetLater { .. }
         | UiAction::PrepareSection { .. }
         | UiAction::MoveSection { .. }
         | UiAction::Reorder { .. }
@@ -223,6 +224,8 @@ fn visit_keys(
         | UiAction::OpenSlotEditor { .. }
         | UiAction::PerfInvestigate { .. }
         | UiAction::FoldSection { .. }
+        // Only this machine's rows are set aside (the board refuses others).
+        | UiAction::SetLater { .. }
         | UiAction::RenameSection { .. }
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::DeleteSection { .. }

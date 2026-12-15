@@ -754,6 +754,7 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::OpenSlotEditor { .. } | A::OpenEditor { .. } => "open editor",
         A::Copy { .. } => "copy",
         A::FoldSection { .. } => "fold section",
+        A::SetLater { .. } => "set aside for later",
         A::MoveSection { .. } => "move to section",
         A::Reorder { .. } => "reorder",
         A::RenameSection { .. } => "rename section",
@@ -882,6 +883,7 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::PerfInvestigate { .. }
         | A::KillAction { .. }
         | A::FoldSection { .. }
+        | A::SetLater { .. }
         | A::PrepareSection { .. }
         | A::PrepareDeleteSection { .. }
         | A::PrepareIdleSessions { .. }

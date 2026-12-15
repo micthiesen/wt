@@ -30,14 +30,23 @@ impl Model {
     /// Show a new board, keeping the cursor on the row or section the user
     /// was on, or its nearest surviving neighbor.
     pub(super) fn present(&mut self, mut board: Arc<Board>) {
+        let mut on_board = false;
         if let Some(key) = &self.pending_selection
             && let Some(row) = board.rows.iter().position(|row| &row.key == key)
         {
             for section in &mut Arc::make_mut(&mut board).sections {
                 if section.rows.contains(&row) {
                     section.folded = false;
+                    on_board = true;
                 }
             }
+        }
+        // The later view closes with its last row, and for a row the board
+        // was asked to select. It closes before the cursor's section is read
+        // below, so that section is unknown and the cursor follows its row.
+        if self.later_view && (on_board || board.later.is_empty()) {
+            self.later_view = false;
+            self.later_return = None;
         }
         let first_rows = self.board.rows.is_empty() && !board.rows.is_empty();
         let requested_selection = self.pending_selection.is_some();
@@ -71,8 +80,7 @@ impl Model {
         // A row wt regrouped by what it owes keeps the cursor: nobody moved
         // it, so there is no place the user was working in to stay at.
         let owed_block = previous_key.as_ref().and_then(|key| {
-            self.board
-                .sections
+            self.sections()
                 .iter()
                 .find(|section| {
                     section.owed_block()
@@ -91,9 +99,8 @@ impl Model {
             && previous_section.as_deref().is_some_and(|old| {
                 // A named section that is gone was renamed or deleted:
                 // the row did not leave it, so the cursor stays on the row.
-                (old.starts_with('\0')
-                    || self.board.sections.iter().any(|section| section.key == old))
-                    && !self.board.sections.iter().any(|section| {
+                (old.starts_with('\0') || self.sections().iter().any(|section| section.key == old))
+                    && !self.sections().iter().any(|section| {
                         section.key == old
                             && section.rows.iter().any(|&index| {
                                 self.board
@@ -107,7 +114,7 @@ impl Model {
             .then(|| {
                 previous_neighbors.iter().find_map(|key| {
                     self.row_position(key).filter(|_| {
-                        self.board.sections.iter().any(|section| {
+                        self.sections().iter().any(|section| {
                             Some(&section.key) == previous_section.as_ref()
                                 && section.rows.iter().any(|&index| {
                                     self.board
@@ -136,7 +143,7 @@ impl Model {
             .or_else(|| {
                 previous_section.as_deref().and_then(|key| {
                     (on_header
-                        || self.board.sections.iter().any(|section| {
+                        || self.sections().iter().any(|section| {
                             section.key == key
                                 && section.folded
                                 && section.rows.iter().any(|&index| {
@@ -216,8 +223,8 @@ impl Model {
     /// section.
     pub(crate) fn creation_placement(&self) -> Option<crate::CreatePlacement> {
         let section = self.selected_section()?;
-        // Nothing is filed in a block wt derives.
-        if section.owed_block() {
+        // Nothing is filed in a block wt derives, or in the later view.
+        if section.owed_block() || section.later() {
             return None;
         }
         // A row being removed is no anchor: it is about to leave. The new
@@ -248,17 +255,16 @@ impl Model {
 
     pub(crate) fn selected_section(&self) -> Option<&BoardSection> {
         match self.selected_item()? {
-            VisualItem::Section(index) => self.board.sections.get(index),
+            VisualItem::Section(index) => self.sections().get(index),
             VisualItem::Row(index) => self
-                .board
-                .sections
+                .sections()
                 .iter()
                 .find(|section| section.rows.contains(&index)),
         }
     }
 
     pub(crate) fn item_count(&self) -> usize {
-        if self.board.sections.is_empty() {
+        if self.flat() {
             self.board.rows.len()
         } else {
             self.items.len()
@@ -266,7 +272,7 @@ impl Model {
     }
 
     pub(crate) fn item(&self, position: usize) -> Option<VisualItem> {
-        if self.board.sections.is_empty() {
+        if self.flat() {
             (position < self.board.rows.len()).then_some(VisualItem::Row(position))
         } else {
             self.items.get(position).copied()
@@ -282,7 +288,7 @@ impl Model {
     /// with no row on screen (`BoardSection::drawn`) is not drawn at all.
     pub(crate) fn rebuild_items(&mut self) {
         self.items.clear();
-        if self.board.sections.is_empty() {
+        if self.flat() {
             self.items
                 .extend((0..self.board.rows.len()).map(VisualItem::Row));
         }
@@ -304,7 +310,7 @@ impl Model {
             }
         };
         let mut items = Vec::new();
-        for entry in self.board.sections.iter().enumerate() {
+        for entry in self.sections().iter().enumerate() {
             push_section(&mut items, entry);
         }
         self.items.extend(items);
@@ -314,13 +320,12 @@ impl Model {
     /// first row.
     pub(super) fn section_first_position(&self, key: &str) -> Option<usize> {
         let section = self
-            .board
-            .sections
+            .sections()
             .iter()
             .position(|section| section.key == key)?;
         (0..self.item_count()).find(|&position| match self.item(position) {
             Some(VisualItem::Section(index)) => index == section,
-            Some(VisualItem::Row(row)) => self.board.sections[section].rows.contains(&row),
+            Some(VisualItem::Row(row)) => self.sections()[section].rows.contains(&row),
             _ => false,
         })
     }
@@ -340,9 +345,7 @@ impl Model {
     pub(crate) fn item_id(&self, position: usize) -> Option<ItemId> {
         Some(match self.item(position)? {
             VisualItem::Row(index) => ItemId::Row(self.board.rows.get(index)?.key.clone()),
-            VisualItem::Section(index) => {
-                ItemId::Section(self.board.sections.get(index)?.key.clone())
-            }
+            VisualItem::Section(index) => ItemId::Section(self.sections().get(index)?.key.clone()),
         })
     }
 
@@ -400,8 +403,7 @@ impl Model {
             return InputResult::Unchanged;
         };
         let section_of_row: std::collections::HashMap<usize, usize> = self
-            .board
-            .sections
+            .sections()
             .iter()
             .enumerate()
             .flat_map(|(index, section)| section.rows.iter().map(move |&row| (row, index)))

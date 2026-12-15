@@ -2172,6 +2172,35 @@ impl Store {
         self.mutate_wt_state(|state| Ok((folded, fold_section(state, section_key, folded))))
     }
 
+    /// Set rows aside for later, or bring them back. Only the board reads
+    /// the mark: it lists a marked row in its own view instead of in the
+    /// row's section, which stays stored as it was. Returns the keys whose
+    /// mark changed.
+    pub fn set_worktrees_later(
+        &mut self,
+        keys: &[String],
+        later: bool,
+    ) -> Result<Vec<String>, StoreError> {
+        self.mutate_wt_state(|state| {
+            let mut changed = Vec::new();
+            for key in keys {
+                let collection = layout_collection(key);
+                if (state[collection][key][LATER] == true) == later {
+                    continue;
+                }
+                let layout = object_entry(object_mut(state, collection), key);
+                if later {
+                    layout.insert(LATER.to_owned(), Value::Bool(true));
+                } else {
+                    layout.remove(LATER);
+                }
+                changed.push(key.clone());
+            }
+            let mutated = !changed.is_empty();
+            Ok((changed, mutated))
+        })
+    }
+
     pub fn record_slug_created(&mut self, slug: &str, at: &str) -> Result<bool, StoreError> {
         let began = parse_timestamp_ms(at).unwrap_or_else(crate::store::now_ms);
         self.record_slug_created_since(slug, at, began)
@@ -3068,6 +3097,9 @@ const UNIT_IDENTITY: &str = "unitIdentity";
 
 /// Set on a worktree made with the board's `n` while nobody has filed it.
 const UNFILED: &str = "unfiled";
+
+/// Set on a row the board lists in its later view instead of in its section.
+const LATER: &str = "later";
 
 /// Call before `leaving` leaves its section or is forgotten. A row created
 /// from the board and never ordered is drawn behind the row it was created

@@ -13,7 +13,8 @@ Movement is vim's everywhere: `j`/`k`, `g`/`G`, `Ctrl+D`/`Ctrl+U`, `/` to
 search, `Esc` or `q` to close, and `h`/`l` fold and open sections as in a
 vim file tree. A lowercase letter acts on the row under the cursor; its
 capital is the same verb at a wider scope or that verb's palette (`d` removes
-a worktree, `D` dissolves its section). `U`, `P`, `Q`, `H` and `T` open
+a worktree, `D` dissolves its section; `w` sets a row aside, `W` lists the
+rows set aside). `U`, `P`, `Q`, `H` and `T` open
 views and predate the rule. Frequent actions get one unshifted key; rare ones
 live in a palette (`a` for the row, `;`, `M`), and any of them is found and
 run from `?`.
@@ -902,6 +903,20 @@ reads `Changed since you looked: …`.
 The section picker is one list: the Inbox, the sections on the board in board
 order with their sizes, then up to six hidden sections used in the last 30
 days. A searched name that matches no entry offers to create that section.
+
+`w` sets the selected row aside for later, with the rows stacked on it in
+its section; on a folded section it takes every row. Rows set aside leave the
+board and are listed by `W`, under the sections they are filed in, where `w`
+brings one back to its place. The list's title counts them (`2 later (W)`)
+and says when one needs you, since nothing else on the board shows them.
+Only the board reads the mark: the row stays filed, ordered and worked on as
+it was, and `wt ls`, statuses, automations and agents see no difference. A
+row filed in the same section afterwards has no mark, so it is on the board.
+A row whose work lands is drawn in the Landed block whatever its mark, and a
+restored worktree comes back without one. The later view lists and brings
+back: filing, folding, reordering and creating stay on the board, and a
+remote row cannot be set aside. `v` on a row moves the rows stacked on it
+that are set aside with it; `J`/`K` moves only what is on screen.
 
 Recording a fork base never rebases. A restack goes to the engine, which
 fetches and then decides, and the row's `Action:` line and the feed say what

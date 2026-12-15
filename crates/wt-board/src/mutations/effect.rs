@@ -233,6 +233,13 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
                 folded: *folded,
             },
         ),
+        UiAction::SetLater { keys, later } => on_board(
+            host,
+            LayoutChange::Later {
+                rows: keys.clone(),
+                later: *later,
+            },
+        ),
         UiAction::MoveSection { key, section, .. } => on_row(
             board,
             host,

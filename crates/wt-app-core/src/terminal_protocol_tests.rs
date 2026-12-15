@@ -466,6 +466,13 @@ async fn a_populated_board_round_trips() {
         used: "3d ago".into(),
     }];
     board.session_full_permissions.insert("@box/one".into());
+    board.rows[2].later = true;
+    board.later = vec![wt_board::BoardSection {
+        key: format!("{}Auth", wt_board::LATER_PREFIX),
+        title: "Auth".into(),
+        folded: false,
+        rows: vec![2],
+    }];
     let id = wt_core::WorktreeId::parse("B4");
     board.rows[0].id = id;
     let hosted = wt_core::HostedWorktreeId::parse("C7@box");
