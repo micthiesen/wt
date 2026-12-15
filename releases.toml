@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.65"
+date = "2026-12-15"
+title = "A watch on a removed worktree follows its pull request"
+highlights = [
+  "wt:<slug>:merged on a removed worktree now follows its pull request",
+  "wt owed shows why a watch cannot fire; wt watch --json id is the watch's id",
+]
+
+[[release]]
 version = "0.2.64"
 date = "2026-12-15"
 title = "Checks an outside service keeps join the owed list (opt-in)"
