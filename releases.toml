@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.60"
+date = "2026-12-15"
+title = "Worktrees can be set aside for later, off the board"
+highlights = [
+  "w sets a worktree aside for later; W lists the ones set aside",
+  "New rows in a section still show; the title says when one set aside needs you",
+]
+
+[[release]]
 version = "0.2.59"
 date = "2026-12-15"
 title = "A message Esc removed from a session's queue is submitted again"
