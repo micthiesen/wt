@@ -21,6 +21,14 @@ pub enum RowChange {
     Issue {
         issue_id: Option<String>,
     },
+    /// A note left for the row's agent, as the board draws it.
+    NoteAdded {
+        text: String,
+    },
+    /// A waiting note deleted, by its id.
+    NoteRemoved {
+        id: String,
+    },
     /// Pauses one row's automations, or the board's when the target names
     /// no row.
     Automations {
@@ -51,6 +59,9 @@ impl Family for RowChange {
             Self::Title { .. } => "title",
             Self::Base { .. } => "base",
             Self::Issue { .. } => "issue",
+            // Each note is a claim of its own: two written in a row both show.
+            Self::NoteAdded { text } => return format!("note:{text}"),
+            Self::NoteRemoved { id } => return format!("note-removed:{id}"),
             Self::Automations { .. } => "automations",
             Self::Primary { .. } => "primary",
             Self::SessionHarness { .. } => "session-harness",
@@ -65,6 +76,8 @@ impl Family for RowChange {
             Self::Title { .. } => "retitling".into(),
             Self::Base { .. } => "setting base".into(),
             Self::Issue { .. } => "setting issue".into(),
+            Self::NoteAdded { .. } => "saving note".into(),
+            Self::NoteRemoved { .. } => "deleting note".into(),
             Self::Automations { paused: true } => "pausing automations".into(),
             Self::Automations { paused: false } => "resuming automations".into(),
             Self::Primary { .. } => "switching harness".into(),
@@ -132,6 +145,16 @@ impl Family for RowChange {
                     }
                     Self::Base { base } => row.base_branch = base.clone(),
                     Self::Issue { issue_id } => row.issue_id = issue_id.clone(),
+                    Self::NoteAdded { text } => {
+                        if !row.notes.iter().any(|note| &note.text == text) {
+                            row.notes.push(crate::NoteView {
+                                id: String::new(),
+                                text: text.clone(),
+                                at_ms: 0,
+                            });
+                        }
+                    }
+                    Self::NoteRemoved { id } => row.notes.retain(|note| &note.id != id),
                     Self::Automations { paused } => {
                         row.automations_paused = *paused;
                         let held = *paused || paused_everywhere;
@@ -163,6 +186,12 @@ impl Family for RowChange {
                     == wt_core::recorded_fork_base(base.as_deref(), trunk)
             }),
             Self::Issue { issue_id } => row.is_none_or(|row| &row.issue_id == issue_id),
+            Self::NoteAdded { text } => {
+                row.is_none_or(|row| row.notes.iter().any(|note| &note.text == text))
+            }
+            Self::NoteRemoved { id } => {
+                row.is_none_or(|row| row.notes.iter().all(|note| &note.id != id))
+            }
             Self::Automations { paused } => match target.key {
                 Some(_) => row.is_none_or(|row| row.automations_paused == *paused),
                 None => board.automations_pause == wt_core::GlobalPause::toggled(*paused),

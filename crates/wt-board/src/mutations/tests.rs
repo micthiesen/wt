@@ -53,6 +53,14 @@ fn with(edit: impl FnOnce(&mut Board)) -> Board {
     board
 }
 
+fn note(id: &str, text: &str) -> crate::NoteView {
+    crate::NoteView {
+        id: id.into(),
+        text: text.into(),
+        at_ms: 1,
+    }
+}
+
 /// The board with its row set aside, as a read lays it out.
 fn set_aside() -> Board {
     with(|b| {
@@ -314,6 +322,18 @@ async fn every_mutation_kind_meets_the_contract() {
             board(),
             with(|b| b.display.primary_harness = "opencode".into()),
         ),
+        (
+            row(RowChange::NoteAdded {
+                text: "read the other branch first".into(),
+            }),
+            board(),
+            with(|b| b.rows[0].notes = vec![note("7", "read the other branch first")]),
+        ),
+        (
+            row(RowChange::NoteRemoved { id: "7".into() }),
+            with(|b| b.rows[0].notes = vec![note("7", "old"), note("8", "kept")]),
+            with(|b| b.rows[0].notes = vec![note("8", "kept")]),
+        ),
     ];
     for (mutation, before, after) in cases {
         if matches!(
@@ -532,6 +552,14 @@ fn every_declared_domain_can_settle() {
         UiAction::SetLater {
             keys: vec!["a".into()],
             later: true,
+        },
+        UiAction::AddNote {
+            key: "a".into(),
+            text: "one\n  two  ".into(),
+        },
+        UiAction::DeleteNote {
+            key: "a".into(),
+            id: "7".into(),
         },
         UiAction::MoveSection {
             key: "a".into(),

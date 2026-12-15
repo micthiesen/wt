@@ -11,9 +11,17 @@
 //! registry alone then. The one exception is a `git commit` the session ran
 //! in a worktree whose pull request merged: that `PostToolUse` loads the
 //! configuration and returns the `wt next` hint as additional context,
-//! from local state only, and still never blocks or fails.
+//! from local state only, and still never blocks or fails. The other is a
+//! prompt submitted in a worktree with notes waiting (`F` on the board):
+//! that `UserPromptSubmit` returns the notes as additional context and
+//! then drops them from the worktree's inbox.
 
-use std::{io::Read, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use clap::Args;
 use serde_json::{Value, json};
@@ -69,8 +77,106 @@ pub async fn run(args: &ClaudeHookArgs) -> anyhow::Result<i32> {
                 println!("{output}");
             }
         }
+        let markers = wt_harness::claude_hooks::note_markers_beside(Path::new(dir));
+        if let Some(markers) = markers
+            && let Some((cwd, slug)) = input
+                .as_deref()
+                .and_then(|input| prompt_with_notes(&markers, input))
+        {
+            let options = LoadOptions {
+                cwd,
+                ..LoadOptions::default()
+            };
+            hand_over_notes(options, &markers, &slug, |output| {
+                let mut stdout = std::io::stdout().lock();
+                let _ = writeln!(stdout, "{output}");
+                let _ = stdout.flush();
+            })
+            .await;
+        }
     }
     Ok(0)
+}
+
+/// The session's directory and its worktree's slug, when `input` is a
+/// prompt submitted in a worktree listed as having notes waiting.
+fn prompt_with_notes(markers: &Path, input: &[u8]) -> Option<(PathBuf, String)> {
+    let name = b"UserPromptSubmit";
+    if !input.windows(name.len()).any(|window| window == name) {
+        return None;
+    }
+    let event: Value = serde_json::from_slice(input).ok()?;
+    if event["hook_event_name"] != "UserPromptSubmit" {
+        return None;
+    }
+    let cwd = event["cwd"].as_str().filter(|cwd| !cwd.is_empty())?;
+    let slug = wt_harness::claude_hooks::notes_waiting_at(markers, Path::new(cwd))?;
+    Some((PathBuf::from(cwd), slug))
+}
+
+/// Hand `slug`'s waiting notes to the session whose prompt this is: `emit`
+/// takes the hook's reply carrying them as `additionalContext`, and only
+/// then are they dropped from the inbox, by name, so a note written
+/// meanwhile stays. A hook cut off between the two delivers them once
+/// more with the next prompt, which is better than never. Reading is
+/// bounded by [`HINT_WAIT`]; when it fails or runs out, nothing is said
+/// and the notes wait for the next prompt.
+async fn hand_over_notes(
+    options: LoadOptions,
+    markers: &Path,
+    slug: &str,
+    emit: impl FnOnce(&str),
+) {
+    let read = async {
+        let config = tokio::task::spawn_blocking(move || Config::load(&options))
+            .await
+            .ok()?
+            .ok()?;
+        let database = Database::open(&Arc::new(config)).await.ok()?;
+        let state = database.call(|store| Ok(store.read_wt_state()?)).await;
+        Some((database, state.ok()?))
+    };
+    let Some((database, state)) = tokio::time::timeout(HINT_WAIT, read).await.ok().flatten() else {
+        return;
+    };
+    let notes = wt_core::stored_notes(&state["slugs"][slug]);
+    let mut left = 0;
+    if !notes.is_empty() {
+        let now = wt_app_core::feeds::epoch_ms() as i64;
+        emit(
+            &json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": wt_core::notes_context(&notes, now),
+                }
+            })
+            .to_string(),
+        );
+        let ids: Vec<String> = notes.into_iter().map(|note| note.id).collect();
+        let slug = slug.to_owned();
+        left = database
+            .call(move |store| Ok(store.remove_worktree_notes(&slug, &ids)?))
+            .await
+            // Unknown: the listing stays, and the next prompt reads again.
+            .map_or(1, |(_, left)| left);
+    }
+    if left == 0 {
+        let listing = wt_harness::claude_hooks::clear_notes_waiting(markers, slug);
+        // A note saved while this ran found the listing still there and
+        // wrote none: look again now that it is gone, or that note would
+        // wait where no prompt looks for it.
+        let entry = slug.to_owned();
+        let waiting = database
+            .call(move |store| Ok(store.read_wt_state()?))
+            .await
+            .map_or(true, |state| {
+                !wt_core::stored_notes(&state["slugs"][entry.as_str()]).is_empty()
+            });
+        if waiting && let Some(listing) = listing {
+            let _ = wt_harness::claude_hooks::relist_notes_waiting(markers, slug, &listing);
+        }
+    }
+    let _ = database.shutdown().await;
 }
 
 /// The hook's input, or `None` past the recorder's limit, drained: Claude
@@ -351,6 +457,94 @@ mod tests {
             let options = LoadOptions::new(cwd, home.clone(), std::collections::BTreeMap::new());
             assert_eq!(commit_hint(options).await, None);
         }
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_prompt_in_a_worktree_with_notes_carries_them_once() {
+        use wt_harness::claude_hooks::mark_notes_waiting;
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let home = fixture._root.path().join("home");
+        let markers = fixture._root.path().join("markers");
+        let options = || {
+            LoadOptions::new(
+                ctx.cwd.clone(),
+                home.clone(),
+                std::collections::BTreeMap::new(),
+            )
+        };
+        let event = |name: &str, cwd: &Path| {
+            serde_json::to_vec(&json!({"hook_event_name": name, "cwd": cwd, "prompt": "go"}))
+                .unwrap()
+        };
+        let prompt = event("UserPromptSubmit", &ctx.cwd.join("src"));
+        // No worktree is listed: nothing is loaded for the prompt.
+        assert_eq!(prompt_with_notes(&markers, &prompt), None);
+        ctx.database
+            .call(|store| {
+                store.add_worktree_note(
+                    "one",
+                    "Ezequiel is reworking recaps: do not overwrite",
+                    1,
+                )?;
+                store.add_worktree_note("one", "second\nline", 2)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mark_notes_waiting(&markers, "one", &ctx.cwd).unwrap();
+        assert_eq!(
+            prompt_with_notes(&markers, &prompt),
+            Some((ctx.cwd.join("src"), "one".to_owned()))
+        );
+        for other in [
+            event("Stop", &ctx.cwd),
+            event("UserPromptSubmit", &home),
+            b"{UserPromptSubmit".to_vec(),
+        ] {
+            assert_eq!(prompt_with_notes(&markers, &other), None);
+        }
+
+        let mut said = Vec::new();
+        hand_over_notes(options(), &markers, "one", |reply| {
+            said.push(reply.to_owned())
+        })
+        .await;
+        assert_eq!(said.len(), 1);
+        let reply: Value = serde_json::from_str(&said[0]).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["hookEventName"],
+            "UserPromptSubmit"
+        );
+        let context = reply["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(
+            context.contains("Ezequiel is reworking recaps: do not overwrite"),
+            "{context}"
+        );
+        assert!(context.contains("second\n  line"), "{context}");
+        // Delivered: the inbox is empty and the next prompt loads nothing.
+        let left = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        assert!(wt_core::stored_notes(&left["slugs"]["one"]).is_empty());
+        assert_eq!(prompt_with_notes(&markers, &prompt), None);
+
+        // A listing with nothing behind it says nothing and is dropped.
+        mark_notes_waiting(&markers, "one", &ctx.cwd).unwrap();
+        let mut said = Vec::new();
+        hand_over_notes(options(), &markers, "one", |reply| {
+            said.push(reply.to_owned())
+        })
+        .await;
+        assert!(said.is_empty());
+        assert_eq!(prompt_with_notes(&markers, &prompt), None);
         fixture.close().await.unwrap();
     }
 

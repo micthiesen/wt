@@ -36,6 +36,7 @@ use crate::{
 };
 
 mod clean;
+mod notes;
 
 /// Widest a modal frame grows (border included). Past this a dialog reads
 /// as disconnected fragments rather than one centered surface.
@@ -83,6 +84,27 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         Interaction::Confirm(confirm) => confirmation(frame, area, confirm, cleanup_review),
         Interaction::Automations { scroll } => automations(frame, area, &model.board, scroll),
         Interaction::Timeline(view) => super::timeline::modal(frame, area, &model.board, view),
+        Interaction::Notes(view) => notes::draw(
+            frame,
+            area,
+            &model.board,
+            &view.key,
+            notes::Cursor::On {
+                selected: view.selected.as_deref(),
+                armed: view.armed.as_deref(),
+            },
+        ),
+        // The inbox stays in view above the textarea a note is written in.
+        Interaction::Text(prompt) if model.title_prompt.is_none() => {
+            if let crate::TextAction::Note { key } = &prompt.action {
+                let taken = super::textarea::height(&prompt.editor, area).min(area.height);
+                let above = Rect {
+                    height: area.height - taken,
+                    ..area
+                };
+                notes::draw(frame, above, &model.board, key, notes::Cursor::Writing);
+            }
+        }
         Interaction::WhatsNew(view) => super::whats_new::modal(
             frame,
             area,
@@ -244,7 +266,7 @@ impl Modal {
         if inner.height <= rows {
             return inner;
         }
-        let gap = u16::from(inner.height > rows + 1);
+        let gap = u16::from(rows > 0 && inner.height > rows + 1);
         let hint_area = Rect {
             y: inner.y + inner.height - rows,
             height: rows,

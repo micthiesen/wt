@@ -467,6 +467,11 @@ async fn a_populated_board_round_trips() {
     }];
     board.session_full_permissions.insert("@box/one".into());
     board.rows[2].later = true;
+    board.rows[0].notes = vec![wt_board::NoteView {
+        id: "1765825200000".into(),
+        text: "read the other branch first\nthen ask".into(),
+        at_ms: 1_765_825_200_000,
+    }];
     board.later = vec![wt_board::BoardSection {
         key: format!("{}Auth", wt_board::LATER_PREFIX),
         title: "Auth".into(),

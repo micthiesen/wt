@@ -3117,6 +3117,45 @@ fn a_row_set_aside_for_later_keeps_its_section_and_its_mark_until_it_is_removed(
     assert!(state["slugs"].get("a").is_none());
 }
 
+#[test]
+fn notes_wait_on_a_worktree_until_they_are_dropped_by_name() {
+    let (_temp, mut store) = fresh_store();
+    store.place_slug("a", Some("S"), false).unwrap();
+    assert_eq!(store.add_worktree_note("a", "  \n", 5).unwrap(), None);
+    let first = store.add_worktree_note("a", " first ", 5).unwrap().unwrap();
+    let second = store.add_worktree_note("a", "second", 5).unwrap().unwrap();
+    assert_eq!((first.text.as_str(), first.id.as_str()), ("first", "5"));
+    assert_eq!(second.id, "6");
+    // A layout write keeps them.
+    store
+        .move_worktrees_to_section(&["a".to_owned()], Some("T"))
+        .unwrap();
+    let state = store.read_wt_state().unwrap();
+    assert_eq!(
+        wt_core::stored_notes(&state["slugs"]["a"]),
+        [first.clone(), second.clone()]
+    );
+    // A note written after a read is not dropped with what the read showed.
+    let third = store.add_worktree_note("a", "third", 9).unwrap().unwrap();
+    assert_eq!(
+        store
+            .remove_worktree_notes("a", &[first.id, second.id.clone(), "gone".to_owned()])
+            .unwrap(),
+        (2, 1)
+    );
+    assert_eq!(
+        store.remove_worktree_notes("a", &[second.id]).unwrap(),
+        (0, 1)
+    );
+    assert_eq!(
+        store.remove_worktree_notes("a", &[third.id]).unwrap(),
+        (1, 0)
+    );
+    let state = store.read_wt_state().unwrap();
+    assert!(state["slugs"]["a"].get("notes").is_none());
+    assert_eq!(state["slugs"]["a"]["section"], "T");
+}
+
 /// Renaming a section onto one that exists merges them: its rows follow
 /// the existing ones in their own order, and the old name is gone from
 /// the order and the folds.

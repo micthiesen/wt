@@ -24,6 +24,7 @@ pub mod issue_identity;
 pub mod issue_tracker;
 pub mod lanes;
 pub mod logging;
+pub mod notes;
 pub mod prompt;
 pub mod query_cache;
 pub mod service_lifecycle;

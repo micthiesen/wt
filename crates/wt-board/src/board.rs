@@ -1352,6 +1352,31 @@ impl BoardRow {
     }
 }
 
+/// A note the person left for a row's agent, waiting for the agent's next
+/// prompt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NoteView {
+    /// Names the note among its row's. Empty while the write is pending.
+    pub id: String,
+    /// As drawn: see [`NoteView::shown`].
+    pub text: String,
+    /// When it was written, epoch ms.
+    #[serde(default)]
+    pub at_ms: i64,
+}
+
+impl NoteView {
+    /// A note's text as the board draws it: its lines, each made safe for
+    /// the terminal.
+    pub fn shown(text: &str) -> String {
+        text.trim()
+            .lines()
+            .map(wt_core::sanitize_terminal_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoardRow {
     /// The row's other branches (see [`OtherPrView`]).
@@ -1390,6 +1415,9 @@ pub struct BoardRow {
     /// is filed.
     #[serde(default)]
     pub later: bool,
+    /// The notes waiting for the row's agent, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NoteView>,
     /// The repository's main checkout.
     #[serde(default)]
     pub is_main: bool,

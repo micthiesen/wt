@@ -480,6 +480,7 @@ impl Model {
                 });
                 InputResult::Draw
             }
+            KeyCode::Char('F') if !control => self.open_notes(),
             KeyCode::Char('R') if !control => self.row_action(|key| UiAction::Restack { key }),
             KeyCode::Char('e' | 'E') if !control => {
                 let ship = key.code == KeyCode::Char('E');

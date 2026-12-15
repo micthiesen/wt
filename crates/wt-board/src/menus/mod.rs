@@ -209,6 +209,8 @@ impl UiAction {
             | A::SetStatus { .. }
             | A::SetBase { .. }
             | A::SetIssueOverride { .. }
+            | A::AddNote { .. }
+            | A::DeleteNote { .. }
             | A::OpenUrl { .. }
             | A::Session { .. }
             | A::SelectSession { .. }

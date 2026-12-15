@@ -2201,6 +2201,61 @@ impl Store {
         })
     }
 
+    /// Leave a note for `slug`'s agent. Returns it as stored, or `None` for
+    /// an empty one.
+    pub fn add_worktree_note(
+        &mut self,
+        slug: &str,
+        text: &str,
+        at_ms: i64,
+    ) -> Result<Option<wt_core::WorktreeNote>, StoreError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        self.mutate_wt_state(|state| {
+            let mut notes = wt_core::stored_notes(&state["slugs"][slug]);
+            // The time names the note; two written in one millisecond differ.
+            let mut id = at_ms;
+            while notes.iter().any(|note| note.id == id.to_string()) {
+                id += 1;
+            }
+            let note = wt_core::WorktreeNote {
+                id: id.to_string(),
+                text: text.to_owned(),
+                at: at_ms,
+            };
+            notes.push(note.clone());
+            object_entry(object_mut(state, "slugs"), slug)
+                .insert(wt_core::WORKTREE_NOTES.to_owned(), json!(notes));
+            Ok((Some(note), true))
+        })
+    }
+
+    /// Drop the notes `ids` name from `slug`'s inbox: delivered, or deleted
+    /// by the person. Returns how many it dropped and how many still wait.
+    pub fn remove_worktree_notes(
+        &mut self,
+        slug: &str,
+        ids: &[String],
+    ) -> Result<(usize, usize), StoreError> {
+        self.mutate_wt_state(|state| {
+            let mut notes = wt_core::stored_notes(&state["slugs"][slug]);
+            let before = notes.len();
+            notes.retain(|note| !ids.contains(&note.id));
+            let dropped = before - notes.len();
+            if dropped > 0 {
+                let entry = object_entry(object_mut(state, "slugs"), slug);
+                if notes.is_empty() {
+                    entry.remove(wt_core::WORKTREE_NOTES);
+                } else {
+                    entry.insert(wt_core::WORKTREE_NOTES.to_owned(), json!(notes));
+                }
+            }
+            Ok(((dropped, notes.len()), dropped > 0))
+        })
+    }
+
     pub fn record_slug_created(&mut self, slug: &str, at: &str) -> Result<bool, StoreError> {
         let began = parse_timestamp_ms(at).unwrap_or_else(crate::store::now_ms);
         self.record_slug_created_since(slug, at, began)

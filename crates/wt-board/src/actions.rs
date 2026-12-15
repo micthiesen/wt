@@ -245,6 +245,16 @@ pub enum UiAction {
         key: String,
         issue_id: Option<String>,
     },
+    /// Leave a note for the row's agent, handed over with its next prompt.
+    AddNote {
+        key: String,
+        text: String,
+    },
+    /// Delete a waiting note, named by its id.
+    DeleteNote {
+        key: String,
+        id: String,
+    },
     OpenUrl {
         key: String,
         kind: UrlKind,
@@ -820,6 +830,10 @@ pub enum TextAction {
         old: String,
     },
     IssueOverride {
+        key: String,
+    },
+    /// A note for the row's agent (`F a`).
+    Note {
         key: String,
     },
     StatusNote {

@@ -148,9 +148,11 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::GithubFailedChecks { .. } => unreachable!("menu declaration handles preparations"),
         A::Create { .. } | A::CreateResolved { .. } => Lane::Creation(host),
         A::Remove { key, .. } | A::DismissFailedRemoval { key, .. } => Lane::Removal(host, key),
-        A::SetTitle { key, .. } | A::SetStatus { key, .. } | A::SetIssueOverride { key, .. } => {
-            Lane::Metadata(host, key)
-        }
+        A::SetTitle { key, .. }
+        | A::SetStatus { key, .. }
+        | A::SetIssueOverride { key, .. }
+        | A::AddNote { key, .. }
+        | A::DeleteNote { key, .. } => Lane::Metadata(host, key),
         A::GithubMarkReady { key, .. }
         | A::GithubSetAutoMerge { key, .. }
         | A::GithubShip { key, .. }

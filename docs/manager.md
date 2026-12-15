@@ -257,6 +257,18 @@ Entering a Claude session from the board creates the slot and attaches without w
 
 **Security.** The inspector socket is an in-process code-execution surface for anything that can open it, and its only access control is the containing directory's `0700` mode (re-asserted on every use, since `mkdir`'s mode applies only at creation). The transport it replaced also required a capability token, so this is a real reduction in defense-in-depth — accepted because bun's inspector protocol has no auth layer to hook, and because anything running as this user can already reach the agent's files and credentials directly. `wt` validates the WebSocket handshake before running anything through it, so a different process squatting the path isn't silently trusted.
 
+**Notes are not messages.** A note the person leaves on a row (`F` on the board,
+[tui.md](tui.md#notes-for-the-agent)) takes none of these routes, because a
+route submits a turn and a note must not start or interrupt one. It is stored
+with the worktree's layout and rides the next prompt the session gets, whoever
+sends it: wt's own Claude Code hook answers that `UserPromptSubmit` with the
+notes as `additionalContext` and then drops the ones it printed from the
+store, by id. Printing comes first, so a hook cut off in between hands the same
+notes over once more instead of losing them. The hook loads the configuration
+only for a prompt in a checkout listed under `<cacheRoot>/claude-hooks/notes/`,
+which the host writes when a note is added, so every other event still costs
+one snapshot write. OpenCode has no such hook: its sessions do not get notes.
+
 ## Problems with wt
 
 The manager is not a relay for reports about wt. Every session, the manager

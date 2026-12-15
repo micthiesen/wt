@@ -9,6 +9,7 @@ mod interaction;
 mod later;
 mod list_keys;
 mod local_menu;
+mod notes;
 mod palette;
 mod pending;
 mod reply;
@@ -39,8 +40,8 @@ pub use command_line::OutputPanel;
 pub(crate) use command_line::{CommandLine, runs_command};
 pub(crate) use commands::line_commands;
 pub use interaction::{
-    ConfirmPrompt, Interaction, LoadingPrompt, PickerPrompt, TextPrompt, TimelinePrompt,
-    TitlePrompt, WhatsNewView,
+    ConfirmPrompt, Interaction, LoadingPrompt, NotesPrompt, PickerPrompt, TextPrompt,
+    TimelinePrompt, TitlePrompt, WhatsNewView,
 };
 pub(crate) use interaction::{digit_rows, overlay_scroll, picker_matches};
 pub use list_keys::ListSearch;
@@ -52,8 +53,8 @@ pub use wt_board::board::{
     AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView, AutomationsView,
     Board, BoardRow, BoardSection, BusyView, CheckState, DiffStat, DisplayPolicy, GitPresentation,
     GuideView, HostChoice, LANDED_SECTION, LANDED_TITLE, LATER_PREFIX, LATER_TITLE, LandingKind,
-    LiveSlotView, LocalStamp, MergeQueueView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock, OwedView,
-    PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
+    LiveSlotView, LocalStamp, MergeQueueView, NoteView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock,
+    OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
     PreparedDetailGroup, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView,
     ReviewState, SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView, TitleSource,
     UsageItem, WatchActionKind, WatchConditionView, WatchTruth, WatchView, WorkPresentation,

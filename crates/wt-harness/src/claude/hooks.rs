@@ -11,6 +11,10 @@
 //! The recorder runs on every hook, so it loads no configuration, opens no
 //! network, prints nothing (a `UserPromptSubmit` hook's output reaches the
 //! model) and never fails the hook: every error is swallowed.
+//!
+//! That output is also how notes reach an agent: a worktree with notes
+//! waiting has a marker file beside the snapshots ([`note_marker_dir`]),
+//! which is all the hook command reads to know a prompt has notes to carry.
 
 use std::{
     fs,
@@ -37,6 +41,81 @@ pub fn hook_dir(cache_dir: &Path) -> PathBuf {
 /// The snapshots' directory, passed to the recorder on its command line.
 pub fn hook_state_dir(cache_dir: &Path) -> PathBuf {
     hook_dir(cache_dir).join("state")
+}
+
+/// Where the worktrees with notes waiting for their agent are listed, one
+/// file each. The hook command looks here on every prompt, before any
+/// configuration is loaded, so a prompt costs one directory read while no
+/// notes wait.
+pub fn note_marker_dir(cache_dir: &Path) -> PathBuf {
+    hook_dir(cache_dir).join("notes")
+}
+
+/// [`note_marker_dir`], from the snapshot directory the recorder is given.
+pub fn note_markers_beside(state: &Path) -> Option<PathBuf> {
+    Some(state.parent()?.join("notes"))
+}
+
+fn note_marker(dir: &Path, slug: &str) -> PathBuf {
+    let name: String = slug
+        .chars()
+        .map(|ch| match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => ch,
+            _ => '_',
+        })
+        .collect();
+    dir.join(format!("{name}.note"))
+}
+
+/// List the worktree `slug`, checked out at `checkout`, as having notes
+/// waiting.
+pub fn mark_notes_waiting(dir: &Path, slug: &str, checkout: &Path) -> std::io::Result<()> {
+    let body = format!("{slug}\n{}\n", checkout.display());
+    let file = note_marker(dir, slug);
+    if fs::read_to_string(&file).ok().as_deref() == Some(body.as_str()) {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    write_atomic(&file, body.as_bytes())
+}
+
+/// Stop listing `slug`: its notes were delivered or deleted. Returns the
+/// listing it had, for [`relist_notes_waiting`].
+pub fn clear_notes_waiting(dir: &Path, slug: &str) -> Option<String> {
+    let file = note_marker(dir, slug);
+    let listing = fs::read_to_string(&file).ok();
+    let _ = fs::remove_file(file);
+    listing
+}
+
+/// Put back the listing [`clear_notes_waiting`] took.
+pub fn relist_notes_waiting(dir: &Path, slug: &str, listing: &str) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    write_atomic(&note_marker(dir, slug), listing.as_bytes())
+}
+
+/// The slug of the worktree `cwd` is in, when that worktree is listed as
+/// having notes waiting: the innermost one when checkouts nest.
+pub fn notes_waiting_at(dir: &Path, cwd: &Path) -> Option<String> {
+    let resolved = cwd.canonicalize().ok();
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "note"))
+        .filter_map(|entry| {
+            let body = fs::read_to_string(entry.path()).ok()?;
+            let (slug, checkout) = body.trim_end().split_once('\n')?;
+            let checkout = Path::new(checkout);
+            let inside = cwd.starts_with(checkout)
+                || resolved.as_ref().is_some_and(|cwd| {
+                    checkout
+                        .canonicalize()
+                        .is_ok_and(|checkout| cwd.starts_with(checkout))
+                });
+            (inside && !slug.is_empty()).then(|| (checkout.as_os_str().len(), slug.to_owned()))
+        })
+        .max()
+        .map(|(_, slug)| slug)
 }
 
 /// What the last stopped turn left: the `background_tasks` still running
@@ -1444,5 +1523,50 @@ mod tests {
             hook_executable(Some(&launcher), Some(versioned)),
             Some(launcher)
         );
+    }
+
+    #[test]
+    fn a_worktree_with_notes_waiting_is_found_from_any_directory_inside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let dir = note_marker_dir(&cache);
+        assert_eq!(
+            note_markers_beside(&hook_state_dir(&cache)).as_deref(),
+            Some(dir.as_path())
+        );
+        let (outer, inner) = (
+            root.path().join("wt/one"),
+            root.path().join("wt/one/nested"),
+        );
+        fs::create_dir_all(inner.join("src")).unwrap();
+        // No directory yet: nothing waits anywhere.
+        assert_eq!(notes_waiting_at(&dir, &outer), None);
+        mark_notes_waiting(&dir, "one", &outer).unwrap();
+        mark_notes_waiting(&dir, "one", &outer).unwrap();
+        mark_notes_waiting(&dir, "feature/two", &inner).unwrap();
+        assert_eq!(notes_waiting_at(&dir, &outer).as_deref(), Some("one"));
+        assert_eq!(
+            notes_waiting_at(&dir, &inner.join("src")).as_deref(),
+            Some("feature/two")
+        );
+        assert_eq!(notes_waiting_at(&dir, root.path()), None);
+        assert_eq!(
+            notes_waiting_at(&dir, &root.path().join("wt/one-more")),
+            None
+        );
+        let listing = clear_notes_waiting(&dir, "feature/two").unwrap();
+        assert_eq!(
+            notes_waiting_at(&dir, &inner.join("src")).as_deref(),
+            Some("one")
+        );
+        relist_notes_waiting(&dir, "feature/two", &listing).unwrap();
+        assert_eq!(
+            notes_waiting_at(&dir, &inner.join("src")).as_deref(),
+            Some("feature/two")
+        );
+        clear_notes_waiting(&dir, "feature/two");
+        assert!(clear_notes_waiting(&dir, "one").is_some());
+        assert_eq!(clear_notes_waiting(&dir, "one"), None);
+        assert_eq!(notes_waiting_at(&dir, &outer), None);
     }
 }

@@ -21,9 +21,9 @@ pub struct TitlePrompt {
 /// names, ids, arguments and the create line stay one footer line.
 pub(crate) fn prompt_editor(action: &TextAction, initial: &str) -> LineEditor {
     match action {
-        TextAction::ActionExtras { .. } | TextAction::VerifyAfterMerge { .. } => {
-            LineEditor::textarea(initial, true)
-        }
+        TextAction::ActionExtras { .. }
+        | TextAction::VerifyAfterMerge { .. }
+        | TextAction::Note { .. } => LineEditor::textarea(initial, true),
         // A note is one line wherever it is shown.
         TextAction::StatusNote { .. } => LineEditor::textarea(initial, false),
         TextAction::ActionArg { .. }
@@ -84,6 +84,17 @@ pub struct TimelinePrompt {
     pub(crate) anchor: Option<(u64, usize, usize)>,
 }
 
+/// The open notes inbox (`F`). `key` names the row; its notes are read from
+/// the board on every draw.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NotesPrompt {
+    pub key: String,
+    /// The note under the cursor, by id: the first when it is gone.
+    pub selected: Option<String>,
+    /// The note a first `d` named; a second deletes it.
+    pub armed: Option<String>,
+}
+
 /// The open "What's new" overlay (`U`), drawn from the release notes this
 /// build carries and the board's `release`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -110,6 +121,7 @@ pub enum Interaction {
         scroll: usize,
     },
     Timeline(TimelinePrompt),
+    Notes(NotesPrompt),
     WhatsNew(WhatsNewView),
     Loading(LoadingPrompt),
     /// A wt command's output, in the panel along the bottom.
@@ -265,6 +277,12 @@ impl Model {
                     InputResult::Unchanged
                 }
             }
+            Interaction::Notes(_) => {
+                let Interaction::Notes(view) = interaction else {
+                    unreachable!("matched above")
+                };
+                self.notes_input(key, view)
+            }
             Interaction::Text(prompt) => {
                 // Backspace on an empty extras prompt is a no-op, as in TS:
                 // the prompt is easy to clear by accident while editing.
@@ -279,6 +297,9 @@ impl Model {
                 match result {
                     EditResult::Cancel => {
                         self.toast = None;
+                        if let TextAction::Note { key } = &prompt.action {
+                            self.back_to_notes(key);
+                        }
                         InputResult::Draw
                     }
                     EditResult::Changed => {
@@ -324,6 +345,17 @@ impl Model {
                                 key: key.clone(),
                                 issue_id: (!text.is_empty()).then_some(text),
                             },
+                            TextAction::Note { key } => {
+                                // The inbox stays open on what was written.
+                                self.interaction = Interaction::Notes(NotesPrompt {
+                                    key: key.clone(),
+                                    ..NotesPrompt::default()
+                                });
+                                UiAction::AddNote {
+                                    key: key.clone(),
+                                    text,
+                                }
+                            }
                             TextAction::StatusNote { key, state, seen } => UiAction::SetStatus {
                                 key: key.clone(),
                                 state: Some(state.clone()),

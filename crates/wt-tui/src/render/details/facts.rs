@@ -46,6 +46,23 @@ pub(super) fn row_lines(row: &BoardRow, model: &Model, width: usize) -> Vec<Line
         lines.extend(owes);
     }
 
+    if !row.notes.is_empty() {
+        if lines.last().is_some_and(|line| line.width() > 0) {
+            lines.push(Line::default());
+        }
+        let count = row.notes.len();
+        let notes = format!(
+            "{} {count} note{} for the agent's next prompt (F)",
+            glyphs::NOTE,
+            if count == 1 { " waits" } else { "s wait" },
+        );
+        lines.extend(
+            wrap(&notes, width)
+                .into_iter()
+                .map(|line| Line::styled(line, theme::fg(theme::INFO))),
+        );
+    }
+
     let leftovers = row
         .details
         .iter()

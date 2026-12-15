@@ -733,6 +733,8 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::SetTitle { .. } => "save title",
         A::SetStatus { .. } => "save status",
         A::SetIssueOverride { .. } => "save issue",
+        A::AddNote { .. } => "save note",
+        A::DeleteNote { .. } => "delete note",
         A::SetBase { .. } => "save fork base",
         A::CyclePrimary => "change default harness",
         A::ToggleAutomations { .. } | A::ToggleRemovedAutomations { .. } => {
@@ -810,6 +812,8 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::SetStatus { key, .. }
         | A::PrepareStatus { key }
         | A::SetIssueOverride { key, .. }
+        | A::AddNote { key, .. }
+        | A::DeleteNote { key, .. }
         | A::SetBase { key, .. }
         | A::PrepareBase { key }
         | A::EnterHarness { key, .. }

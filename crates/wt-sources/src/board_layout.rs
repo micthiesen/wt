@@ -256,6 +256,14 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
         row.later = entry["later"] == true;
+        row.notes = wt_core::stored_notes(entry)
+            .into_iter()
+            .map(|note| wt_board::NoteView {
+                id: note.id,
+                text: wt_board::NoteView::shown(&note.text),
+                at_ms: note.at,
+            })
+            .collect();
         row.creation_placement = entry
             .get("creationAfter")
             .filter(|_| !entry["order"].is_number())
@@ -832,6 +840,31 @@ mod tests {
         );
         assert_eq!(board.later_count(), 3);
         assert_eq!(board.rows[0].filed_in.as_deref(), Some("MCP"));
+    }
+
+    #[test]
+    fn a_row_lists_the_notes_waiting_for_its_agent() {
+        let mut board = Board {
+            rows: vec![row("one"), row("two")],
+            ..Board::default()
+        };
+        let state = json!({"slugs": {"one": {"notes": [
+            {"id": "5", "text": "check the recap branch\n\u{1b}[31mthen ask", "at": 5},
+            {"id": "", "text": "no name"},
+            {"id": "9", "text": "second", "at": 9},
+        ]}}});
+        prepare(&mut board, &state, "main");
+        let shown: Vec<(&str, &str, i64)> = board.rows[0]
+            .notes
+            .iter()
+            .map(|note| (note.id.as_str(), note.text.as_str(), note.at_ms))
+            .collect();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].0, "5");
+        assert!(shown[0].1.starts_with("check the recap branch\n"));
+        assert!(!shown[0].1.contains('\u{1b}'), "{:?}", shown[0].1);
+        assert_eq!(shown[1], ("9", "second", 9));
+        assert!(board.rows[1].notes.is_empty());
     }
 
     /// The picker's recent sections: stored, not on screen, used within the

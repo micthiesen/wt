@@ -345,6 +345,17 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
                 issue_id: issue_id.clone(),
             },
         ),
+        UiAction::AddNote { key, text } => on_row(
+            board,
+            host,
+            key,
+            RowChange::NoteAdded {
+                text: crate::NoteView::shown(text),
+            },
+        ),
+        UiAction::DeleteNote { key, id } => {
+            on_row(board, host, key, RowChange::NoteRemoved { id: id.clone() })
+        }
         // Entry hands the terminal to an interactive process, which may run
         // indefinitely. It has no host write stamp to settle against; session
         // inventory independently observes anything the process creates.

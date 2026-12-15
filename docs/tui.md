@@ -15,7 +15,7 @@ vim file tree. A lowercase letter acts on the row under the cursor; its
 capital is the same verb at a wider scope or that verb's palette (`d` removes
 a worktree, `D` dissolves its section; `w` sets a row aside, `W` lists the
 rows set aside). `U`, `P`, `Q`, `H` and `T` open
-views and predate the rule. Frequent actions get one unshifted key; rare ones
+views and predate the rule, and `F` (notes) is not `f` writ large either. Frequent actions get one unshifted key; rare ones
 live in a palette (`a` for the row, `;`, `M`), and any of them is found and
 run from `?`.
 One key per action, no aliases (`F12` stays beside `Enter` because it also
@@ -917,6 +917,24 @@ restored worktree comes back without one. The later view lists and brings
 back: filing, folding, reordering and creating stay on the board, and a
 remote row cannot be set aside. `v` on a row moves the rows stacked on it
 that are set aside with it; `J`/`K` moves only what is on screen.
+
+### Notes for the agent
+
+`F` opens the selected row's notes: things you want its agent to know the
+next time it works, without starting it or interrupting it now. `a` writes
+one in the textarea along the bottom (the list stays in view above it), and
+`d d` deletes the one under the cursor; with nothing waiting, `F` goes
+straight to writing. The worktree pane says when notes wait.
+
+Notes are handed to the agent with the next prompt its session gets, from
+you, the manager, an automation or `wt agent send`, as background beside that
+prompt, and they leave the inbox as they are handed over. wt cannot see
+whether the agent read them: an emptied inbox means they were given to the
+session. They go to a Claude Code session wt started in that checkout (the
+first to get a prompt, when there are several); a session you started by
+hand, a headless action run and an OpenCode session do not take them, so the
+notes keep waiting. How they travel is in
+[manager.md](manager.md#how-a-message-reaches-a-session).
 
 Recording a fork base never rebases. A restack goes to the engine, which
 fetches and then decides, and the row's `Action:` line and the feed say what

@@ -630,6 +630,56 @@ pub async fn execute_with_shutdown(
                 .await?;
             Ok(message(set))
         }
+        UiAction::AddNote { key, text } => {
+            let checkout = checkout(ctx, board, &key).await?;
+            let slug = checkout.slug.clone();
+            let label = wt_ops::commands::resolve::worktree_label(ctx, &slug).await;
+            let at = wt_app_core::feeds::epoch_ms() as i64;
+            let saved = ctx
+                .database
+                .call({
+                    let slug = slug.clone();
+                    move |store| Ok(store.add_worktree_note(&slug, &text, at)?)
+                })
+                .await?;
+            if saved.is_none() {
+                return Ok(message("An empty note is not saved"));
+            }
+            // Every row's listing is written again with it: the listings live
+            // in the cache, which can be cleared while the notes stay stored.
+            for row in board.iter().flat_map(|board| &board.rows) {
+                if row.host.is_none() && !row.notes.is_empty() && !row.path.is_empty() {
+                    let _ = wt_app_core::notes::mark_waiting(
+                        &ctx.config,
+                        &row.slug,
+                        Path::new(&row.path),
+                    );
+                }
+            }
+            wt_app_core::notes::mark_waiting(&ctx.config, &slug, &checkout.path)
+                .context("the note is saved, but could not be listed for delivery")?;
+            Ok(message(format!(
+                "Note saved for {label}: its agent gets it with its next prompt"
+            )))
+        }
+        UiAction::DeleteNote { key, id } => {
+            let slug = checkout(ctx, board, &key).await?.slug;
+            let (dropped, left) = ctx
+                .database
+                .call({
+                    let slug = slug.clone();
+                    move |store| Ok(store.remove_worktree_notes(&slug, &[id])?)
+                })
+                .await?;
+            if left == 0 {
+                wt_app_core::notes::clear_waiting(&ctx.config, &slug);
+            }
+            Ok(message(if dropped == 0 {
+                "That note was already delivered or deleted"
+            } else {
+                "Deleted the note"
+            }))
+        }
         UiAction::OpenUrl { key, kind } => {
             // The link is the one the board shows; nothing here depends on
             // the checkout still existing.

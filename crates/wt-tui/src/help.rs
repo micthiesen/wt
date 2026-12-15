@@ -80,6 +80,7 @@ pub(crate) const LINES: &[&str] = &[
     "  J / K              Move row, stack, or folded section // reorder sort",
     "  w                  Set aside for later: the row and what is stacked on it, or a folded section's rows // hide park snooze defer backlog shelve",
     "  W                  Later: the worktrees set aside (w there brings one back) // hidden parked snoozed deferred backlog shelf",
+    "  F                  Notes for the row's agent, handed over with its next prompt: a adds, d d deletes // note inbox fyi memo tell remind message context",
     "",
     "Automations",
     "  Q                  Automations: running, queued and recent runs; c there clears the queue",

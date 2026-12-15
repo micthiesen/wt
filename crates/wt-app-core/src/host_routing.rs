@@ -76,7 +76,9 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::PrepareRestackIdleConfirm { .. }
         | UiAction::RestackIdle { .. }
         | UiAction::PrepareHarnesses { .. }
-        | UiAction::SetIssueOverride { .. } => false,
+        | UiAction::SetIssueOverride { .. }
+        | UiAction::AddNote { .. }
+        | UiAction::DeleteNote { .. } => false,
     }
 }
 
@@ -136,6 +138,8 @@ fn visit_keys(
         | UiAction::PrepareBase { key }
         | UiAction::SetBase { key, .. }
         | UiAction::SetIssueOverride { key, .. }
+        | UiAction::AddNote { key, .. }
+        | UiAction::DeleteNote { key, .. }
         | UiAction::OpenUrl { key, .. }
         | UiAction::PrepareSection { key }
         | UiAction::MoveSection { key, .. }
