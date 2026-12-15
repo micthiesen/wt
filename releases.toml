@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.51"
+date = "2026-12-14"
+title = "Creating worktrees no longer freezes the desktop"
+highlights = [
+  "Seeding node_modules no longer blocks every file save on the disk for 25 s",
+  "Repositories on pnpm's global virtual store skip the seed and install in 1 s",
+  "Owed checks read deployed code with git show, not wt next",
+]
+
+[[release]]
 version = "0.2.50"
 date = "2026-12-14"
 title = "Glyphs pack right; context counts against Claude Code's compact window"
