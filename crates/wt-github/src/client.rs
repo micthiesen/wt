@@ -2886,7 +2886,7 @@ fn bot_context_state(contexts: &[Value], options: &GithubOptions) -> Option<bool
             continue;
         }
         let pending = if str_at(check, "/__typename") == Some("CheckRun") {
-            str_at(check, "/status").is_some_and(|s| s != "COMPLETED")
+            crate::checks::check_run_unfinished(check)
         } else {
             matches!(str_at(check, "/state"), Some("PENDING" | "EXPECTED"))
         };
@@ -2931,7 +2931,7 @@ fn bot_head_check<'a>(
             continue;
         }
         let (at, review) = if str_at(check, "/__typename") == Some("CheckRun") {
-            let review = if str_at(check, "/status").is_some_and(|s| s != "COMPLETED") {
+            let review = if crate::checks::check_run_unfinished(check) {
                 HeadReview::Pending
             } else if str_at(check, "/conclusion") == Some("SUCCESS") {
                 HeadReview::Reviewed
@@ -3922,6 +3922,9 @@ mod transport_tests {
         let queued =
             serde_json::json!({"__typename": "CheckRun", "name": "CodeRabbit", "status": "QUEUED"});
         assert_eq!(state(&[reviewed, queued]), "pending");
+        // A run GitHub left at IN_PROGRESS after concluding it is a review.
+        let concluded = coderabbit("IN_PROGRESS", Some("SUCCESS"), "2026-12-02T12:00:00Z");
+        assert_eq!(state(&[concluded]), "clean");
     }
 
     /// Open threads count as a review of this head only once the bot's

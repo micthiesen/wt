@@ -225,6 +225,18 @@ pub(crate) fn wildcard_eq(pattern: &str, value: &str) -> bool {
     p.ends_with('*') || rest.is_empty()
 }
 
+/// Whether a check run is still to finish. One with a conclusion has
+/// finished whatever its status says: GitHub sometimes leaves an Actions job
+/// at `IN_PROGRESS` with its conclusion and completion time set, and counts
+/// it as finished in its own rollup.
+pub(crate) fn check_run_unfinished(check: &Value) -> bool {
+    check
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s != "COMPLETED")
+        && check.get("conclusion").and_then(Value::as_str).is_none()
+}
+
 /// Whether a check context ended as a failure, not as a pass, a skip or a
 /// neutral end.
 pub(crate) fn check_failed(check: &Value) -> bool {
@@ -296,10 +308,7 @@ fn rollup(
             .and_then(Value::as_str)
             .unwrap_or("");
         let is_pending = if typename == "CheckRun" {
-            check
-                .get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s != "COMPLETED")
+            check_run_unfinished(check)
         } else {
             matches!(
                 check.get("state").and_then(Value::as_str),
@@ -476,6 +485,25 @@ mod tests {
         let mut ran = draft.clone();
         ran.push(json!({"__typename":"CheckRun","name":"Tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:01:00Z"}));
         assert_eq!(rollup_checks(&ran, &[], &[]), (PrChecks::Pass, Vec::new()));
+    }
+
+    #[test]
+    fn a_check_run_with_a_conclusion_has_finished_whatever_its_status() {
+        let stuck = |conclusion: &str| json!({"__typename":"CheckRun","name":"Detect","status":"IN_PROGRESS","conclusion":conclusion,"startedAt":"2026-01-01T00:00:00Z"});
+        let tests = json!({"__typename":"CheckRun","name":"Tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:01:00Z"});
+        assert_eq!(
+            rollup_checks(&[stuck("SUCCESS"), tests.clone()], &[], &[]),
+            (PrChecks::Pass, Vec::new())
+        );
+        assert_eq!(
+            rollup_checks(&[stuck("FAILURE"), tests.clone()], &[], &[]),
+            (PrChecks::Fail, vec!["Detect".to_owned()])
+        );
+        let running = json!({"__typename":"CheckRun","name":"Detect","status":"IN_PROGRESS","conclusion":null,"startedAt":"2026-01-01T00:00:00Z"});
+        assert_eq!(
+            rollup_checks(&[running, tests], &[], &[]).0,
+            PrChecks::Pending
+        );
     }
 
     #[test]
