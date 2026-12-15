@@ -365,7 +365,8 @@ succeeds. Text in an answer is bounded and stripped of terminal control
 characters. The command runs on the host whose engine loads this
 configuration, with that host's credentials, and from `wt owed` and
 `wt done` in a worktree, which read it once for that worktree before they
-print (for at most 10 seconds). The engine and a command read on their
+print, and from `wt owed --all`, which reads it once for everything (each
+for at most 10 seconds). The engine and a command read on their
 own: an answer asked for before the one wt holds is older, and is not
 written over it.
 

@@ -129,6 +129,22 @@ pub async fn refresh(ctx: &AppContext, slug: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// [`poll`] for a command that lists every worktree: the provider is read
+/// now for everything the mirror holds, so results recorded a moment ago
+/// show. `Ok(false)` when no provider is configured.
+pub async fn refresh_all(ctx: &AppContext) -> Result<bool, String> {
+    let Some(config) = ctx.config.verification.clone() else {
+        return Ok(false);
+    };
+    let config = VerificationConfig {
+        timeout_seconds: config.timeout_seconds.min(REFRESH_TIMEOUT_SECONDS),
+        ..config
+    };
+    // New merges are the engine's to record: it sees them land.
+    poll(ctx, &config, Vec::new(), &ctx.cancellation).await?;
+    Ok(true)
+}
+
 /// One full read for the engine: plan what to ask from the worktrees'
 /// landed pull requests, ask, and write the answer.
 pub async fn poll(

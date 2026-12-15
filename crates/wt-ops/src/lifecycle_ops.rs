@@ -504,7 +504,7 @@ pub async fn landing_facts(
         let StageReach {
             in_production,
             deploys,
-        } = stage_reach(ctx, &row, github, landing.copy_of_merged_head, asked).await;
+        } = stage_reach(ctx, &row, github, landing.through_merged_pr(), asked).await;
         evidence.rows.insert(
             slug,
             LifecycleFacts {
@@ -600,17 +600,24 @@ pub async fn row_landings(
                 landing_evidence(ctx, row, stored, github, published_bases, &mut warning)
                     .await
                     .ok()
-                    .map(|landing| (row, landing.landed(), landing.copy_of_merged_head))
+                    .map(|landing| (row, landing.landed(), landing.through_merged_pr()))
             })
             .buffer_unordered(ROW_READS)
             .filter_map(std::future::ready)
             .collect()
             .await;
-    // GitHub not returning a pull request is no answer about it. One that
-    // it returns open or closed is, and stands against the history.
+    // GitHub not returning a pull request is no answer about it, and one it
+    // returns merged agrees with a history that says so. One that it
+    // returns open or closed stands against the history.
     let silent: Vec<String> = read
         .iter()
-        .filter(|(row, landed, _)| !landed && !github.prs.contains_key(&row.target.branch))
+        .filter(|(row, landed, _)| {
+            !landed
+                && github
+                    .prs
+                    .get(&row.target.branch)
+                    .is_none_or(|pr| pr.state == "MERGED")
+        })
         .map(|(row, _, _)| row.target.slug().to_owned())
         .collect();
     let history = if silent.is_empty() {
@@ -623,17 +630,19 @@ pub async fn row_landings(
     };
     let history = &history;
     stream::iter(read)
-        .map(|(row, landed, copy_of_merged_head)| async move {
+        .map(|(row, landed, through_merged_pr)| async move {
             let slug = row.target.slug();
             let stored = &state["slugs"][slug];
-            let landed = landed
-                || match history.get(slug) {
+            let by_history = !landed
+                && match history.get(slug) {
                     Some(events) => history_landed(ctx, row, events).await,
                     None => false,
                 };
+            let landed = landed || by_history;
             let owed = landed.then(|| owed_check_stages(stored));
             let asked = |stage| owed.is_some_and(|owed| owed.stage(stage));
-            let reach = stage_reach(ctx, row, github, copy_of_merged_head, asked).await;
+            // The history's landing is the merge of the row's pull request.
+            let reach = stage_reach(ctx, row, github, through_merged_pr || by_history, asked).await;
             (
                 slug.to_owned(),
                 wt_core::Landing::new(
@@ -733,8 +742,12 @@ async fn reached_production(
 }
 
 /// The commits that prove where the row's work landed: HEAD, and the merge
-/// commit of the PR merged at HEAD or at a head HEAD is a copy of
-/// (`copy_of_merged_head`). `None` when HEAD cannot be read.
+/// commit of the PR merged at HEAD, or of the merged PR the landing was
+/// proven through while HEAD is another commit (`copy_of_merged_head`: a
+/// copy of the head it merged from, the same patches, or the row's own
+/// history). Without it a squash merge, or a branch that moved after it
+/// merged, never reads as deployed: HEAD is not what was deployed. `None`
+/// when HEAD cannot be read.
 async fn landing_commits(
     ctx: &AppContext,
     row: &WorktreeRecord,
@@ -846,6 +859,13 @@ impl Landing {
     /// removal then carries as its witness.
     fn on_published_base(&self) -> bool {
         self.local_merged || self.patch_merged
+    }
+
+    /// The landing was proven through the branch's merged pull request
+    /// while HEAD is not the head it merged from: the work went where that
+    /// pull request's merge commit went, which HEAD alone cannot show.
+    fn through_merged_pr(&self) -> bool {
+        self.copy_of_merged_head || self.patch_merged
     }
 }
 

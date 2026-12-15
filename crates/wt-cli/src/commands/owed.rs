@@ -550,6 +550,7 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         return Ok(0);
     }
     let rows = inventory?.worktrees().cloned().collect::<Vec<_>>();
+    let provider_error = wt_ops::provider::refresh_all(ctx).await.err();
     let state = ctx
         .database
         .call(|store| Ok(store.read_wt_state()?))
@@ -625,6 +626,11 @@ pub async fn run_owed(ctx: &AppContext, args: &OwedArgs) -> Result<i32> {
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
         println!("\n{LANDING_UNKNOWN}: {}", unknown.join(", "));
+    }
+    if let Some(error) = provider_error {
+        println!(
+            "\nthe verification provider could not be read just now, so its checks are as last known: {error}"
+        );
     }
     Ok(0)
 }

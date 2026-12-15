@@ -1209,15 +1209,6 @@ async fn enrich(
                 }
                 _ => false,
             };
-            let merge_oid = pr.and_then(|pr| {
-                wt_core::merged_pr_oid(
-                    pr.head_ref_oid.as_deref(),
-                    head,
-                    copy_of_merged_head,
-                    &pr.state,
-                    pr.merge_commit_oid.as_deref(),
-                )
-            });
             let patch_landed_on_base = match base_ref.as_deref() {
                 Some(base_ref)
                     if merged_into_base
@@ -1237,6 +1228,17 @@ async fn enrich(
                 }
                 _ => false,
             };
+            // Landed by its patches, the work went where the merged pull
+            // request's merge commit went, as for a copy of its head.
+            let merge_oid = pr.and_then(|pr| {
+                wt_core::merged_pr_oid(
+                    pr.head_ref_oid.as_deref(),
+                    head,
+                    copy_of_merged_head || patch_landed_on_base,
+                    &pr.state,
+                    pr.merge_commit_oid.as_deref(),
+                )
+            });
             let ancestry_landed_on_base = local_landed_on_base;
             let local_landed_on_base =
                 local_landed_on_base || patch_landed_on_base || copy_of_merged_head;

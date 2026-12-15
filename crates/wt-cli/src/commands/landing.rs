@@ -113,6 +113,16 @@ fn list_depends_on_landing(state: &Value, slug: &str) -> bool {
     })
 }
 
+/// Whether `slug` owes a check in a stage `landing` does not show its work
+/// in.
+fn owed_stage_unreached(state: &Value, slug: &str, landing: Landing) -> bool {
+    wt_core::parse_work_status(&state["slugs"][slug]["work"]).is_some_and(|work| {
+        work.open_checks()
+            .into_iter()
+            .any(|(stage, _)| !landing.reached(stage))
+    })
+}
+
 /// Merges are final, so saved data that shows one still proves it; saved
 /// data that shows none proves nothing. Only the merged pull requests of
 /// the board's saved GitHub data are kept.
@@ -274,6 +284,13 @@ where
         let slug = row.target.slug().to_owned();
         let found = local.get(&slug).copied();
         match found {
+            // Landed, with a check owed in a stage the row has not been
+            // shown to reach: Git alone follows only HEAD there, and a
+            // squash merge or a branch that moved since is followed through
+            // its pull request's merge commit, which GitHub's data names.
+            Some(landing) if landing.base && owed_stage_unreached(state, &slug, landing) => {
+                open.push(row);
+            }
             Some(landing) if landing.base => {
                 result.insert(slug, RowLanding::known(landing));
             }
@@ -461,6 +478,8 @@ where
             // GitHub answered and holds nothing that could change what Git
             // read of this row.
             (None, Some(landing)) if fresh.is_some() && !reread => RowLanding::known(*landing),
+            // Git proved the landing; GitHub was asked only how far it got.
+            (None, Some(landing)) if landing.base => RowLanding::known(*landing),
             // With an answer from GitHub, a row it could not place has
             // evidence that could not be read: unknown, like no answer at
             // all.
@@ -683,6 +702,73 @@ mod tests {
         assert_eq!(read(verified.clone()).await.1, None);
         git(ctx, &["commit", "-m", "work of its own"]).await;
         assert_eq!(read(verified).await.1, None);
+    }
+
+    /// The check of a row its own history proves landed comes due when the
+    /// merge commit of its pull request is deployed. HEAD is not what was
+    /// deployed: it is the branch's own commit after a squash merge, and
+    /// another commit again once the branch has moved.
+    #[tokio::test]
+    async fn a_landing_proven_by_history_is_followed_through_the_merge_commit() {
+        let mut fixture = CommandFixture::new().await.unwrap();
+        std::sync::Arc::make_mut(&mut fixture.ctx.config)
+            .environments
+            .staging = Some(wt_config::EnvironmentConfig {
+            deployed: vec!["unused".into()],
+            ..Default::default()
+        });
+        let (row, state, merged_head) = squashed(&fixture).await;
+        let ctx = &fixture.ctx;
+        let branch = row.target.branch.clone();
+        // What the squash put on the base, which staging then deployed.
+        let squash = git(
+            ctx,
+            &["commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "squash"],
+        )
+        .await;
+        // The branch moved after it merged and was never pushed again.
+        git(ctx, &["commit", "--allow-empty", "-m", "local only"]).await;
+        let head = git(ctx, &["rev-parse", "HEAD"]).await;
+        ctx.database
+            .call(move |store| {
+                for event in [
+                    wt_core::WorktreeEventKind::Pr {
+                        number: 42,
+                        change: wt_core::PrChange::Merged,
+                    },
+                    wt_core::WorktreeEventKind::Landed {
+                        on: wt_core::LandedOn::Base,
+                        head: Some(head),
+                        landed_at_ms: None,
+                    },
+                ] {
+                    store.append_worktree_event("one", 1, &event)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut merged = github(&branch, "MERGED", &merged_head);
+        merged.prs.get_mut(&branch).unwrap().merge_commit_oid = Some(squash.clone());
+        let now = crate::commands::watch::clock().now_ms;
+        let read = |saved: Option<GithubData>, fresh: Option<Option<GithubData>>| {
+            let (fixture, row, state) = (&fixture, &row, &state);
+            async move {
+                let landing = one(fixture, row, state, Want::Lists, saved, fresh).await;
+                assert_eq!(landing.word(), "landed");
+                owed::derive(state, "one", landing, now).items[0].state
+            }
+        };
+
+        // Not deployed yet: landed, and waiting for the deploy.
+        assert_eq!(read(Some(merged.clone()), None).await, OwedState::Waiting);
+        git(ctx, &["update-ref", "refs/wt/deployed/staging", &squash]).await;
+        // Deployed: due, from the board's saved data alone.
+        assert_eq!(read(Some(merged.clone()), None).await, OwedState::Due);
+        // Saved data without the pull request: GitHub is asked.
+        assert_eq!(read(None, Some(Some(merged))).await, OwedState::Due);
+        // No answer from GitHub leaves the landing Git proved.
+        assert_eq!(read(None, Some(None)).await, OwedState::Waiting);
     }
 
     #[tokio::test]
