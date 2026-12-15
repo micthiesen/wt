@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.53"
+date = "2026-12-14"
+title = "Verification evidence can be written into the pull request"
+highlights = [
+  "New opt-in automation builtin:pr-verified-note, on status.verified",
+  "Each stage's evidence gets its own section; verifying again replaces it",
+  "A check closed while another is owed now keeps its evidence in full",
+]
+
+[[release]]
 version = "0.2.52"
 date = "2026-12-14"
 title = "Queued worktrees are created without waiting for their installs"
