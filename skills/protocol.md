@@ -41,8 +41,9 @@ refuses what it can check and says what to do instead; bare `wt status` and
   (real users' devices, data or traffic), and nothing a job fails loudly on.
   Write it as one line of what only that environment proves, then
   `STEPS: 1. <exact step, literal values, expected output> 2. ...`.
-- A failed check stays owed, never closed: fix it after `wt next` and stay
-  `ready --verify-in-<stage>` until it passes with the fix.
+- Run a check in its environment, reading deployed code with `git show
+  origin/<branch>:<path>`; `wt next` is for new PRs only. A failed check
+  stays owed: fix it there, `ready --verify-in-<stage>` until it passes.
 - Any other step is `wt wake <condition> -m "<step>"`, with
   `--before-release` when it must precede the next production release.
 - Every op is yours, never the human's: do it when due, asking approval

@@ -272,7 +272,10 @@ Examples:
     /// Keep a worktree whose PR landed and start its next PR on a fresh branch.
     #[command(after_help = "Examples:
   wt next --title \"Retry declined cards once\"
-  wt next --issue ENG-124")]
+  wt next --issue ENG-124
+
+Only for new work: it deletes the landed branch and moves the row out of Landed.
+To read what was deployed for a check, use git show origin/<branch>:<path>.")]
     Next(commands::next::NextArgs),
     /// Remove a worktree after checking for work that would be lost.
     #[command(name = "rm", alias = "remove")]
