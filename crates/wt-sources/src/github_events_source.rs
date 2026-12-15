@@ -211,12 +211,14 @@ fn admit(
     {
         return None;
     }
+    let queue_whole = snapshot.merge_queue_whole();
     let mut data: GithubData = serde_json::from_value(serde_json::json!({
         "prs": snapshot.prs, "mergeQueue": snapshot.merge_queue,
         "rateLimit": snapshot.rate_limit,
     }))
     .ok()?;
     data.prs.retain(|branch, _| branches.contains(branch));
+    data.merge_queue_complete = queue_whole;
     data.covered_branches = branches.iter().cloned().collect();
     // A start after the write is inconsistent; such data cannot be ordered.
     let fetch_started = snapshot
@@ -390,6 +392,26 @@ mod tests {
         assert!(validate(malformed, &branches, at(101_000), "current", "repo").is_none());
         assert!(snapshot_event(Path::new("/events/.github.json.123.tmp")));
         assert!(!snapshot_event(Path::new("/events/state.json")));
+    }
+
+    /// A branch missing from the daemon's merge queue is not queued only
+    /// when the daemon read the whole queue for that very write. Without
+    /// that, every rule and wait about a dropped merge reads "cannot tell".
+    #[test]
+    fn the_queue_is_whole_only_for_the_write_that_read_it_whole() {
+        let branches = vec!["feature".into()];
+        let complete = |whole_at: Option<u64>| {
+            let mut snapshot = snapshot();
+            snapshot.merge_queue_whole_at = whole_at;
+            validate(snapshot, &branches, at(101_000), "current", "repo")
+                .unwrap()
+                .data
+                .merge_queue_complete
+        };
+        assert!(complete(Some(100_000)));
+        assert!(!complete(None));
+        // An older daemon carried the claim into a later write of its own.
+        assert!(!complete(Some(99_000)));
     }
 
     /// A write after a read of one branch does not make the other branches

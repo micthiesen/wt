@@ -79,6 +79,7 @@ impl EventSource for AppEventSource {
                 return Ok(EventGithubData {
                     prs: serde_json::json!({}),
                     merge_queue: serde_json::json!({}),
+                    merge_queue_complete: false,
                     budget: None,
                 });
             }
@@ -108,6 +109,7 @@ impl EventSource for AppEventSource {
                 prs: serde_json::to_value(data.prs).map_err(|error| error.to_string())?,
                 merge_queue: serde_json::to_value(data.merge_queue)
                     .map_err(|error| error.to_string())?,
+                merge_queue_complete: data.merge_queue_complete,
                 budget: data.rate_limit.map(rate_budget),
             })
         })

@@ -21,7 +21,7 @@ Fire keys embed the PR's head SHA where relevant: a new push produces a new key 
 | `review_bot.unresolved` | the configured [`[review_bot]`](configuration.md#review_bot--the-bot-review-track) has unresolved findings — unresolved threads or unticked checklist boxes, per `unresolved_via` |
 | `review.changes_requested` | a human review requested changes |
 | `pr.conflict` | the merge-tree probe says the branch conflicts with its effective base |
-| `pr.merge_dropped` | wt armed the PR's merge (`wt merge`, the TUI's arm or ship, or the retry that arms once checks report) and GitHub no longer holds it: the PR is still OPEN with no auto-merge request and no merge-queue entry. The queue evicted it or GitHub turned auto-merge off (a failed check, a conflict, a new push), which GitHub tells nobody. Needs fresh GitHub data whose merge-queue read was complete; a partial queue read is not proof that the PR left it. It also needs GitHub to have been seen holding the merge once, in a read made after the arming (auto-merge requested or the PR in the queue); wt records that sighting on the arming, and an arming never seen held does not fire. Builds older than v0.1.73 cancel a merge without clearing wt's record of it, and sessions stay pinned to the build that started them, so **an arm cancelled by such a build may fire once**. The record of the arming is cleared by `wt merge --cancel` or the TUI's disarm, when the branch lands, when the PR closes and when the worktree is removed, so none of those fire. The fire key carries the arming's timestamp: **one arming fires at most once**, and arming again is a new merge that may be dropped again. The detail says what was observed (`#123 left the merge queue` / `auto-merge was dropped on #123`) and the likely cause when the row already shows one (failing checks, a conflict, commits pushed after the arming). The arm reply can arrive before GitHub's read shows the queue entry, so wt ignores GitHub's answer for the first 90 seconds after an arming, and the default 120-second settle rides out the rest; a lower `settle_seconds` does not shorten the 90 seconds. |
+| `pr.merge_dropped` | wt armed the PR's merge (`wt merge`, the TUI's arm or ship, or the retry that arms once checks report) and GitHub no longer holds it: the PR is still OPEN with no auto-merge request and no merge-queue entry. The queue evicted it or GitHub turned auto-merge off (a failed check, a conflict, a new push), which GitHub tells nobody. Needs fresh GitHub data whose merge-queue read was complete; a partial queue read is not proof that the PR left it. It also needs GitHub to have been seen holding the merge once, in a read made after the arming (auto-merge requested or the PR in the queue); wt records that sighting on the arming, and an arming never seen held does not fire. Builds older than v0.1.73 cancel a merge without clearing wt's record of it, and sessions stay pinned to the build that started them, so **an arm cancelled by such a build may fire once**. The record of the arming is cleared by `wt merge --cancel` or the TUI's disarm, when the branch lands, when the PR closes and when the worktree is removed, so none of those fire. It does not fire while the status carries a [`--blocked-on` gate](owed.md#items) either: the gate says not yet, and the fire is kept for when the gate clears. See [Recovering a dropped merge](#recovering-a-dropped-merge) for the rule to pair it with. The fire key carries the arming's timestamp: **one arming fires at most once**, and arming again is a new merge that may be dropped again. The detail says what was observed (`#123 left the merge queue` / `auto-merge was dropped on #123`) and the likely cause when the row already shows one (failing checks, a conflict, commits pushed after the arming). The arm reply can arrive before GitHub's read shows the queue entry, so wt ignores GitHub's answer for the first 90 seconds after an arming, and the default 120-second settle rides out the rest; a lower `settle_seconds` does not shorten the 90 seconds. |
 | `wt.merged` | a non-stacked worktree's branch landed (merged / upstream gone / PR merged — the same set the `c` clean sweep uses). A branch with no commits of its own never counts as landed, however contained it looks — see the landed-work guard in the lifecycle service. Rules running `builtin:close-issue`, `builtin:delete-branch`, or a shell action declared `external = true` also evaluate stack members — those runs never touch the worktree, so the clean-vs-restack race the exclusion protects against doesn't apply. An `external = true` shell action also fires for a worktree that is retained rather than cleanable (an owed `--verify-in-*` check, local changes) once fresh GitHub data shows its PR merged: a tracker update is about the landing, not the checkout |
 | `stack.parent_merged` | a stack (worktrees chained by their recorded fork bases — see [stacked-prs.md](stacked-prs.md)) has a merged member with open members stacked on it |
 | `status.verification_due` | an owed [post-merge check](owed.md#items) has come due: a `--verify-in-staging` check once the branch lands on base, a `--verify-in-production` check once the landing reaches `[branch] production` (proved from Git: HEAD, or the exact merge commit of the PR merged at HEAD, is contained in the production branch; without a separate production branch, the base landing). When the check's stage has an [`[environments]` deploy probe](configuration.md#environmentsstaging-and-environmentsproduction-optional-deploy-probes), it comes due only once that stage is also running the landing: the same commit is contained in the commit the probe last reported. A stage whose probe has not answered yet is not deployed. A worktree can owe a check in each stage, and each fires on its own. Fires **once per obligation**: the key is `<rule>:verify:<slug>:<stage>:<hash of the steps>`, with the check's not-before time appended only when it has one (so a check put off with `wt done <stage> --again <time>` fires again then, and checks delivered before that existed do not), not the assertion time, so the run's own `needs-human` or `needs-testing` re-assertion after a failure does not rerun it; new steps are a new check. Re-owing identical steps on the same worktree does not fire again while the ledger remembers the key (30 days); after that an obligation still owed fires once more. Settle defaults to **600 seconds**, the delay before the run starts: deploys lag merges, and a run that starts after the deploy has likely finished confirms it once instead of polling for it. With a deploy probe for both stages (`[environments.staging]` and `[environments.production]`) the trigger already waited for the deploy, so the default is **30 seconds**; with one probe or none it stays 600. Set `settle_seconds` to tune it. The PR-merged leg of "landed" is gated on GitHub freshness. Pair it with a session action whose prompt confirms the deploy for the stage before running the steps |
@@ -238,6 +238,42 @@ or 30 when both stages have deploy probes). Configuration cannot use the id.
   with a deploy probe, a promotion to a separate production branch, a merge
   with no pull request) its session is woken: a second prompt costs less
   than a missed one.
+
+## Recovering a dropped merge
+
+Arming a merge is the decision to merge that pull request, whoever armed it:
+the person with the board's arm key, or an agent that was handed the merge.
+When GitHub drops it, [`pr.merge_dropped`](#triggers) can hand the merge to
+the worktree's own session, which gets it back in with the `babysit` skill
+(find out why it was dropped, fix that, wait for the review and the checks,
+arm again, stay until it lands). The person who armed it is not asked again.
+
+```toml
+[[actions]]
+id       = "merge-dropped"
+name     = "Recover a dropped merge"
+prompt   = "{{skill_prefix}}babysit wt armed the merge of this branch's PR ({{pr}}) and GitHub dropped it: the PR is open, out of the merge queue and has no auto-merge request. The arming was the decision to merge, so the merge is yours now. Find out why it was dropped, fix the cause, and arm it again with `wt merge` when the skill's conditions for merging hold. If the human has said not to merge yet, do not arm it: say in one line why it was dropped."
+target   = "session"
+requires = ["pr"]
+
+[[automations]]
+id  = "merge-dropped"
+on  = "pr.merge_dropped"
+run = "merge-dropped"
+```
+
+- **It starts the session.** A session prompt resumes a stopped session and
+  waits for a busy one, like every prompt wt delivers.
+- **The skill's own conditions still decide.** A branch with open findings, a
+  conflict, failing checks or a risk the agent cannot claim is fixed first or
+  left at the status the facts support; nothing is armed again unchanged
+  after a real failure.
+- **A gate outranks the arming.** With a `--blocked-on` gate on the status
+  the trigger waits, and fires once the gate clears if the merge is still
+  dropped. To call a merge off for good, disarm it (`wt merge --cancel` or
+  the board's disarm), which clears the record.
+- **Once per arming.** The agent's own `wt merge` is a new arming, so a
+  second drop is handed over again.
 
 ## Filing new worktrees
 

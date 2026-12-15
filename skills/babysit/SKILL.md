@@ -2,8 +2,8 @@
 name: babysit
 description: >-
   Drives this worktree's own PR through review-bot rounds and merges it, when
-  the human hands you the merge (/babysit, asks you to land your branch, or
-  `wt status` says the merge is yours).
+  the human hands you the merge (/babysit, asks you to land your branch,
+  `wt status` says the merge is yours, or a merge armed for it was dropped).
   Not for the manager session; fleet-wide work is `shepherd`.
 targets:
   - '*'
@@ -15,6 +15,11 @@ user_invocable: true
 **Invoking this hands you the merge for this one branch.** The human
 otherwise merges. Merge when the branch has earned it, and say plainly when it
 has not; parking at `ready` to ask is the wrong answer.
+
+**A merge armed for your PR and then dropped is the same hand-over.** Arming
+it was the decision to merge, whoever armed it (the person's arm key
+included), so when wt tells you GitHub dropped it, the loop below gets it
+merged. A gate or a "not yet" from the human since then outranks the arming.
 
 **Scope: your worktree only.** Never touch another worktree's branch, PR or
 threads.

@@ -194,6 +194,12 @@ pub struct GithubSnapshot {
     pub prs: Value,
     #[serde(default)]
     pub merge_queue: Value,
+    /// The `updated_at` of the write whose `merge_queue` holds every entry
+    /// of the queue, so that a branch missing from it is not queued. It is
+    /// matched against `updated_at` because an older daemon carries unknown
+    /// fields forward into writes whose queue it never judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_queue_whole_at: Option<u64>,
     /// The budget after the read that produced this snapshot, when GitHub
     /// reported one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,6 +231,11 @@ pub struct GithubSnapshot {
 }
 
 impl GithubSnapshot {
+    /// Whether `merge_queue` holds every entry of the queue.
+    pub fn merge_queue_whole(&self) -> bool {
+        self.merge_queue_whole_at == Some(self.updated_at)
+    }
+
     /// Whether this build reads the fields as the writer meant them.
     pub fn schema_current(&self) -> bool {
         self.schema == Some(SNAPSHOT_SCHEMA)
@@ -259,6 +270,8 @@ pub struct EventDaemonState {
 pub struct EventGithubData {
     pub prs: Value,
     pub merge_queue: Value,
+    /// Whether `merge_queue` holds every entry of the queue.
+    pub merge_queue_complete: bool,
     pub budget: Option<RateBudget>,
 }
 

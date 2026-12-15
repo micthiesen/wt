@@ -697,6 +697,11 @@ fn evaluate_row(
         }
         AutomationTrigger::PrMergeDropped => {
             let arm = row.merge_arm.as_ref()?;
+            // A gate set since the arming says "not yet": a rule here asks
+            // for the merge back, so it waits for the gate to clear.
+            if row.work.as_ref().is_some_and(status_is_gated) {
+                return None;
+            }
             let pr = fresh_open_pr(row, context)?;
             if merge_dropped(
                 arm,
@@ -2188,6 +2193,16 @@ mod tests {
         assert_eq!(fires(&row, &context)[0].fire_keys, fire.fire_keys);
         assert_eq!(resets(&row, &context), 0);
         context.now_ms = ARMED + MERGE_ARM_GRACE_MS;
+
+        // A gate set after the arming holds the fire, and it comes back
+        // unspent when the gate clears.
+        let mut gated = WorkStatusRecord::new(WorkState::Ready, "2026-10-01T00:00:00Z");
+        gated.blocked_on = Some("the next release".into());
+        row.work = Some(gated);
+        assert!(fires(&row, &context).is_empty());
+        row.work.as_mut().unwrap().blocked_on = None;
+        assert_eq!(fires(&row, &context)[0].fire_keys, fire.fire_keys);
+        row.work = None;
 
         // GitHub's answer may predate an arming this recent: not a drop,
         // and not proof the merge is intact either.

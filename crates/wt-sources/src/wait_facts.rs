@@ -981,8 +981,9 @@ impl RowReader {
     }
 
     /// GitHub's answer covering `branches`, or `None` when there is no
-    /// current one. The daemon's snapshot does not say whether it holds the
-    /// whole merge queue, so a question about the queue goes to GitHub.
+    /// current one. A question about the queue goes to GitHub: a snapshot
+    /// from a daemon that predates recording whether it holds the whole
+    /// merge queue never says so, and the wait would not end.
     async fn github(
         &mut self,
         ctx: &AppContext,

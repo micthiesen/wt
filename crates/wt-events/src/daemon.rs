@@ -582,15 +582,20 @@ fn held_deadline(deadline: Option<Instant>, hold: Option<Instant>) -> Option<Ins
 
 /// `base` with the pull requests of `named` replaced by what a read of
 /// exactly those branches returned: a branch the read found no pull request
-/// for loses its entry, and no other branch is touched. The merge queue is
-/// repository-wide and every read returns it, so the newer one stands. The
+/// for loses its entry, and no other branch is touched. The same goes for
+/// the merge queue, which every read returns: a named branch takes the
+/// read's entry, and loses its own only when the read held the whole queue
+/// (`queue_whole`). Every other branch's entry stays as old as its pull
+/// request, because a newer queue beside an older pull request would show
+/// one that merged meanwhile as open and dropped from the queue. The
 /// snapshot keeps the read start of its oldest data; `branch_reads` records
 /// which branches are newer. `None` when either side is not a branch map.
 pub(super) fn merge_scoped(
     base: &GithubSnapshot,
     named: &BTreeSet<String>,
     prs: &Value,
-    merge_queue: Value,
+    merge_queue: &Value,
+    queue_whole: bool,
     started_ms: u64,
 ) -> Option<GithubSnapshot> {
     let read = prs.as_object()?;
@@ -603,7 +608,19 @@ pub(super) fn merge_scoped(
         };
         merged.branch_reads.insert(branch.clone(), started_ms);
     }
-    merged.merge_queue = merge_queue;
+    if let Some(queue) = merged.merge_queue.as_object_mut() {
+        for branch in named {
+            match merge_queue.get(branch) {
+                Some(entry) => {
+                    queue.insert(branch.clone(), entry.clone());
+                }
+                None if queue_whole => {
+                    queue.remove(branch);
+                }
+                None => {}
+            }
+        }
+    }
     Some(merged)
 }
 
@@ -994,7 +1011,9 @@ async fn scheduler(
                                     updated_at: finished_ms, fetch_started_at_ms: Some(fetch_started_at_ms),
                                     swept_at_ms: Some(finished_ms), branch_reads: BTreeMap::new(),
                                     branches: fetch_branches.into_iter().collect(), prs: data.prs,
-                                    merge_queue: data.merge_queue, rate_limit: budget, rate_windows,
+                                    merge_queue: data.merge_queue,
+                                    merge_queue_whole_at: data.merge_queue_complete.then_some(finished_ms),
+                                    rate_limit: budget, rate_windows,
                                     next_fetch_at_ms: Some(fetch_started_at_ms.saturating_add(paced_ms)),
                                     writer_sha: config.writer_sha.clone(),
                                     schema: Some(crate::SNAPSHOT_SCHEMA),
@@ -1004,7 +1023,7 @@ async fn scheduler(
                                 })
                             }
                             ReadScope::Branches(named) => base.as_ref()
-                                .and_then(|base| merge_scoped(base, named, &data.prs, data.merge_queue, fetch_started_at_ms))
+                                .and_then(|base| merge_scoped(base, named, &data.prs, &data.merge_queue, data.merge_queue_complete, fetch_started_at_ms))
                                 .map(|mut merged| {
                                     // The next read of every branch is paced by what one costs.
                                     full_paced_ms = paced_interval_ms(
@@ -1012,7 +1031,11 @@ async fn scheduler(
                                         budget.map(|budget| RateBudget { cost: full_cost.max(budget.cost), ..budget }),
                                         finished_ms,
                                     );
+                                    // Whether the queue is whole is still
+                                    // what the read of every branch said.
+                                    let whole = merged.merge_queue_whole();
                                     merged.updated_at = finished_ms;
+                                    merged.merge_queue_whole_at = whole.then_some(finished_ms);
                                     // Readers pace their own reads of every
                                     // branch by this cost, not a scoped read's.
                                     merged.rate_limit = budget.map(|budget| RateBudget { cost: full_cost.max(budget.cost), ..budget });
@@ -1374,14 +1397,16 @@ mod tests {
                         .map(|branch| (branch.clone(), json!({"read": read})))
                         .collect();
                     return Ok(EventGithubData {
+                        merge_queue: Value::Object(prs.clone()),
                         prs: Value::Object(prs),
-                        merge_queue: json!({"read": read}),
+                        merge_queue_complete: true,
                         budget,
                     });
                 }
                 Ok(EventGithubData {
                     prs: json!({"branches": branches}),
                     merge_queue: json!({}),
+                    merge_queue_complete: false,
                     budget,
                 })
             })
@@ -2134,7 +2159,7 @@ mod tests {
             swept_at_ms: Some(1_100),
             branches: vec!["a".into(), "b".into(), "c".into()],
             prs: json!({"a": {"n": 1}, "b": {"n": 1}, "c": {"n": 1}}),
-            merge_queue: json!({"a": 1}),
+            merge_queue: json!({"a": 1, "b": 1, "c": 1}),
             ..GithubSnapshot::default()
         };
         // The read asked about a and b and found a pull request only for a.
@@ -2143,12 +2168,27 @@ mod tests {
             &base,
             &names(&["a", "b"]),
             &json!({"a": {"n": 2}, "c": {"n": 2}}),
-            json!({"a": 2}),
+            &json!({"a": 2}),
+            true,
             5_000,
         )
         .unwrap();
         assert_eq!(merged.prs, json!({"a": {"n": 2}, "c": {"n": 1}}));
-        assert_eq!(merged.merge_queue, json!({"a": 2}));
+        // The queue the read held whole lacks b and c: b, which it asked
+        // about, left the queue, and c's entry stays as old as c's pull
+        // request, which may have merged since.
+        assert_eq!(merged.merge_queue, json!({"a": 2, "c": 1}));
+        // A page that was not the whole queue does not show b gone.
+        let partial = merge_scoped(
+            &base,
+            &names(&["a", "b"]),
+            &json!({}),
+            &json!({"a": 2}),
+            false,
+            5_000,
+        )
+        .unwrap();
+        assert_eq!(partial.merge_queue, json!({"a": 2, "b": 1, "c": 1}));
         // The snapshot is still only as recent as its oldest part.
         assert_eq!(merged.fetch_started_at_ms, Some(1_000));
         assert_eq!(merged.swept_at_ms, Some(1_100));
@@ -2158,17 +2198,18 @@ mod tests {
         );
         assert_eq!(merged.branches, base.branches);
         // A later scoped read of another branch keeps the first one's stamp.
-        let again = merge_scoped(&merged, &names(&["c"]), &json!({}), json!({}), 6_000).unwrap();
+        let again =
+            merge_scoped(&merged, &names(&["c"]), &json!({}), &json!({}), true, 6_000).unwrap();
         assert_eq!(again.prs, json!({"a": {"n": 2}}));
         assert_eq!(again.branch_reads.get("a"), Some(&5_000));
         assert_eq!(again.branch_reads.get("c"), Some(&6_000));
         // Without a branch map on both sides nothing is merged.
-        assert!(merge_scoped(&base, &names(&["a"]), &json!([]), json!({}), 1).is_none());
+        assert!(merge_scoped(&base, &names(&["a"]), &json!([]), &json!({}), true, 1).is_none());
         let odd = GithubSnapshot {
             prs: json!(null),
             ..base.clone()
         };
-        assert!(merge_scoped(&odd, &names(&["a"]), &json!({}), json!({}), 1).is_none());
+        assert!(merge_scoped(&odd, &names(&["a"]), &json!({}), &json!({}), true, 1).is_none());
     }
 
     #[test]
@@ -2237,6 +2278,7 @@ mod tests {
         );
         assert_eq!(swept.swept_at_ms, Some(swept.updated_at));
         assert!(swept.branch_reads.is_empty());
+        assert!(swept.merge_queue_whole());
 
         // The branch's pull request is gone by the time its check finishes.
         source.without_pr.lock().unwrap().insert("feature-x".into());
@@ -2250,7 +2292,11 @@ mod tests {
             vec!["feature-x".to_owned()]
         );
         assert_eq!(scoped.prs, json!({"remote-only": {"read": 1}}));
-        assert_eq!(scoped.merge_queue, json!({"read": 2}));
+        // The branch read again left the queue with its pull request; the
+        // other keeps the entry read with its own. The queue is as whole
+        // as the read of every branch found it.
+        assert_eq!(scoped.merge_queue, json!({"remote-only": {"read": 1}}));
+        assert!(scoped.merge_queue_whole());
         assert_eq!(scoped.branches, swept.branches);
         assert_eq!(scoped.fetch_started_at_ms, swept.fetch_started_at_ms);
         assert_eq!(scoped.swept_at_ms, swept.swept_at_ms);
