@@ -24,6 +24,7 @@ pub struct NewCommandArgs {
 /// What to do with a worktree once it exists, so launching a task is one
 /// command. Separate invocations are safe to run in parallel.
 #[derive(Debug, Clone, Args, Default)]
+#[command(group(clap::ArgGroup::new("defers-install").args(["note", "start"]).multiple(true)))]
 pub struct LaunchArgs {
     /// Put the new worktree in this section (created if new; `-` is the inbox).
     #[arg(long, value_name = "NAME")]
@@ -31,15 +32,17 @@ pub struct LaunchArgs {
     /// Write this file (`-` for stdin) as the new worktree's prompt.txt brief.
     #[arg(long, value_name = "FILE")]
     pub brief: Option<String>,
-    /// Queue the new worktree as `todo` with this note.
+    /// Queue the new worktree as `todo` with this note. Dependencies then
+    /// install in the background.
     #[arg(short = 'm', long = "note", allow_hyphen_values = true)]
     pub note: Option<String>,
     /// Start the worktree's agent on the brief once everything else is set.
     /// Dependencies then install in the background.
     #[arg(long)]
     pub start: bool,
-    /// With --start, finish the dependency install before anything else.
-    #[arg(long, requires = "start")]
+    /// With --start or --note, finish the dependency install before anything
+    /// else.
+    #[arg(long, requires = "defers-install")]
     pub wait_install: bool,
     /// With --start, start the Claude Code session on this model family,
     /// such as `fable` or `opus`. Only when a specific model was asked for.
@@ -52,10 +55,13 @@ impl LaunchArgs {
         self.section.is_some() || self.brief.is_some() || self.note.is_some() || self.start
     }
 
-    /// Only a launch that starts an agent defers the install: a script that
-    /// creates a worktree and returns relies on finding dependencies present.
+    /// A launch that starts an agent or queues the worktree defers the
+    /// install: the agent starts at once, and nothing waits on a queued
+    /// worktree, so a wave of them is not created at the pace of its
+    /// installs. A script that creates a worktree and returns relies on
+    /// finding dependencies present.
     fn install_timing(&self) -> InstallTiming {
-        if self.start && !self.wait_install {
+        if (self.start || self.note.is_some()) && !self.wait_install {
             InstallTiming::Deferred
         } else {
             InstallTiming::Inline
@@ -116,6 +122,10 @@ pub async fn run(ctx: &AppContext, args: &NewCommandArgs) -> Result<i32> {
             eprintln!("  {}", owed.manual(&created));
         }
         return Ok(1);
+    }
+    // A queued worktree has no agent whose start begins its install.
+    if let Some(target) = owed_install.take() {
+        background_install(ctx, target).await;
     }
     Ok(code)
 }
@@ -314,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_launch_that_starts_an_agent_defers_the_install() {
+    fn a_launch_that_starts_or_queues_defers_the_install() {
         let timing = |args: &[&str]| parse(args).launch.install_timing();
         assert_eq!(timing(&["ENG-1"]), InstallTiming::Inline);
         assert_eq!(
@@ -322,16 +332,23 @@ mod tests {
             InstallTiming::Inline
         );
         assert_eq!(timing(&["ENG-1", "--start"]), InstallTiming::Deferred);
+        assert_eq!(timing(&["ENG-1", "-m", "queued"]), InstallTiming::Deferred);
         assert_eq!(
-            timing(&["ENG-1", "--start", "--wait-install"]),
-            InstallTiming::Inline
+            timing(&["ENG-1", "--start", "-m", "go"]),
+            InstallTiming::Deferred
         );
+        for waited in [
+            &["ENG-1", "--start", "--wait-install"][..],
+            &["ENG-1", "-m", "queued", "--wait-install"],
+        ] {
+            assert_eq!(timing(waited), InstallTiming::Inline);
+        }
         let command = NewCommandArgs::augment_args(Command::new("new"));
         assert!(
             command
                 .try_get_matches_from(["new", "ENG-1", "--wait-install"])
                 .is_err(),
-            "--wait-install without --start changes nothing, so it is refused"
+            "--wait-install without --start or --note changes nothing, so it is refused"
         );
     }
 

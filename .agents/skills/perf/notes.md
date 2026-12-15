@@ -30,6 +30,12 @@ instead of 25 to 28 s. Per-package clones were not enough: the largest package
 is 140,000 entries and held renames 3.5 s. A main clone on pnpm's global
 virtual store is not seeded at all.
 
+Confirmed on the real machine with v0.2.51: a creation's seed ran 36 s and no
+rename beside it waited over 53 ms. `wt new -m` (queued, not started) now
+leaves its install to the background as `--start` does, so a wave returns at
+about 3 s a worktree (origin probe 1.3 s, checkout 1.4 s) and its installs
+follow, three at a time.
+
 The cost that remains is the entries themselves, about 40,000 a second in the
 kernel whatever makes them. The repository removes it: with
 `enableGlobalVirtualStore` a checkout's `node_modules` is 2,116 links (1.8 MB)
