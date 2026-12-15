@@ -1,5 +1,50 @@
 # Performance notes
 
+### Desktop freeze through a wave of creations: a directory clone holds the rename lock (2026-12-14)
+
+Report: creating about 30 worktrees in a row made the whole desktop crawl for
+15 minutes (the Dock took 10 s to show, typed keys did not appear). Memory was
+fine (32 GB, 68% free), load about 13 on 12 cores, `mds` 1%, `fseventsd` 15%,
+`kernel_task` 30%. The app log showed the creations running one after another,
+27 to 34 s each, 23 to 29 s of it in `dependency-seed`; inside one seed window
+a `git branch` (26.0 s), three `git status` (6.9 s each) and a tracker script
+(9.1 s), started at different times, all ended in the same 30 ms, as the seed
+did. Under `wt::process` these are `slow subprocess` lines.
+
+Cause: `seed_from_main_clone` cloned the main clone's `node_modules/.pnpm`
+(1,000,000 entries, 4.9 GB) with one `clonefile` call, and APFS holds the
+volume's rename lock for the whole of a directory clone. A probe beside a
+25.5 s clone (`mkdir`, `fsync`, `F_FULLFSYNC`, a SQLite commit, `stat`,
+`readdir`, spawning `true` and `git status`) saw nothing slower than 34 ms
+except `rename`, which waited 25,546 ms: the one rename in flight sat out the
+clone. Every atomic save (preferences, editors, Git's index and refs, wt's own
+JSON) is a rename, so each application stopped at its next save. Deleting the
+same tree (`rm -rf`, 44 s) held no rename longer than 36 ms. Rift had the same
+call over the whole repository (43 s, the October entry below), so the freeze
+is older than the seed.
+
+Fix: the seed clones in parts of at most 500 entries (`CLONE_ENTRIES` in
+`crates/wt-lifecycle/src/seed.rs`). On the same tree the longest rename wait
+beside a seed fell from 25,546 ms to 73 ms (p99 28 ms) and the seed took 31 s
+instead of 25 to 28 s. Per-package clones were not enough: the largest package
+is 140,000 entries and held renames 3.5 s. A main clone on pnpm's global
+virtual store is not seeded at all.
+
+The cost that remains is the entries themselves, about 40,000 a second in the
+kernel whatever makes them. The repository removes it: with
+`enableGlobalVirtualStore` a checkout's `node_modules` is 2,116 links (1.8 MB)
+and a warm install into an empty checkout took 0.8 to 1.1 s on pnpm 12.29.0
+and 2.4 to 3.0 s on 11.29.1, with no rename over 7 ms. pnpm 10.34.5 and
+10.34.10 have the setting but import every package again for each checkout
+(70 to 84 s), so it needs pnpm 11 or later.
+
+Fast checks next time: `jq -c 'select(.fields.message == "slow subprocess")'`
+on the app log, looking for unrelated commands that end together; and
+`WT_SEED_COST_MAIN=<main clone> cargo test -p wt-lifecycle --release seed_cost
+-- --ignored --nocapture`, which prints the seed's duration and the rename
+waits beside it. A probe that only stats, creates and syncs files will not see
+this stall: it has to rename.
+
 ### What the wt service costs when nobody is looking (2026-12-08)
 
 Sealed fixtures (42 worktrees with 1,000 tracked files each, 10 tmux

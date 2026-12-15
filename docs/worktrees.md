@@ -37,6 +37,15 @@ lock (`main-dependency-sync` in `<git common dir>/wt-locks`), so it waits for
 an install in progress and an install waits for it: a checkout never copies a
 half-installed package tree.
 
+The copy clones entries, not file data, and each entry still costs: a
+1,000,000-entry `node_modules` takes about 30 s a checkout. It is made in
+parts of at most 500 entries because one `clonefile` over a directory holds
+the volume's rename lock until it returns, and every atomic save and Git index
+write on the disk waits behind it. A repository that wants creation to cost
+nothing keeps its packages out of the checkout: with pnpm's global virtual
+store a checkout's `node_modules` is about 2,000 links, wt does not seed it,
+and the install takes about a second.
+
 ## Removal
 
 Every destroy path checks dirtiness and unpushed commits itself before calling

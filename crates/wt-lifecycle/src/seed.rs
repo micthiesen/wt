@@ -7,6 +7,12 @@
 //! still runs and decides what the checkout gets: it relinks every project,
 //! rewrites the bin shims to the checkout's own paths, and adds or removes
 //! whatever its lockfile differs by.
+//!
+//! A clone avoids copying file data, not creating each entry: that workspace
+//! grew to 1,000,000 entries and 25 s a seed. The tree is therefore cloned in
+//! bounded parts ([`CLONE_ENTRIES`]), never in one call, and nothing is seeded
+//! where pnpm's global virtual store is in use ([`packages_in_checkout`],
+//! [`asks_for_global_store`]).
 
 use std::{
     io,
@@ -27,6 +33,16 @@ const PNPM_OWN: [&str; 4] = [
 /// Where pnpm records the workspace's projects, by absolute path.
 const WORKSPACE_STATE: &str = ".pnpm-workspace-state-v1.json";
 
+/// The most entries one directory clone may create. `clonefile` on a
+/// directory holds the volume's rename lock until it returns, so every rename
+/// on the disk waits for it: each atomic save of every application, each Git
+/// index write. One call over a 1,000,000-entry `.pnpm` held them for 25 s
+/// per new checkout, which froze the desktop through a wave of creations.
+/// Measured on that tree with this bound (`seed_cost` below): the longest
+/// wait of a rename beside the seed was 73 ms and the seed took 31 s, against
+/// 160 ms and 28.5 s with 2,000.
+const CLONE_ENTRIES: usize = 500;
+
 /// Clone the main clone's `node_modules` into `checkout`, for the root and each
 /// workspace project the checkout also has. Returns how many directories it
 /// seeded, 0 when there was nothing to seed, including when the main clone
@@ -42,6 +58,8 @@ pub(crate) fn seed_pnpm_modules(
     if !cfg!(target_os = "macos")
         || checkout.join("node_modules").symlink_metadata().is_ok()
         || !main.join("node_modules").join(".modules.yaml").is_file()
+        || !packages_in_checkout(main)
+        || asks_for_global_store(checkout)
     {
         return Ok(0);
     }
@@ -68,7 +86,12 @@ pub(crate) fn seed_pnpm_modules(
                     .to_str()
                     .is_some_and(|name| !name.starts_with('.') || PNPM_OWN.contains(&name));
                 if keep {
-                    clone(&source.join(&name), &target.join(&name))?;
+                    clone_tree(
+                        &source.join(&name),
+                        &target.join(&name),
+                        CLONE_ENTRIES,
+                        &cancelled,
+                    )?;
                 }
             }
         }
@@ -154,6 +177,87 @@ fn projects(main: &Path) -> Vec<PathBuf> {
         }
     }
     projects
+}
+
+/// Whether pnpm keeps the main clone's packages inside its `node_modules`
+/// (`virtualStoreDir` in pnpm's record is the `.pnpm` there). With pnpm's
+/// global virtual store they live in the store instead: `node_modules` holds
+/// links whose targets depend on where the checkout is, and the install into
+/// an empty checkout takes about a second, so there is nothing worth copying.
+/// A record that does not say, as older pnpm's does not, is the usual layout.
+fn packages_in_checkout(main: &Path) -> bool {
+    let modules = main.join("node_modules");
+    let recorded = std::fs::read_to_string(modules.join(".modules.yaml"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|record| Some(record.get("virtualStoreDir")?.as_str()?.to_owned()));
+    recorded.is_none_or(|dir| modules.join(dir) == modules.join(".pnpm"))
+}
+
+/// Whether the checkout's own pnpm settings turn the global virtual store on.
+/// Its install then builds links into the store whatever the main clone last
+/// installed, and a seed would only be a tree for pnpm to delete first: the
+/// state of every checkout between a repository adopting the setting and its
+/// main clone being installed again.
+fn asks_for_global_store(checkout: &Path) -> bool {
+    let sets = |file: &str, key: &str, separator: char| {
+        std::fs::read_to_string(checkout.join(file)).is_ok_and(|text| {
+            text.lines().any(|line| {
+                line.split_once(separator).is_some_and(|(name, value)| {
+                    name.trim_end().trim_matches(['"', '\'']) == key
+                        && value.split('#').next().is_some_and(|v| v.trim() == "true")
+                })
+            })
+        })
+    };
+    sets("pnpm-workspace.yaml", "enableGlobalVirtualStore", ':')
+        || sets(".npmrc", "enable-global-virtual-store", '=')
+}
+
+/// Clone `source` to `target` copy-on-write: a file, a symlink (as the link),
+/// or a directory tree, which is one clone when it holds at most `limit`
+/// entries and otherwise a new directory whose entries are cloned the same
+/// way. Stops between entries once `cancelled` turns true.
+fn clone_tree(
+    source: &Path,
+    target: &Path,
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    let meta = source.symlink_metadata()?;
+    if !meta.is_dir() || within(source, limit)? {
+        return clone(source, target);
+    }
+    std::fs::create_dir(target)?;
+    for entry in std::fs::read_dir(source)? {
+        if cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let name = entry?.file_name();
+        clone_tree(&source.join(&name), &target.join(&name), limit, cancelled)?;
+    }
+    // Last, so a directory its owner may not write to can still be filled.
+    std::fs::set_permissions(target, meta.permissions())
+}
+
+/// Whether the tree under `dir` holds at most `limit` entries. Reads no more
+/// than that many before answering.
+fn within(dir: &Path, limit: usize) -> io::Result<bool> {
+    let mut left = limit;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if left == 0 {
+                return Ok(false);
+            }
+            left -= 1;
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// One copy-on-write clone of a file, symlink or whole directory tree.
@@ -336,5 +440,140 @@ mod tests {
         assert!(!checkout.join("node_modules").exists());
         assert!(!checkout.join("packages/app/node_modules").exists());
         assert!(checkout.join("packages/app").is_dir());
+    }
+
+    /// Every entry under `root`: its path, and a file's bytes or a link's target.
+    fn listing(root: &Path) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let kind = path.symlink_metadata().unwrap().file_type();
+                let what = if kind.is_symlink() {
+                    format!("link {}", fs::read_link(&path).unwrap().display())
+                } else if kind.is_dir() {
+                    pending.push(path.clone());
+                    "dir".to_owned()
+                } else {
+                    format!("file {}", fs::read_to_string(&path).unwrap())
+                };
+                found.push((path.strip_prefix(root).unwrap().to_path_buf(), what));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_tree_over_the_bound_is_cloned_in_parts_and_comes_out_the_same() {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("source");
+        for package in ["a@1", "b@2"] {
+            let files = source.join(package).join("node_modules").join(package);
+            fs::create_dir_all(files.join("dist/deep")).unwrap();
+            for name in ["index.js", "dist/one.js", "dist/deep/two.js"] {
+                fs::write(files.join(name), format!("{package} {name}")).unwrap();
+            }
+            symlink("../../missing", files.join("dangling")).unwrap();
+        }
+        fs::create_dir(source.join("empty")).unwrap();
+        symlink("a@1/node_modules/a@1", source.join("link")).unwrap();
+        fs::write(source.join("lock.yaml"), LOCKFILE).unwrap();
+
+        assert!(!within(&source, 20).unwrap());
+        assert!(within(&source, 21).unwrap());
+        for limit in [0, 1, 4, 21] {
+            let target = scratch.path().join(format!("target-{limit}"));
+            clone_tree(&source, &target, limit, &|| false).unwrap();
+            assert_eq!(listing(&target), listing(&source), "limit {limit}");
+        }
+    }
+
+    #[test]
+    fn a_main_clone_on_the_global_virtual_store_seeds_nothing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (main, checkout) = (scratch.path().join("main"), scratch.path().join("new"));
+        workspace(&main);
+        fs::create_dir_all(&checkout).unwrap();
+        let record = main.join("node_modules/.modules.yaml");
+
+        fs::write(
+            &record,
+            r#"{"virtualStoreDir": "../../../Library/pnpm/store/v11/links"}"#,
+        )
+        .unwrap();
+        assert_eq!(seed_pnpm_modules(&main, &checkout, || false).unwrap(), 0);
+        assert!(!checkout.join("node_modules").exists());
+
+        fs::write(&record, r#"{"virtualStoreDir": ".pnpm"}"#).unwrap();
+        for (file, off) in [
+            ("pnpm-workspace.yaml", "enableGlobalVirtualStore: false\n"),
+            (
+                "pnpm-workspace.yaml",
+                "nested:\n  enableGlobalVirtualStore: true\n",
+            ),
+            (".npmrc", "enable-global-virtual-store=false\n"),
+        ] {
+            fs::write(checkout.join(file), off).unwrap();
+            assert!(!asks_for_global_store(&checkout), "{off:?}");
+        }
+        for (file, on) in [
+            (
+                "pnpm-workspace.yaml",
+                "packages:\n  - packages/*\nenableGlobalVirtualStore: true # shared\n",
+            ),
+            (".npmrc", "enable-global-virtual-store = true\n"),
+        ] {
+            fs::write(checkout.join(file), on).unwrap();
+            assert_eq!(seed_pnpm_modules(&main, &checkout, || false).unwrap(), 0);
+            fs::remove_file(checkout.join(file)).unwrap();
+        }
+        fs::remove_file(checkout.join("pnpm-workspace.yaml")).ok();
+        assert_eq!(seed_pnpm_modules(&main, &checkout, || false).unwrap(), 1);
+    }
+
+    /// What a seed of a real main clone costs, and how long it keeps a rename
+    /// elsewhere on the volume waiting: the number that froze the desktop when
+    /// it was the length of the seed.
+    /// `WT_SEED_COST_MAIN=<main clone> cargo test -p wt-lifecycle --release
+    /// seed_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement of a real main clone, named by WT_SEED_COST_MAIN"]
+    fn seed_cost() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let main = PathBuf::from(std::env::var_os("WT_SEED_COST_MAIN").expect("a main clone"));
+        let scratch = tempfile::tempdir().unwrap();
+        let checkout = scratch.path().join("new");
+        fs::create_dir(&checkout).unwrap();
+        let done = AtomicBool::new(false);
+        let (seeded, took, waits) = std::thread::scope(|scope| {
+            let renames = scope.spawn(|| {
+                let (from, to) = (scratch.path().join("r1"), scratch.path().join("r2"));
+                let mut waits = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    fs::write(&from, "").unwrap();
+                    let began = Instant::now();
+                    fs::rename(&from, &to).unwrap();
+                    waits.push(began.elapsed());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                waits.sort();
+                waits
+            });
+            let began = Instant::now();
+            let seeded = seed_pnpm_modules(&main, &checkout, || false);
+            let took = began.elapsed();
+            done.store(true, Ordering::Relaxed);
+            (seeded, took, renames.join().unwrap())
+        });
+        println!(
+            "seeded {seeded:?} in {took:.2?}; {} renames beside it: median {:.1?}, p99 {:.1?}, longest {:.1?}",
+            waits.len(),
+            waits[waits.len() / 2],
+            waits[waits.len() * 99 / 100],
+            waits[waits.len() - 1],
+        );
     }
 }
