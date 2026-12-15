@@ -6,6 +6,17 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.50"
+date = "2026-12-14"
+title = "Glyphs pack right; context counts against Claude Code's compact window"
+highlights = [
+  "A row's glyphs sit together at the right edge with no gaps or dots",
+  "A session preparing its summary beside a running request is not compacting",
+  "Context share is of the window Claude Code compacts at: 400K on 1M models",
+  "Idle compaction waits use Claude Code's own idle threshold, not a fixed 100K",
+]
+
+[[release]]
 version = "0.2.49"
 date = "2026-12-14"
 title = "Every glyph kind stands in its own column"
