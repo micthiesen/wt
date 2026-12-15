@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.56"
+date = "2026-12-14"
+title = "wt restack takes a worktree's slug or ID as well as its branch"
+highlights = [
+  "The restack command wt next suggests now works as printed",
+]
+
+[[release]]
 version = "0.2.55"
 date = "2026-12-14"
 title = "A newer builtin no longer breaks sessions on an older wt"
