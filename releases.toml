@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.52"
+date = "2026-12-14"
+title = "Queued worktrees are created without waiting for their installs"
+highlights = [
+  "wt new -m returns in seconds; dependencies install in the background",
+  "--wait-install keeps the old behaviour, with --start or --note",
+]
+
+[[release]]
 version = "0.2.51"
 date = "2026-12-14"
 title = "Creating worktrees no longer freezes the desktop"
