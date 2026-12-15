@@ -316,7 +316,7 @@ impl ClaudeHarness {
                 });
             }
         }
-        let compact_window = super::auth::auto_compact_window(&super::auth::settings_files(
+        let compaction = super::auth::CompactionSettings::read(&super::auth::settings_files(
             &self.paths.home,
             &request.worktree_path,
             Some(&self.paths.config_dir),
@@ -327,8 +327,8 @@ impl ClaudeHarness {
                 let usage = tails
                     .get(&entry.name)
                     .and_then(|tail| tail.context_usage.as_ref());
-                let context_percent = usage.map(|usage| usage.percent(compact_window));
-                let context_window = usage.map(|usage| usage.window(compact_window));
+                let context_percent = usage.map(|usage| usage.percent(&compaction));
+                let context_window = usage.map(|usage| usage.window(&compaction));
                 let session_id = entry.session_id.clone();
                 let state = match live_entries.get(&entry.name) {
                     Some(Err(())) => wt_core::SessionState {

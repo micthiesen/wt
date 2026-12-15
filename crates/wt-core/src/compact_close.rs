@@ -13,15 +13,15 @@
 
 use crate::HarnessId;
 
-/// The smallest conversation worth compacting before a close, in context
-/// tokens. Compacting a warm conversation of C tokens costs a cache read of
-/// 0.05 x C plus about 4.5K output tokens, and the next request then writes
-/// about 48K + 0.05 x C tokens instead of C. That pays off when the session
-/// is resumed with probability above about 46% at 80K, 29% at 100K, 16% at
-/// 150K and 11% at 200K. Of the idle sessions wt closed over five days, 72%
-/// were resumed (post-merge checks, wakes, manager messages), most re-sending
-/// over 150K tokens; 100K keeps a margin below that rate.
-pub const COMPACT_MIN_TOKENS: u64 = 100_000;
+/// The context size Claude Code idle-compacts from when nothing sets
+/// `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, which `CloseFacts::min_tokens`
+/// carries. Compacting before a close uses the same threshold: compacting
+/// a warm conversation of C tokens costs a cache read of 0.05 x C plus
+/// about 4.5K output tokens, and the next request then writes about 48K +
+/// 0.05 x C tokens instead of C, which pays off when the session is resumed
+/// with probability above about 29% at 100K, 16% at 150K and 11% at 200K.
+/// Of the idle sessions wt closed over five days, 72% were resumed.
+pub const COMPACT_MIN_TOKENS: u64 = 200_000;
 
 /// How old the conversation's last request may be for its cache to count as
 /// warm. The cache lives an hour from the start of that request, while wt
@@ -64,6 +64,10 @@ pub struct CloseFacts {
     pub idle: bool,
     /// Tokens in the conversation's context, from its last reply.
     pub context_tokens: Option<u64>,
+    /// The context size Claude Code compacts an idle conversation from
+    /// (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, default
+    /// `COMPACT_MIN_TOKENS`): the smallest worth compacting before a close.
+    pub min_tokens: u64,
     /// Something compacted the conversation after its last reply.
     pub compacted: bool,
     /// When the conversation's last reply was written, epoch ms.
@@ -104,8 +108,8 @@ pub enum Plain {
     Compacted,
     /// The context size is not known: an unknown size never compacts.
     ContextUnknown,
-    /// Too small to pay for its compaction (`COMPACT_MIN_TOKENS`).
-    Small,
+    /// Under `CloseFacts::min_tokens`, too small to pay for its compaction.
+    Small { min_tokens: u64 },
     /// When the conversation last ran is not known.
     CacheAgeUnknown,
     /// The cache has expired, or will before a compaction could finish.
@@ -113,18 +117,21 @@ pub enum Plain {
 }
 
 impl Plain {
-    pub fn text(self) -> &'static str {
-        match self {
+    pub fn text(self) -> String {
+        let text = match self {
             Self::Off => "compact_before_close is off",
             Self::Harness => "only Claude Code is compacted",
             Self::NoHooks => "launched without wt's hooks",
             Self::NotIdle => "not idle",
             Self::Compacted => "already compacted",
             Self::ContextUnknown => "context size not known",
-            Self::Small => "context under 100K tokens",
+            Self::Small { min_tokens } => {
+                return format!("context under {}K tokens", min_tokens / 1000);
+            }
             Self::CacheAgeUnknown => "last request time not known",
             Self::CacheCold => "prompt cache cold",
-        }
+        };
+        text.to_owned()
     }
 }
 
@@ -150,8 +157,10 @@ pub fn decide(facts: &CloseFacts) -> CloseMode {
     let Some(tokens) = facts.context_tokens else {
         return plain(Plain::ContextUnknown);
     };
-    if tokens < COMPACT_MIN_TOKENS {
-        return plain(Plain::Small);
+    if tokens < facts.min_tokens {
+        return plain(Plain::Small {
+            min_tokens: facts.min_tokens,
+        });
     }
     match facts.cache_age_ms() {
         None => plain(Plain::CacheAgeUnknown),
@@ -167,7 +176,7 @@ pub const IDLE_COMPACT_MS: i64 = 60 * 60_000;
 
 /// Whether a restart onto an update (`restart_idle_on_update`) waits
 /// because the harness may still compact the session while idle: a
-/// conversation of at least `COMPACT_MIN_TOKENS`, not compacted since its
+/// conversation of at least `CloseFacts::min_tokens`, not compacted since its
 /// last reply, which is under `IDLE_COMPACT_MS` old. Measured on Claude
 /// Code 2.1.345 with two sessions of about 155K tokens: the one left alone
 /// was compacted 54 minutes after its last request; the one ended after 5.5
@@ -180,7 +189,7 @@ pub fn awaits_idle_compaction(facts: &CloseFacts) -> bool {
         && !facts.compacted
         && facts
             .context_tokens
-            .is_some_and(|tokens| tokens >= COMPACT_MIN_TOKENS)
+            .is_some_and(|tokens| tokens >= facts.min_tokens)
         && facts
             .cache_age_ms()
             .is_some_and(|age| age < IDLE_COMPACT_MS)
@@ -284,7 +293,8 @@ mod tests {
             harness: HarnessId::Claude,
             hooked: true,
             idle: true,
-            context_tokens: Some(150_000),
+            context_tokens: Some(160_000),
+            min_tokens: 150_000,
             compacted: false,
             last_request_ms: Some(NOW - 10 * MINUTE),
             now_ms: NOW,
@@ -315,8 +325,17 @@ mod tests {
             Plain::ContextUnknown
         );
         assert_eq!(
-            plain(|facts| facts.context_tokens = Some(COMPACT_MIN_TOKENS - 1)),
-            Plain::Small
+            plain(|facts| facts.context_tokens = Some(149_999)),
+            Plain::Small {
+                min_tokens: 150_000
+            }
+        );
+        assert_eq!(
+            Plain::Small {
+                min_tokens: 150_000
+            }
+            .text(),
+            "context under 150K tokens"
         );
         assert_eq!(
             plain(|facts| facts.last_request_ms = None),
@@ -330,7 +349,7 @@ mod tests {
         // cold compacts, and a clock that reads the reply as later than now
         // counts as warm.
         let mut edge = warm();
-        edge.context_tokens = Some(COMPACT_MIN_TOKENS);
+        edge.context_tokens = Some(150_000);
         edge.last_request_ms = Some(NOW - CACHE_WARM_MS + MINUTE);
         assert_eq!(decide(&edge), CloseMode::CompactFirst);
         edge.last_request_ms = Some(NOW + MINUTE);
@@ -355,17 +374,13 @@ mod tests {
         assert!(waits(
             |facts| facts.last_request_ms = Some(NOW - 55 * MINUTE)
         ));
-        assert!(waits(
-            |facts| facts.context_tokens = Some(COMPACT_MIN_TOKENS)
-        ));
+        assert!(waits(|facts| facts.context_tokens = Some(150_000)));
         assert!(!waits(
             |facts| facts.last_request_ms = Some(NOW - 60 * MINUTE)
         ));
         assert!(!waits(|facts| facts.last_request_ms = None));
         assert!(!waits(|facts| facts.context_tokens = None));
-        assert!(!waits(
-            |facts| facts.context_tokens = Some(COMPACT_MIN_TOKENS - 1)
-        ));
+        assert!(!waits(|facts| facts.context_tokens = Some(149_999)));
         assert!(!waits(|facts| facts.compacted = true));
         assert!(!waits(|facts| facts.harness = HarnessId::Opencode));
     }

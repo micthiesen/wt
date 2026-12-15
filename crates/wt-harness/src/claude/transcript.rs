@@ -78,23 +78,16 @@ pub struct SessionContextUsage {
 
 impl SessionContextUsage {
     /// How full the conversation is, as Claude Code's own status line
-    /// counts it: against the auto-compact window when one is set
-    /// (`compact_window`, which Claude Code keeps between 100K and the
-    /// model's window), else against the model's window.
-    pub fn percent(&self, compact_window: Option<u64>) -> u8 {
-        let window = u128::from(self.window(compact_window));
+    /// counts it: against the window it compacts at.
+    pub fn percent(&self, settings: &super::auth::CompactionSettings) -> u8 {
+        let window = u128::from(self.window(settings));
         let scaled = (u128::from(self.tokens) * 100 + window / 2) / window;
         scaled.min(100) as u8
     }
 
     /// The token count [`Self::percent`] divides by.
-    pub fn window(&self, compact_window: Option<u64>) -> u64 {
-        let model_window = self
-            .model
-            .as_deref()
-            .filter(|model| model.to_ascii_lowercase().contains("haiku"))
-            .map_or(1_000_000u64, |_| 200_000u64);
-        compact_window.map_or(model_window, |window| window.clamp(100_000, model_window))
+    pub fn window(&self, settings: &super::auth::CompactionSettings) -> u64 {
+        settings.window(self.model.as_deref())
     }
 }
 
@@ -937,18 +930,28 @@ mod tests {
         let usage = tail.context_usage.unwrap();
         assert_eq!(usage.tokens, 120_000);
         assert_eq!(usage.model.as_deref(), Some("claude-haiku"));
-        assert_eq!(usage.percent(None), 60);
-        // A set auto-compact window is the denominator, held to Claude
-        // Code's bounds: 100K at least, the model's window at most.
+        let settings = |window: Option<&str>| {
+            let path = tmp.path().join("settings.json");
+            let body = window.map_or("{}".to_owned(), |window| {
+                format!(r#"{{"autoCompactWindow":{window}}}"#)
+            });
+            fs::write(&path, body).unwrap();
+            super::super::auth::CompactionSettings::read_with(&[path], |_| None)
+        };
+        assert_eq!(usage.percent(&settings(None)), 60);
+        // The denominator is the window Claude Code compacts at: 400K for
+        // `auto` on a 1M model, a set window held to 100K at least and the
+        // model's window at most.
         let opus = SessionContextUsage {
             tokens: 173_714,
             model: Some("claude-opus-5-5".into()),
             at_ms: None,
         };
-        assert_eq!(opus.percent(None), 17);
-        assert_eq!(opus.percent(Some(250_000)), 69);
-        assert_eq!(opus.percent(Some(50_000)), 100);
-        assert_eq!(usage.percent(Some(500_000)), 60);
+        assert_eq!(opus.percent(&settings(None)), 43);
+        assert_eq!(opus.window(&settings(None)), 400_000);
+        assert_eq!(opus.percent(&settings(Some("250000"))), 69);
+        assert_eq!(opus.percent(&settings(Some("50000"))), 100);
+        assert_eq!(usage.percent(&settings(Some("500000"))), 60);
         assert_eq!(usage.at_ms, parse_timestamp_ms("2026-08-08T00:00:00.000Z"));
         assert!(!tail.compacted);
 

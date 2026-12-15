@@ -241,32 +241,246 @@ pub fn settings_files(home: &Path, cwd: &Path, config_dir: Option<&Path>) -> Vec
     files
 }
 
-/// The auto-compact window Claude Code is set to in these settings, in
-/// tokens: its status line counts context against this, not the model's
-/// window. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in an `env` block beats
-/// `autoCompactWindow`, and a later file beats an earlier one. `None`
-/// when nothing sets one. A window set per model with `/autocompact`, by
-/// `--autocompact`, or in the session's own environment is not seen.
-pub fn auto_compact_window(files: &[PathBuf]) -> Option<u64> {
-    let (mut from_env, mut from_setting) = (None, None);
-    for path in files {
-        let Some(settings) = fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        else {
-            continue;
-        };
-        if let Some(window) = settings
-            .pointer("/env/CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-            .and_then(token_count)
+/// An auto-compact window as settings give it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Window {
+    /// The window Anthropic tunes per model.
+    Auto,
+    Tokens(u64),
+}
+
+impl Window {
+    fn of(value: &serde_json::Value) -> Option<Self> {
+        if value
+            .as_str()
+            .is_some_and(|text| text.trim().eq_ignore_ascii_case("auto"))
         {
-            from_env = Some(window);
+            return Some(Self::Auto);
         }
-        if let Some(window) = settings.get("autoCompactWindow").and_then(token_count) {
-            from_setting = Some(window);
+        token_count(value).map(Self::Tokens)
+    }
+}
+
+/// One settings file's windows: per model (\`modelSettings\`, which
+/// \`/autocompact\` writes) and for every model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FileWindows {
+    per_model: Vec<(String, Window)>,
+    every_model: Option<Window>,
+}
+
+/// What Claude Code's settings say about when it compacts, read the way
+/// it reads them, so wt counts context against the same window and waits
+/// on the same idle compaction. A window passed with \`--autocompact\` is
+/// not seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactionSettings {
+    /// \`CLAUDE_CODE_AUTO_COMPACT_WINDOW\`, which beats every setting.
+    env_window: Option<Window>,
+    /// In precedence order, lowest first.
+    files: Vec<FileWindows>,
+    /// \`CLAUDE_CODE_DISABLE_1M_CONTEXT\`: every model runs at 200K.
+    no_1m: bool,
+    /// \`idleCompaction\`, off too under \`DISABLE_AUTO_COMPACT\`.
+    pub idle_compaction: bool,
+    /// \`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS\`: the context size from which
+    /// Claude Code compacts a conversation left idle.
+    pub idle_min_tokens: u64,
+}
+
+/// Claude Code's least auto-compact window and idle threshold.
+const LEAST_WINDOW: u64 = 100_000;
+/// Claude Code's idle threshold when none is set.
+const IDLE_MIN_DEFAULT: u64 = 200_000;
+/// \`auto\` on a model with a native 1M window.
+const AUTO_ON_1M: u64 = 400_000;
+
+impl CompactionSettings {
+    /// From \`files\` (\`settings_files\`, later beats earlier) and this
+    /// process's environment, which the sessions wt starts inherit.
+    pub fn read(files: &[PathBuf]) -> Self {
+        Self::read_with(files, |name| std::env::var(name).ok())
+    }
+
+    pub(crate) fn read_with(
+        files: &[PathBuf],
+        process_env: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let mut windows = Vec::new();
+        let mut env = std::collections::HashMap::<&str, serde_json::Value>::new();
+        let mut idle_compaction = true;
+        const NAMES: [&str; 4] = [
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+            "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS",
+            "DISABLE_AUTO_COMPACT",
+        ];
+        for path in files {
+            let Some(settings) = fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            else {
+                continue;
+            };
+            // A settings file's \`env\` is set in the session over what it
+            // inherited.
+            for name in NAMES {
+                if let Some(value) = settings.get("env").and_then(|block| block.get(name)) {
+                    env.insert(name, value.clone());
+                }
+            }
+            if let Some(on) = settings
+                .get("idleCompaction")
+                .and_then(serde_json::Value::as_bool)
+            {
+                idle_compaction = on;
+            }
+            windows.push(FileWindows {
+                per_model: settings
+                    .get("modelSettings")
+                    .and_then(serde_json::Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(model, entry)| {
+                        Some((
+                            model.to_ascii_lowercase(),
+                            Window::of(entry.get("autoCompactWindow")?)?,
+                        ))
+                    })
+                    .collect(),
+                every_model: settings.get("autoCompactWindow").and_then(Window::of),
+            });
+        }
+        let var = |name: &str| {
+            env.get(name)
+                .cloned()
+                .or_else(|| process_env(name).map(serde_json::Value::String))
+        };
+        let set = |name: &str| {
+            var(name).is_some_and(|value| match value {
+                serde_json::Value::String(text) => !matches!(text.trim(), "" | "0" | "false"),
+                serde_json::Value::Bool(on) => on,
+                serde_json::Value::Number(number) => number.as_u64() != Some(0),
+                _ => false,
+            })
+        };
+        Self {
+            env_window: var("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                .and_then(|value| token_count(&value))
+                .map(Window::Tokens),
+            files: windows,
+            no_1m: set("CLAUDE_CODE_DISABLE_1M_CONTEXT"),
+            idle_compaction: idle_compaction && !set("DISABLE_AUTO_COMPACT"),
+            // A positive whole number; anything else is ignored.
+            idle_min_tokens: var("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS")
+                .and_then(|value| match value {
+                    serde_json::Value::Number(number) => number.as_u64(),
+                    serde_json::Value::String(text) => text.trim().parse::<u64>().ok(),
+                    _ => None,
+                })
+                .filter(|tokens| *tokens > 0)
+                .map_or(IDLE_MIN_DEFAULT, |tokens| tokens.max(LEAST_WINDOW)),
         }
     }
-    from_env.or(from_setting)
+
+    /// The context window of \`model\` (a transcript's model id) as Claude
+    /// Code sizes it.
+    pub fn model_window(&self, model: Option<&str>) -> u64 {
+        if self.no_1m {
+            return 200_000;
+        }
+        model.map_or(1_000_000, model_window)
+    }
+
+    /// The tokens at which \`model\`'s conversation compacts, which Claude
+    /// Code's own status line counts context against: the environment
+    /// beats a window saved for the model, which beats one for every
+    /// model, and a later file beats an earlier one. \`auto\`, or nothing
+    /// set, is 400K on a model with a native 1M window and the model's
+    /// window otherwise. Claude Code keeps it between 100K and the model's
+    /// window. (\`auto\` runs past 400K in a few cases wt does not see, such
+    /// as a session resumed already past it.)
+    pub fn window(&self, model: Option<&str>) -> u64 {
+        let model_window = self.model_window(model);
+        let model = model.map(|model| model.to_ascii_lowercase());
+        let saved = self.env_window.or_else(|| {
+            self.files.iter().rev().find_map(|file| {
+                model
+                    .as_deref()
+                    .and_then(|model| {
+                        file.per_model
+                            .iter()
+                            .find(|(key, _)| names_model(key, model))
+                            .map(|(_, window)| *window)
+                    })
+                    .or(file.every_model)
+            })
+        });
+        match saved {
+            Some(Window::Tokens(tokens)) => tokens.clamp(LEAST_WINDOW, model_window),
+            Some(Window::Auto) | None if model_window >= 1_000_000 => AUTO_ON_1M,
+            Some(Window::Auto) | None => model_window,
+        }
+    }
+}
+
+/// Whether a \`modelSettings\` key names \`model\`: the same id, with or
+/// without a \`[1m]\` suffix or a date.
+fn names_model(key: &str, model: &str) -> bool {
+    let bare = |id: &str| id.trim_end_matches("[1m]").to_owned();
+    let (key, model) = (bare(key), bare(model));
+    model == key
+        || model.strip_prefix(&key).is_some_and(|rest| {
+            rest.starts_with('-') && rest[1..].bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// A model's context window from its id: 1M for the Fable models, Sonnet 5
+/// and later, Haiku 5.5 and Opus 4.7 and later, or any \`[1m]\` variant;
+/// 200K for earlier ones. An id of no known family is taken as a current
+/// model.
+fn model_window(model: &str) -> u64 {
+    let model = model.to_ascii_lowercase();
+    if model.ends_with("[1m]") {
+        return 1_000_000;
+    }
+    let parts: Vec<&str> = model.split(['-', '.']).collect();
+    let Some(at) = parts
+        .iter()
+        .position(|part| matches!(*part, "fable" | "opus" | "sonnet" | "haiku"))
+    else {
+        return 1_000_000;
+    };
+    // \`claude-opus-4-7\` names its version after the family,
+    // \`claude-3-5-sonnet-20241022\` before it. A date is no version.
+    let version: Vec<u32> = parts[at + 1..]
+        .iter()
+        .take_while(|part| part.len() < 8)
+        .map_while(|part| part.parse().ok())
+        .collect();
+    let version = if version.is_empty() {
+        parts[..at]
+            .iter()
+            .filter(|part| part.len() < 8)
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    } else {
+        version
+    };
+    let at_least = |major: u32, minor: u32| {
+        let (have_major, have_minor) = (
+            version.first().copied().unwrap_or(0),
+            version.get(1).copied().unwrap_or(0),
+        );
+        (have_major, have_minor) >= (major, minor)
+    };
+    let native = match parts[at] {
+        "fable" => true,
+        "sonnet" => at_least(5, 0),
+        "haiku" => at_least(5, 5),
+        _ => at_least(4, 7),
+    };
+    if native { 1_000_000 } else { 200_000 }
 }
 
 /// `250000`, `"250000"`, `"250k"` or `"1m"`.
@@ -510,26 +724,163 @@ mod tests {
         }
     }
 
+    fn compaction(files: &[(&std::path::Path, &str)], env: &[(&str, &str)]) -> CompactionSettings {
+        for (path, body) in files {
+            fs::write(path, body).unwrap();
+        }
+        let paths: Vec<PathBuf> = files.iter().map(|(path, _)| path.to_path_buf()).collect();
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        CompactionSettings::read_with(&paths, |name| {
+            env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+        })
+    }
+
     #[test]
-    fn the_auto_compact_window_is_the_last_one_set_and_env_beats_the_setting() {
+    fn models_get_the_window_claude_code_gives_them() {
+        for (model, window) in [
+            ("claude-opus-5-5", 1_000_000),
+            ("claude-fable-5-2", 1_000_000),
+            ("claude-sonnet-5-5", 1_000_000),
+            ("claude-sonnet-5", 1_000_000),
+            ("claude-haiku-5-5", 1_000_000),
+            ("claude-opus-4-7", 1_000_000),
+            ("claude-opus-4-8-20260101", 1_000_000),
+            ("claude-haiku-4-5-20251001", 200_000),
+            ("claude-sonnet-4-6", 200_000),
+            ("claude-sonnet-4-6[1m]", 1_000_000),
+            ("claude-opus-4-6", 200_000),
+            ("claude-opus-4-1-20250805", 200_000),
+            ("claude-3-5-sonnet-20241022", 200_000),
+            ("some-gateway-alias", 1_000_000),
+        ] {
+            assert_eq!(model_window(model), window, "{model}");
+        }
+    }
+
+    #[test]
+    fn auto_is_400k_on_a_1m_model_and_the_models_window_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let none = compaction(&[(&user, "{}")], &[]);
+        assert_eq!(none.window(Some("claude-opus-5-5")), 400_000);
+        assert_eq!(none.window(Some("claude-haiku-4-5")), 200_000);
+        assert_eq!(none.window(None), 400_000);
+        let auto = compaction(&[(&user, r#"{"autoCompactWindow":"auto"}"#)], &[]);
+        assert_eq!(auto.window(Some("claude-opus-5-5")), 400_000);
+        assert_eq!(auto.window(Some("claude-sonnet-4-6")), 200_000);
+        let no_1m = compaction(
+            &[(
+                &user,
+                r#"{"env":{"CLAUDE_CODE_DISABLE_1M_CONTEXT":"1"},"autoCompactWindow":500000}"#,
+            )],
+            &[],
+        );
+        assert_eq!(
+            no_1m.window(Some("claude-opus-5-5")),
+            200_000,
+            "capped at 200K"
+        );
+    }
+
+    #[test]
+    fn the_env_beats_a_window_saved_for_the_model_which_beats_one_for_every_model() {
         let dir = tempfile::tempdir().unwrap();
         let user = dir.path().join("user.json");
         let project = dir.path().join("project.json");
-        let missing = dir.path().join("missing.json");
-        fs::write(&user, r#"{"autoCompactWindow":250000}"#).unwrap();
-        let files = [user.clone(), missing, project.clone()];
-        assert_eq!(auto_compact_window(&files), Some(250_000));
-        fs::write(&project, r#"{"autoCompactWindow":"400k"}"#).unwrap();
-        assert_eq!(auto_compact_window(&files), Some(400_000));
-        fs::write(
-            &user,
-            r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"300000"}}"#,
-        )
-        .unwrap();
-        assert_eq!(auto_compact_window(&files), Some(300_000));
-        fs::write(&user, "{}").unwrap();
-        fs::write(&project, r#"{"autoCompactWindow":"auto"}"#).unwrap();
-        assert_eq!(auto_compact_window(&files), None);
+        let opus = Some("claude-opus-5-5");
+        let both = r#"{"autoCompactWindow":250000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"600k"}}}"#;
+        let read = compaction(&[(&user, both), (&project, "{}")], &[]);
+        assert_eq!(read.window(opus), 600_000);
+        assert_eq!(
+            read.window(Some("claude-opus-5-5-20261101")),
+            600_000,
+            "a dated id"
+        );
+        assert_eq!(read.window(Some("claude-sonnet-5-5")), 250_000);
+        let saved_auto = r#"{"autoCompactWindow":250000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}"#;
+        assert_eq!(
+            compaction(&[(&user, saved_auto)], &[]).window(opus),
+            400_000
+        );
+        // A later file decides, whichever key it sets.
+        let read = compaction(
+            &[(&user, both), (&project, r#"{"autoCompactWindow":"300k"}"#)],
+            &[],
+        );
+        assert_eq!(read.window(opus), 300_000);
+        let read = compaction(
+            &[
+                (
+                    &user,
+                    r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"700000"}}"#,
+                ),
+                (&project, both),
+            ],
+            &[],
+        );
+        assert_eq!(read.window(opus), 700_000);
+        let read = compaction(
+            &[(&user, both)],
+            &[("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "350k")],
+        );
+        assert_eq!(read.window(opus), 350_000, "from the process environment");
+        let read = compaction(
+            &[(&user, both)],
+            &[("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "50000")],
+        );
+        assert_eq!(read.window(opus), 100_000, "raised to the least window");
+        let read = compaction(
+            &[(&user, both)],
+            &[("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "lots")],
+        );
+        assert_eq!(read.window(opus), 600_000, "an unusable value is ignored");
+        let read = compaction(&[(&user, r#"{"autoCompactWindow":"2m"}"#)], &[]);
+        assert_eq!(read.window(opus), 1_000_000, "capped at the model's window");
+    }
+
+    #[test]
+    fn the_idle_threshold_is_claude_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let project = dir.path().join("project.json");
+        let read = compaction(&[(&user, "{}")], &[]);
+        assert_eq!(
+            (read.idle_compaction, read.idle_min_tokens),
+            (true, 200_000)
+        );
+        let env = |tokens: &str| {
+            format!(r#"{{"env":{{"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS":"{tokens}"}}}}"#)
+        };
+        let read = compaction(&[(&user, &env("150000")), (&project, "{}")], &[]);
+        assert_eq!(read.idle_min_tokens, 150_000);
+        assert_eq!(
+            compaction(&[(&user, &env("50000"))], &[]).idle_min_tokens,
+            100_000
+        );
+        assert_eq!(
+            compaction(&[(&user, &env("150k"))], &[]).idle_min_tokens,
+            200_000
+        );
+        let read = compaction(
+            &[(&user, "{}")],
+            &[("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS", "120000")],
+        );
+        assert_eq!(read.idle_min_tokens, 120_000);
+        let read = compaction(
+            &[(&user, &env("150000"))],
+            &[("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS", "120000")],
+        );
+        assert_eq!(
+            read.idle_min_tokens, 150_000,
+            "a settings env beats the inherited one"
+        );
+        let off = compaction(&[(&user, r#"{"idleCompaction":false}"#)], &[]);
+        assert!(!off.idle_compaction);
+        let off = compaction(&[(&user, "{}")], &[("DISABLE_AUTO_COMPACT", "1")]);
+        assert!(!off.idle_compaction);
     }
 
     #[test]

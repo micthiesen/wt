@@ -778,7 +778,8 @@ impl ClaudeSessionManager {
             Ok(decided) => decided,
             Err(why) => return Ok(Outcome::Kept(why)),
         };
-        let facts = decided.close_facts(request.compact.is_some(), now);
+        let compaction = self.compaction_settings(target);
+        let facts = decided.close_facts(request.compact.is_some(), now, &compaction);
         // A reply written after its compaction is a turn someone started
         // since: the close it waited for no longer applies.
         if request.after_compaction.is_some() && decided.compaction.replied_since_compaction() {
@@ -1151,9 +1152,14 @@ impl ClaudeSessionManager {
             Ok(decided) => decided,
             Err(why) => return Ok(Outcome::Kept(why)),
         };
-        if wt_core::compact_close::awaits_idle_compaction(
-            &decided.close_facts(false, super::plugin::now_ms()),
-        ) {
+        let compaction = self.compaction_settings(target);
+        if compaction.idle_compaction
+            && wt_core::compact_close::awaits_idle_compaction(&decided.close_facts(
+                false,
+                super::plugin::now_ms(),
+                &compaction,
+            ))
+        {
             return kept("waiting for its idle compaction");
         }
         let (Some(mode), Some(model), Some(grants)) =
@@ -1912,6 +1918,16 @@ impl ClaudeSessionManager {
             .is_ok_and(|screen| super::resume_prompt::key_for(&screen).is_some())
     }
 
+    /// When Claude Code compacts in the slot's checkout, by the settings
+    /// its session reads.
+    fn compaction_settings(&self, target: &ClaudeSessionTarget) -> auth::CompactionSettings {
+        auth::CompactionSettings::read(&auth::settings_files(
+            &self.paths.home,
+            &canonical(&target.cwd),
+            Some(&self.paths.config_dir),
+        ))
+    }
+
     /// The transcript of the conversation the slot holds; a launch resumes
     /// it when it exists.
     fn conversation_path(&self, target: &ClaudeSessionTarget) -> PathBuf {
@@ -2372,13 +2388,19 @@ struct Decided {
 
 impl Decided {
     /// What `wt_core::compact_close` decides on, for an idle session.
-    fn close_facts(&self, enabled: bool, now_ms: i64) -> wt_core::compact_close::CloseFacts {
+    fn close_facts(
+        &self,
+        enabled: bool,
+        now_ms: i64,
+        settings: &auth::CompactionSettings,
+    ) -> wt_core::compact_close::CloseFacts {
         wt_core::compact_close::CloseFacts {
             enabled,
             harness: wt_core::HarnessId::Claude,
             hooked: self.hooked,
             idle: true,
             context_tokens: self.compaction.context_tokens,
+            min_tokens: settings.idle_min_tokens,
             compacted: self.compaction.since_last_reply(),
             last_request_ms: self.compaction.last_request_ms,
             now_ms,
@@ -5149,7 +5171,14 @@ inbox=$WT_CLAUDE_INBOX
     #[cfg(unix)]
     fn crash_fixture(tmp: &Path) -> (ClaudeSessionManager, TmuxClient, ClaudePaths, PathBuf) {
         let paths = ClaudePaths::new(tmp.join("home"), tmp.join("cache"));
-        fs::create_dir_all(&paths.home).unwrap();
+        // The idle threshold the close and restart tests size their
+        // conversations around, set where it beats the test's environment.
+        fs::create_dir_all(paths.home.join(".claude")).unwrap();
+        fs::write(
+            paths.home.join(".claude/settings.json"),
+            r#"{"env":{"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS":"150000"}}"#,
+        )
+        .unwrap();
         let bin = tmp.join("bin");
         fs::create_dir_all(&bin).unwrap();
         executable(

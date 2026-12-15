@@ -589,10 +589,13 @@ colours](#session-colours)) while one runs there and is dim while none does;
 the brackets and names stay dim. The manager Claude session also shows
 context occupancy after a transcript turn provides usage. It is the
 percentage Claude Code's own status line shows: the last reply's prompt
-tokens against the auto-compact window from Claude Code's settings
-(`autoCompactWindow`, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in an `env`
-block), or against the model's window when none is set. The details pane's
-`% context` is the same figure. These are status
+tokens against the window Claude Code compacts at. That is
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` (wt's environment or a settings `env`
+block), else a window `/autocompact` saved for the model
+(`modelSettings`), else `autoCompactWindow`; unset or `auto`, it is 400K
+on a model with a native 1M window and the model's window (200K) on older
+ones. The details pane's `% context` is the same figure, and names the
+window. These are status
 labels, not clickable buttons.
 Physical terminal presence is separate from conversation identity. A live
 terminal without a reliable activity signal uses the unknown-state color rather than the absent-terminal muted style. Title signals
@@ -1276,10 +1279,12 @@ Worth it means all of these; any other close is immediate:
 - The session was launched with wt's hooks, which report when a compaction
   starts and ends.
 - It is idle by the rule above.
-- Its last reply put at least 100K tokens in context. Below that, compacting
-  costs more than the resume it saves unless the session is resumed more
-  than about 29% of the time (46% at 80K, 16% at 150K); about 72% of the
-  sessions wt closed on its own were resumed, mostly above 150K.
+- Its last reply put at least as many tokens in context as Claude Code
+  compacts an idle session from: `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in
+  Claude Code's settings or wt's environment, at least 100K, 200K when
+  unset. Below 100K, compacting costs more than the resume it saves unless
+  the session is resumed more than about 29% of the time (16% at 150K);
+  about 72% of the sessions wt closed on its own were resumed.
 - Its last reply is less than 50 minutes old. A cold cache makes the
   compaction itself a full-price read of the conversation.
 - Nothing compacted it since its last reply (Claude Code's own idle
@@ -1292,7 +1297,8 @@ its compaction closes it at once. Removal, cleanup and
 `restart_idle_on_update` never compact, and no wt command line stops a
 session. `restart_idle_on_update` instead leaves a session alone while
 Claude Code may still compact it while idle (the hour after its last reply,
-at least 100K tokens, not compacted since), because a restarted session
+at least that idle threshold, not compacted since, and `idleCompaction`
+not turned off), because a restarted session
 loses that compaction. The notice says what waits: `Compacting 2 sessions before closing
 them. Closed 3 idle sessions`, or for `; d` `Compacting the Claude Code
 session before closing it. ; d again closes it now`.
