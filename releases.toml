@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.54"
+date = "2026-12-14"
+title = "New checkouts skip the seed for pnpm's virtualStoreType: global"
+highlights = [
+  "wt reads pnpm's virtualStoreType, which replaces enableGlobalVirtualStore",
+]
+
+[[release]]
 version = "0.2.53"
 date = "2026-12-14"
 title = "Verification evidence can be written into the pull request"
