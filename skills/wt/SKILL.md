@@ -28,7 +28,7 @@ wt agent start <slug>                  # start a worktree's agent with the start
 wt agent send <slug|wt|dotfiles> <text…> # the manager: `wt manager send`; --steer: into the running turn
 wt section mv <slug>… <section>        # section is LAST; `-` is the inbox
 wt edge <from> before|enables|conflicts <to> [--blocks] [-m why]
-wt restack [<branch>]
+wt restack [<slug|branch>]
 wt restack prune-backups [--days <n>]   # delete old backup/restack-* branches
 wt merge [slug] [--cancel]             # arm merge-when-ready
 wt babysit [--slug <s>] [--stop]       # this agent holds the merge until it lands (the babysit skill runs it)

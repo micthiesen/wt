@@ -11,10 +11,10 @@ use wt_app_core::context::AppContext;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct RestackArgs {
-    /// Worktree branch; defaults to the branch checked out in the current
-    /// directory. `prune-backups [--days <n>]` instead deletes old restack
-    /// backup branches.
-    #[arg(value_name = "BRANCH")]
+    /// A worktree's branch, slug or ID; defaults to the branch checked out in
+    /// the current directory. `prune-backups [--days <n>]` instead deletes
+    /// old restack backup branches.
+    #[arg(value_name = "WORKTREE")]
     pub branch: Option<String>,
     /// Rebase the selected stack onto a different target ref.
     #[arg(long)]
@@ -70,14 +70,28 @@ pub async fn run(ctx: &AppContext, args: &RestackArgs) -> Result<i32> {
         return Ok(2);
     }
     let branch = match args.branch.as_ref() {
-        Some(branch) => branch.clone(),
+        Some(name) => {
+            let inventory = wt_ops::commands::resolve::Inventory::read(ctx).await?;
+            match named_branch(&inventory, name) {
+                Ok(branch) => {
+                    if branch != *name {
+                        println!("restacking {branch}, the branch of {name}");
+                    }
+                    branch
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    return Ok(1);
+                }
+            }
+        }
         None => match branch_from_cwd(ctx).await? {
             Some(branch) => {
                 println!("restacking from current branch {branch}");
                 branch
             }
             None => {
-                eprintln!("usage: wt restack [<branch>] [--onto <ref>]");
+                eprintln!("usage: wt restack [<branch>|<slug>] [--onto <ref>]");
                 eprintln!("(no branch given and the cwd is not on one)");
                 return Ok(2);
             }
@@ -149,6 +163,36 @@ fn print_event(event: StackEvent) {
     }
 }
 
+/// The branch `name` restacks: itself when a checkout is on it, else the
+/// branch of the worktree it names by slug, ID or unique slug prefix, as
+/// every other command takes a worktree. A name that is neither goes to the
+/// restack as given, which answers that no worktree is on it.
+fn named_branch(inventory: &wt_ops::commands::resolve::Inventory, name: &str) -> Result<String> {
+    let on_branch = |record: &wt_vcs::WorktreeRecord| record.target.branch == name;
+    if inventory.records().iter().any(on_branch) {
+        return Ok(name.to_owned());
+    }
+    match inventory.resolve(Some(name)) {
+        Ok(record) if record.detached || record.target.branch.is_empty() => {
+            anyhow::bail!(
+                "{} is not on a branch; check out its branch before restacking",
+                inventory.label(record.target.slug())
+            )
+        }
+        Ok(record) => Ok(record.target.branch),
+        // Several worktrees share the prefix, or the one it names is on
+        // another host: the resolver's answer says which.
+        Err(error)
+            if inventory
+                .worktrees()
+                .any(|record| record.target.slug().starts_with(name)) =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(name.to_owned()),
+    }
+}
+
 async fn branch_from_cwd(ctx: &AppContext) -> Result<Option<String>> {
     let output = ctx
         .processes
@@ -190,6 +234,49 @@ mod tests {
         let parsed = TestCli::try_parse_from(["wt", "prune-backups", "--days", "3"]).unwrap();
         assert_eq!(parsed.args.branch.as_deref(), Some("prune-backups"));
         assert_eq!(parsed.args.days, Some(3));
+    }
+
+    #[test]
+    fn a_worktree_is_named_by_its_slug_as_well_as_its_branch() {
+        let record = |slug: &str, branch: &str| wt_vcs::WorktreeRecord {
+            target: wt_core::local_worktree_target(
+                slug.to_owned(),
+                branch.to_owned(),
+                format!("/fixture/{slug}"),
+            ),
+            is_main: false,
+            head_sha: None,
+            detached: branch.is_empty(),
+            locked: false,
+            prunable: false,
+            git_dir: None,
+            common_dir: None,
+        };
+        let inventory = wt_ops::commands::resolve::Inventory::of(
+            vec![
+                record("eng-12-import-loop", "me/eng-12-import-loop"),
+                record("eng-13-import-runtime", "me/eng-13-import-runtime"),
+                // A branch named as another worktree's slug is still a branch.
+                record("other", "eng-12-import-loop"),
+                record("headless", ""),
+            ],
+            std::path::Path::new("/elsewhere"),
+        );
+        let named = |name: &str| named_branch(&inventory, name).map_err(|error| error.to_string());
+        assert_eq!(
+            named("eng-13-import-runtime").unwrap(),
+            "me/eng-13-import-runtime"
+        );
+        assert_eq!(named("eng-13").unwrap(), "me/eng-13-import-runtime");
+        assert_eq!(
+            named("me/eng-12-import-loop").unwrap(),
+            "me/eng-12-import-loop"
+        );
+        assert_eq!(named("eng-12-import-loop").unwrap(), "eng-12-import-loop");
+        assert!(named("eng-1").unwrap_err().contains("ambiguous"));
+        assert!(named("headless").unwrap_err().contains("not on a branch"));
+        // No worktree: the restack itself says so, as before.
+        assert_eq!(named("feature/gone").unwrap(), "feature/gone");
     }
 
     #[test]

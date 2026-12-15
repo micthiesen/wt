@@ -215,6 +215,7 @@ enum Command {
 Examples:
   wt restack                       restack the current worktree's stack
   wt restack feature/auth-ui       restack the stack holding that branch
+  wt restack auth-ui               the same, by the worktree's slug or ID
   wt restack prune-backups --days 14"
     )]
     Restack(commands::restack::RestackArgs),
