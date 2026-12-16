@@ -226,6 +226,10 @@ The history source prepares the bounded SQLite removal ledger when metadata or
 inventory changes, even while the pane is closed. Opening history displays
 those prepared rows immediately and enriches tracker and landing facts in the
 background. Closing history cancels external enrichment but retains its rows.
+While it is open, the same removals are enriched again every three minutes,
+and a reopen, a refresh or a new removal no sooner than ten seconds after the
+last: Git and state publish every few seconds, and each enrichment runs the
+tracker's reader over every row.
 
 Each worktree's own history is a separate durable event log
 ([worktree-history.md](worktree-history.md)). The `row-history` leaf reads the

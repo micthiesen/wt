@@ -745,6 +745,16 @@ footprint: wt measured about 209 MB footprint despite roughly 900 MB RSS.
 
 ## Native runtime lessons
 
+- **Tracker reader in a tight loop from an open removed view (2026-12-16).**
+  With the `T` view left open, the history source enriched on every Git or
+  state publish: the tracker's `status_command` ran about 17 times a minute
+  for seven hours (one run per ~3 s Git re-read), with no log line. Signature:
+  repeated `status_command` children of the service while `issue-statuses`
+  itself is quiet. Fixed by a floor in `history_source.rs` (same removals
+  every 3 minutes, anything else no sooner than 10 seconds) and an
+  `removed-history enrichment` info line per run. A source that reacts to
+  another source's publishes must not run a subprocess per publish.
+
 - **Cached session picker and attachment checks (2026-10-14).** The installed
   `06ced1a` build waited for fleet Git status before attachment. Read-only tmux
   queries took 6.6–7.6 ms; `wt ls` took 2.245 seconds for 28 rows (22 live).

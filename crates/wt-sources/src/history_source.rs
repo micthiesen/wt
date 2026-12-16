@@ -30,6 +30,34 @@ use wt_app_core::{context::AppContext, issue_identity};
 
 const MAX_ENTRIES: usize = 30;
 const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// The least time between two enrichments of an open pane, whatever asks.
+/// Each one runs the tracker's reader and Git over every row.
+const ENRICH_FLOOR: Duration = Duration::from_secs(10);
+/// How often an open pane showing the same removals is enriched again. Git
+/// and state publish every few seconds while it is open; neither is a
+/// reason to ask the tracker again.
+const ENRICH_EVERY: Duration = Duration::from_secs(3 * 60);
+
+/// One removal record, as enrichment tells them apart.
+type RecordKey = (String, String);
+
+/// How long the open pane waits before its next enrichment.
+fn enrich_wait(
+    last: Option<&(tokio::time::Instant, Vec<RecordKey>)>,
+    keys: &[RecordKey],
+    asked: bool,
+    now: tokio::time::Instant,
+) -> Duration {
+    let Some((at, enriched)) = last else {
+        return Duration::ZERO;
+    };
+    let gap = if asked || enriched.as_slice() != keys {
+        ENRICH_FLOOR
+    } else {
+        ENRICH_EVERY
+    };
+    (*at + gap).saturating_duration_since(now)
+}
 
 pub struct HistorySources {
     pub snapshot: SourceHandle<RemovedHistorySnapshot>,
@@ -85,6 +113,10 @@ pub fn start(
         let mut is_active = false;
         let mut refresh_needed = false;
         let mut last_prepared = RemovedHistorySnapshot::default();
+        // Someone asked for a fresh read: the pane opened, or a refresh.
+        let mut asked = false;
+        let mut enriched: Option<(tokio::time::Instant, Vec<RecordKey>)> = None;
+        let mut enrich_at: Option<tokio::time::Instant> = None;
 
         loop {
             tokio::select! {
@@ -92,12 +124,20 @@ pub fn start(
                 _ = cancellation.cancelled() => break,
                 request = publisher.requested() => {
                     if request.is_none() { break; }
+                    asked |= publisher.take_demand().whole >= Some(Request::Refresh);
+                    refresh_needed = true;
+                }
+                () = async { tokio::time::sleep_until(enrich_at.unwrap_or_else(tokio::time::Instant::now)).await },
+                    if is_active && enrich_at.is_some() =>
+                {
+                    enrich_at = None;
                     refresh_needed = true;
                 }
                 changed = active.changed() => {
                     if changed.is_err() { break; }
                     is_active = *active.borrow_and_update();
                     if is_active {
+                        asked = true;
                         metadata.refresh();
                         // Only which checkouts exist matters here, which
                         // their listing says. A refresh would read the
@@ -168,6 +208,21 @@ pub fn start(
             if !is_active {
                 continue;
             }
+            let keys = records
+                .iter()
+                .map(|record| (record.slug.clone(), record.removed_at.clone()))
+                .collect::<Vec<_>>();
+            let now = tokio::time::Instant::now();
+            let wait = enrich_wait(enriched.as_ref(), &keys, asked, now);
+            if !wait.is_zero() {
+                enrich_at = Some(now + wait);
+                continue;
+            }
+            tracing::info!(rows = keys.len(), asked, "removed-history enrichment");
+            // Stamped at the start, so a read cut short still counts.
+            enriched = Some((now, keys));
+            enrich_at = Some(now + ENRICH_EVERY);
+            asked = false;
             let request_cancellation = cancellation.child_token();
             let prepared = tokio::select! {
                 biased;
@@ -177,6 +232,7 @@ pub fn start(
                     is_active = *active.borrow_and_update();
                     request_cancellation.cancel();
                     if is_active {
+                        asked = true;
                         refresh_needed = true;
                     }
                     continue;
@@ -1311,6 +1367,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_open_pane_is_enriched_once_per_interval_whatever_publishes() {
+        let start = tokio::time::Instant::now();
+        let keys = vec![("a".to_owned(), "t".to_owned())];
+        let other = vec![("b".to_owned(), "t".to_owned())];
+        assert_eq!(enrich_wait(None, &keys, false, start), Duration::ZERO);
+        let last = Some((start, keys.clone()));
+        let later = start + Duration::from_secs(4);
+        // A Git or state publish with the same removals waits the interval.
+        assert_eq!(
+            enrich_wait(last.as_ref(), &keys, false, later),
+            ENRICH_EVERY - Duration::from_secs(4)
+        );
+        // A refresh, a reopened pane or a new removal waits only the floor.
+        for (keys, asked) in [(&keys, true), (&other, false)] {
+            assert_eq!(
+                enrich_wait(last.as_ref(), keys, asked, later),
+                ENRICH_FLOOR - Duration::from_secs(4)
+            );
+        }
+        assert_eq!(
+            enrich_wait(last.as_ref(), &keys, false, start + ENRICH_EVERY),
+            Duration::ZERO
+        );
+    }
+
     #[tokio::test]
     async fn history_is_prepared_before_open_and_survives_close_and_refresh() {
         let mut fixture = wt_app_core::test_support::CommandFixture::new()
@@ -1387,6 +1469,7 @@ mod tests {
         let (metadata, metadata_publisher) = leaf_channel(&scope, spec(Domain::Metadata));
         let (live, mut live_publisher) = leaf_channel(&scope, spec(Domain::Git));
         metadata_publisher.publish_live(metadata_value, Stamp::now());
+        let inventory_again = inventory.clone();
         live_publisher.publish_live(inventory, Stamp::now());
 
         let history = start(&scope, &fixture.ctx, metadata.view(), live.view());
@@ -1432,6 +1515,14 @@ mod tests {
             "slow tracker enrichment cannot hide prepared rows"
         );
 
+        history.commands.set_active(false);
+        // Closed and reopened at once, with Git publishing again: the
+        // tracker is not asked a second time inside the floor.
+        std::fs::remove_file(&started).unwrap();
+        history.commands.set_active(true);
+        live_publisher.publish_live(inventory_again, Stamp::now());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!started.exists(), "the tracker was read twice in a row");
         history.commands.set_active(false);
         live_publisher.set_state(SourceState::Refreshing);
         tokio::time::timeout(
