@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.73"
+date = "2026-12-16"
+title = "Landed and removed rows say where their checks stand"
+highlights = [
+  "Landed and removed rows read no check, verified, check due or blocks release",
+  "Headers count rows whose open check holds the next release as N blocking",
+]
+
+[[release]]
 version = "0.2.72"
 date = "2026-12-16"
 title = "wt asks open idle Claude Code sessions to compact"
