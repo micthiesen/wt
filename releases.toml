@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.68"
+date = "2026-12-15"
+title = "Z opens the verification page for removed and settled rows"
+highlights = [
+  "Z works in the removed-worktree view (T)",
+  "[verification] page_url gives every merged pull request a page",
+]
+
+[[release]]
 version = "0.2.67"
 date = "2026-12-15"
 title = "Z opens the verification provider's page for a row's pull request"
