@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.70"
+date = "2026-12-16"
+title = "An open removed view no longer runs the tracker reader in a loop"
+highlights = [
+  "The removed view (T) reads the tracker at most once per interval while open",
+]
+
+[[release]]
 version = "0.2.69"
 date = "2026-12-16"
 title = "wt next no longer earns a left-its-branch notice from a stale row"
