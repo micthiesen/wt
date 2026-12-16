@@ -630,6 +630,7 @@ impl Config {
                 close_idle_landed_after,
                 restart_idle_on_update: harness_raw.restart_idle_on_update,
                 compact_before_close: harness_raw.compact_before_close.unwrap_or(true),
+                compact_idle: harness_raw.compact_idle.unwrap_or(true),
             },
             diff,
             editor,
@@ -1959,6 +1960,7 @@ struct HarnessRaw {
     close_idle_landed_after: Option<String>,
     restart_idle_on_update: bool,
     compact_before_close: Option<bool>,
+    compact_idle: Option<bool>,
 }
 
 /// Why a `harness.claude_env` entry is refused. Account-selecting names would

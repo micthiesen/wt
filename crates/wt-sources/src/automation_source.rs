@@ -242,6 +242,9 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut update_restart =
             crate::update_restart::UpdateRestarts::new(context.config.harness.restart_idle_on_update);
         let mut update_restarts = JoinSet::new();
+        let mut idle_compact =
+            crate::idle_compact::IdleCompactions::new(context.config.harness.compact_idle);
+        let mut idle_compactions = JoinSet::new();
         // The pass that answers Claude Code's resume-from-summary dialog in
         // sessions a CLI command started and left (`claude/resume_prompt.rs`).
         let mut resume_prompts: Option<tokio::task::JoinHandle<()>> = None;
@@ -363,6 +366,14 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     match restarted {
                         Some(Ok((due, outcome))) => if let Some(sweep) = update_restart.as_mut() { sweep.finish(due, outcome, now_ms()); },
                         Some(Err(error)) => crate::update_restart::lost(&error),
+                        None => {}
+                    }
+                    continue;
+                }
+                compacted = idle_compactions.join_next(), if !idle_compactions.is_empty() => {
+                    match compacted {
+                        Some(Ok((due, outcome))) => if let Some(sweep) = idle_compact.as_mut() { sweep.finish(due, outcome); },
+                        Some(Err(error)) => tracing::warn!(%error, "compacting an idle session stopped"),
                         None => {}
                     }
                     continue;
@@ -818,6 +829,12 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     update_restarts.spawn(crate::update_restart::restart(context.clone(), due));
                 }
             }
+            if let (Some(sweep), Some(board)) = (idle_compact.as_mut(), base_board.data()) {
+                let hold = facts.globally_paused || board.automations_pause.holds_everything(facts.context.now_ms) || !idle_compactions.is_empty();
+                if let Some(due) = sweep.pass(board, &engine.occupied_slugs(), hold, facts.context.now_ms) {
+                    idle_compactions.spawn(crate::idle_compact::compact(context.clone(), due));
+                }
+            }
         }
         if let Some(pass) = resume_prompts {
             pass.abort();
@@ -826,6 +843,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         // except a restart past its kill, which brings the session back
         // first and reports what it did, as at any time.
         while idle_closes.join_next().await.is_some() {}
+        while idle_compactions.join_next().await.is_some() {}
         while let Some(restarted) = update_restarts.join_next().await {
             match restarted {
                 Ok((due, outcome)) => {

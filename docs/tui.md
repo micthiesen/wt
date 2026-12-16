@@ -1350,6 +1350,15 @@ loses that compaction. The notice says what waits: `Compacting 2 sessions before
 them. Closed 3 idle sessions`, or for `; d` `Compacting the Claude Code
 session before closing it. ; d again closes it now`.
 
+A session that stays open is asked the same way, by the same test of worth,
+once its last reply is 40 minutes old
+([`[harness] compact_idle`](configuration.md#harness--coding-agent-default),
+on by default): any row's, the manager's, `wt`'s and `dotfiles`', with a
+terminal attached or not. Claude Code's own idle compaction leaves some
+sessions out, and one it left out sends its whole conversation uncached with
+its next message. The activity feed says `asked Claude Code to compact the
+idle conversation (212K tokens, last ran 43m ago)`.
+
 While it waits, the session reads `compacting, then closing`, then `closing
 after compaction` until it closes. `C` keeps it (`closing after
 compaction`), and the Landed close and `restart_idle_on_update` leave it

@@ -104,6 +104,25 @@ pub enum IdleCloseOutcome {
     },
 }
 
+/// What asking one idle session to compact did
+/// (`ClaudeSessionManager::compact_if_idle`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IdleCompactOutcome {
+    /// Its mod took `/compact`.
+    Asked {
+        context_tokens: u64,
+        cache_age_ms: i64,
+    },
+    /// Worth compacting, but its last request is too recent yet.
+    Early,
+    /// Not worth compacting until it runs again, and why.
+    Settled(String),
+    /// Not idle just now, and why; asked again later.
+    Kept(String),
+    /// It had ended before it was reached.
+    Gone,
+}
+
 /// How an idle close goes beyond the ordinary checks.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct IdleCloseRequest {

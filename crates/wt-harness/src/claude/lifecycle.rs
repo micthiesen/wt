@@ -841,6 +841,99 @@ impl ClaudeSessionManager {
         })
     }
 
+    /// Ask the slot's live session to compact its conversation while it sits
+    /// idle (`wt_core::compact_close::idle_compact`): a large conversation
+    /// nothing has compacted since it last ran, late in its warm cache. The
+    /// session stays open, and may have a terminal attached. It must still
+    /// be the session the caller saw and idle by `C`'s rule otherwise, read
+    /// under the session and send locks as an idle close reads it. Nothing
+    /// is asked where Claude Code's own idle compaction is turned off.
+    pub async fn compact_if_idle(
+        &self,
+        target: &ClaudeSessionTarget,
+        witness: &crate::LiveWitness,
+        args: &str,
+        runner: &wt_platform::process::ProcessRunner,
+        cancel: &CancellationToken,
+    ) -> Result<crate::IdleCompactOutcome, ClaudeSessionManagerError> {
+        use crate::IdleCompactOutcome as Outcome;
+        use wt_core::compact_close::IdleCompact;
+        let kept = |why: &str| Ok(Outcome::Kept(why.to_owned()));
+        let Some(_session) = SessionLock::acquire_within(
+            &self.paths.lock_dir,
+            &self.lock_key(target),
+            IDLE_CLOSE_LOCK_WAIT,
+            cancel,
+        )
+        .await?
+        else {
+            return kept("it is starting or stopping");
+        };
+        let name = self.tmux_name(target);
+        let Some(_sending) = SessionLock::acquire_within(
+            &self.paths.lock_dir,
+            &crate::locks::claude_send_lock_key(&name),
+            Duration::ZERO,
+            cancel,
+        )
+        .await?
+        else {
+            return kept("a message is being delivered");
+        };
+        let sessions = self.marked_sessions(cancel).await?;
+        let Some(live) = sessions.iter().find(|session| session.name == name) else {
+            return Ok(Outcome::Gone);
+        };
+        if live.id != witness.tmux_id || live.created_at != witness.created_at {
+            return kept("replaced since the board showed it");
+        }
+        let now = super::plugin::now_ms();
+        if live
+            .close_requested_at
+            .is_some_and(|at| wt_core::compact_close::close_pending(at, now))
+        {
+            return kept(wt_core::session_state::KeptReason::Closing.text());
+        }
+        let decided = match self
+            .live_decision(
+                target,
+                live,
+                wt_core::SessionState::compact_kept,
+                None,
+                runner,
+                cancel,
+            )
+            .await?
+        {
+            Ok(decided) => decided,
+            Err(why) => return Ok(Outcome::Kept(why)),
+        };
+        let compaction = self.compaction_settings(target);
+        if !compaction.idle_compaction {
+            return Ok(Outcome::Settled(
+                "Claude Code's idle compaction is turned off".to_owned(),
+            ));
+        }
+        let facts = decided.close_facts(true, now, &compaction);
+        match wt_core::compact_close::idle_compact(&facts) {
+            IdleCompact::Early => Ok(Outcome::Early),
+            IdleCompact::No(why) => Ok(Outcome::Settled(why.text())),
+            IdleCompact::Ask => {
+                match self
+                    .ask_compact(&name, decided.started_at, args, cancel)
+                    .await
+                {
+                    Ok(()) => Ok(Outcome::Asked {
+                        context_tokens: facts.context_tokens.unwrap_or_default(),
+                        cache_age_ms: facts.cache_age_ms().unwrap_or_default(),
+                    }),
+                    // Its mod will not run it, and will not later either.
+                    Err(why) => Ok(Outcome::Settled(why)),
+                }
+            }
+        }
+    }
+
     /// Ask the slot's mod to run `/compact args` in the process that
     /// registered at `started_at_ms`. `Ok` once the mod has taken the
     /// command, or may have: a command it took is never asked again, and
@@ -4491,6 +4584,60 @@ inbox=$WT_CLAUDE_INBOX
             at.minute(),
             at.second()
         )
+    }
+
+    /// A session that stays open is asked to compact once its last request
+    /// is forty minutes old: not earlier, and not again once it has.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_idle_session_is_asked_to_compact_late_in_its_warm_cache() {
+        use crate::IdleCompactOutcome as Outcome;
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 10 * 60_000).await;
+        let transcript = paths
+            .config_dir
+            .join("projects")
+            .join(super::super::identity::project_slug(&cwd))
+            .join(format!("{}.jsonl", entry.session_id));
+        let witness = witness_of(&tmux, "repo").await;
+        let ask = async || {
+            manager
+                .compact_if_idle(&target, &witness, "Today is a test.", &runner, &cancel)
+                .await
+                .unwrap()
+        };
+        let early = ask().await;
+        fs::write(
+            &transcript,
+            format!(
+                "{{\"type\":\"user\"}}\n{}",
+                reply_at(super::super::plugin::now_ms() - 45 * 60_000, 150_000)
+            ),
+        )
+        .unwrap();
+        let asked = ask().await;
+        write_hooks(&paths, &entry, |hooks| {
+            hooks.compacted_at = Some(super::super::plugin::now_ms());
+        });
+        let compacted = ask().await;
+        let commands = fs::read_to_string(paths.home.join("commands")).unwrap_or_default();
+        let still_open = tmux.list_sessions(&cancel).await.unwrap();
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(early, Outcome::Early);
+        assert!(
+            matches!(asked, Outcome::Asked { context_tokens, cache_age_ms } if context_tokens >= 150_000 && cache_age_ms >= 45 * 60_000),
+            "{asked:?}"
+        );
+        assert_eq!(compacted, Outcome::Settled("already compacted".into()));
+        assert!(
+            commands.contains(r#""command":"compact""#) && commands.lines().count() == 1,
+            "{commands}"
+        );
+        assert!(still_open.iter().any(|session| session.name == "repo"));
     }
 
     /// A large, warm, hooked idle conversation is asked to compact rather

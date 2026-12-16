@@ -220,6 +220,24 @@ fn idle_sessions<'a>(
     occupied: &BTreeSet<String>,
     now_ms: i64,
 ) -> Vec<(Process, String, &'a SessionMenuEntry)> {
+    idle_sessions_by(
+        board,
+        occupied,
+        now_ms,
+        false,
+        wt_core::SessionState::close_kept,
+    )
+}
+
+/// `idle_sessions` by another rule for idle (`kept`), with the Landed
+/// block's rows too when `landed`.
+pub(crate) fn idle_sessions_by<'a>(
+    board: &'a Board,
+    occupied: &BTreeSet<String>,
+    now_ms: i64,
+    landed: bool,
+    kept: fn(&wt_core::SessionState) -> Option<wt_core::session_state::KeptReason>,
+) -> Vec<(Process, String, &'a SessionMenuEntry)> {
     let held = |slug: &str| board.automations_pause.holds(slug, now_ms);
     let rows = board
         .rows
@@ -233,7 +251,7 @@ fn idle_sessions<'a>(
                 && !row.action_running
                 && !row.automations_paused
                 && !held(&row.slug)
-                && !crate::board_layout::in_landed_block(row)
+                && (landed || !crate::board_layout::in_landed_block(row))
         })
         .map(|row| {
             (
@@ -263,7 +281,7 @@ fn idle_sessions<'a>(
                     let idle = entry.is_live
                         && selection.harness == HarnessId::Claude
                         && selection.mode == SessionMode::Resume
-                        && entry.session().close_kept().is_none();
+                        && kept(&entry.session()).is_none();
                     idle.then(|| {
                         (
                             Process {
@@ -312,13 +330,13 @@ pub(crate) async fn restart(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use wt_board::{BoardRow, LiveSessionIdentity};
 
     const MINUTE: i64 = 60_000;
 
-    fn entry(
+    pub(crate) fn entry(
         key: Option<&str>,
         target: SessionTarget,
         slot: &str,
@@ -359,7 +377,7 @@ mod tests {
     }
 
     /// Worktree `one` and the manager, each with an idle session.
-    fn board() -> Board {
+    pub(crate) fn board() -> Board {
         Board {
             rows: vec![row("one")],
             session_menus: [

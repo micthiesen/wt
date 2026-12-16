@@ -406,6 +406,21 @@ impl SessionState {
             .or_else(|| (self.attention.draft == Some(true)).then_some(KeptReason::Draft))
     }
 
+    /// Why wt does not ask this session to compact while it sits idle, or
+    /// `None`: `C`'s rule, except that an attached terminal does not keep
+    /// it. A compaction ends nothing a person is reading, and Claude Code
+    /// compacts an idle conversation with a terminal attached too.
+    pub fn compact_kept(&self) -> Option<KeptReason> {
+        match self.close_kept() {
+            Some(KeptReason::Attached) => {
+                let mut unattached = self.clone();
+                unattached.attention.attached = false;
+                unattached.close_kept()
+            }
+            kept => kept,
+        }
+    }
+
     /// `C` may close it.
     pub fn closable(&self) -> bool {
         self.close_kept().is_none()

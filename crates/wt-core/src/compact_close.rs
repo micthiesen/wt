@@ -169,6 +169,44 @@ pub fn decide(facts: &CloseFacts) -> CloseMode {
     }
 }
 
+/// How old an idle conversation's last request must be before wt asks for
+/// its compaction (`[harness] compact_idle`). Claude Code compacts an idle
+/// conversation itself about 54 minutes after that request, but not every
+/// one: of 40 idle sessions over the threshold that wt closed in six days,
+/// 12 had not been compacted when their cache expired, and a session that
+/// was resumed is not compacted until it runs again. wt asks first, late
+/// enough that a person who stepped away is unlikely to come back to a
+/// summary, and early enough to finish inside `CACHE_WARM_MS`.
+pub const IDLE_COMPACT_AFTER_MS: i64 = 40 * 60_000;
+
+/// Whether wt asks an idle session to compact now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleCompact {
+    Ask,
+    /// Worth compacting, once its last request is `IDLE_COMPACT_AFTER_MS`
+    /// old.
+    Early,
+    /// Not until it runs again, and why.
+    No(Plain),
+}
+
+/// `decide`'s rule for a session that stays open: the same conversations
+/// are worth compacting, from `IDLE_COMPACT_AFTER_MS` after the last
+/// request until the cache is no longer warm.
+pub fn idle_compact(facts: &CloseFacts) -> IdleCompact {
+    match decide(facts) {
+        CloseMode::Plain(why) => IdleCompact::No(why),
+        CloseMode::CompactFirst
+            if facts
+                .cache_age_ms()
+                .is_some_and(|age| age >= IDLE_COMPACT_AFTER_MS) =>
+        {
+            IdleCompact::Ask
+        }
+        CloseMode::CompactFirst => IdleCompact::Early,
+    }
+}
+
 /// How long after a conversation's last request Claude Code may still
 /// compact it while idle: it does so about 54 minutes after that request,
 /// before the hour-long prompt cache expires.
@@ -355,6 +393,25 @@ mod tests {
         edge.last_request_ms = Some(NOW + MINUTE);
         assert_eq!(edge.cache_age_ms(), Some(0));
         assert_eq!(decide(&edge), CloseMode::CompactFirst);
+    }
+
+    /// An open idle session is asked to compact between forty minutes after
+    /// its last request and the end of its warm cache, by `decide`'s rule.
+    #[test]
+    fn an_idle_session_is_asked_to_compact_only_late_in_its_warm_cache() {
+        let at = |age_minutes: i64| {
+            let mut facts = warm();
+            facts.last_request_ms = Some(NOW - age_minutes * MINUTE);
+            idle_compact(&facts)
+        };
+        assert_eq!(at(39), IdleCompact::Early);
+        assert_eq!(at(40), IdleCompact::Ask);
+        assert_eq!(at(49), IdleCompact::Ask);
+        assert_eq!(at(50), IdleCompact::No(Plain::CacheCold));
+        let mut compacted = warm();
+        compacted.last_request_ms = Some(NOW - 45 * MINUTE);
+        compacted.compacted = true;
+        assert_eq!(idle_compact(&compacted), IdleCompact::No(Plain::Compacted));
     }
 
     /// A restart waits while the harness may still compact the session

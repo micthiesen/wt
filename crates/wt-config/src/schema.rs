@@ -708,6 +708,10 @@ pub struct HarnessConfig {
     /// an idle close ends its session (`wt_core::compact_close`). On by
     /// default.
     pub compact_before_close: bool,
+    /// Ask a large idle Claude Code conversation to compact while its
+    /// session stays open, late in its warm cache
+    /// (`wt_core::compact_close::idle_compact`). On by default.
+    pub compact_idle: bool,
 }
 impl Default for HarnessConfig {
     fn default() -> Self {
@@ -722,6 +726,7 @@ impl Default for HarnessConfig {
             close_idle_landed_after: None,
             restart_idle_on_update: false,
             compact_before_close: true,
+            compact_idle: true,
         }
     }
 }

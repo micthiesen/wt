@@ -231,12 +231,32 @@ fn manager() -> Vec<ActionDef> {
             "manager",
         ),
     ];
-    values.push(ActionDef { kind: ActionKind::Claude, id: "manager-compact".into(), name: "Compact manager context".into(), prompt: Some("/compact Today is {{today}}. State that date verbatim in the summary you produce — a compaction summary is otherwise undated, and everything after it reasons from a stale one. Preserve: current fleet state (per-slug statuses, in-flight nudges, pending merge order, unresolved escalations) and any standing briefs from the config. You are the wt manager session; immediately after this compaction, re-run /manager to reload your playbook before doing anything else.".into()), shell: None, target: ActionTarget::Manager, affects: Some(Vec::new()), requires: Vec::new(), issue_status: None, key: Some("m".into()), group: Some("manager".into()), external: false, retry_on_failure: false, arg_prompt: None, label_extract: None });
+    values.push(ActionDef {
+        kind: ActionKind::Claude,
+        id: "manager-compact".into(),
+        name: "Compact manager context".into(),
+        prompt: Some(format!("/compact {MANAGER_COMPACT_ARGS}")),
+        shell: None,
+        target: ActionTarget::Manager,
+        affects: Some(Vec::new()),
+        requires: Vec::new(),
+        issue_status: None,
+        key: Some("m".into()),
+        group: Some("manager".into()),
+        external: false,
+        retry_on_failure: false,
+        arg_prompt: None,
+        label_extract: None,
+    });
     values
 }
 
-/// What `/compact` is told, by `m` and before an idle close
-/// (`wt_core::compact_close`).
+/// What `/compact` is told in the manager session, by its `m` and when wt
+/// compacts it while idle.
+pub const MANAGER_COMPACT_ARGS: &str = "Today is {{today}}. State that date verbatim in the summary you produce — a compaction summary is otherwise undated, and everything after it reasons from a stale one. Preserve: current fleet state (per-slug statuses, in-flight nudges, pending merge order, unresolved escalations) and any standing briefs from the config. You are the wt manager session; immediately after this compaction, re-run /manager to reload your playbook before doing anything else.";
+
+/// What `/compact` is told, by `m`, before an idle close and when wt
+/// compacts an idle session (`wt_core::compact_close`).
 pub const COMPACT_ARGS: &str = "Today is {{today}}. State that date verbatim in the summary you produce, so nothing after this compaction has to guess it.";
 
 fn slot() -> Vec<ActionDef> {

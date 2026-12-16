@@ -909,6 +909,54 @@ pub async fn restart_outdated_session(
         .context("restart the Claude Code session onto its update")
 }
 
+/// Ask one live Claude Code session the board showed as idle to compact
+/// its conversation and stay open (`[harness] compact_idle`), when it is
+/// worth it now (`ClaudeSessionManager::compact_if_idle`). Any slot: a
+/// worktree's, the manager's, `wt`'s or `dotfiles`'.
+pub async fn compact_idle_session(
+    context: &AppContext,
+    selection: &SessionSelection,
+) -> Result<wt_harness::IdleCompactOutcome> {
+    if selection.harness != HarnessId::Claude || selection.mode != SessionMode::Resume {
+        bail!("only a live Claude Code session is compacted while idle");
+    }
+    let Some(witness) = &selection.live_slot else {
+        bail!("an idle compaction names the live session it showed");
+    };
+    let mut agent = resolve_target(context, selection.key.as_deref(), selection.target).await?;
+    if agent.remote {
+        bail!("a session is compacted on its own host");
+    }
+    if let Some(managed_name) = selection.managed_name.as_ref() {
+        agent.managed_name = Some(managed_name.clone());
+    }
+    let args = if selection.target == SessionTarget::Manager {
+        crate::action_builtins::MANAGER_COMPACT_ARGS
+    } else {
+        crate::action_builtins::COMPACT_ARGS
+    };
+    AppHarness::new(context)
+        .claude_sessions
+        .compact_if_idle(
+            &wt_harness::ClaudeSessionTarget {
+                generation: agent.claude_generation(),
+                slug: agent.slug.clone(),
+                cwd: agent.cwd.clone(),
+                managed_name: agent.managed_name.clone(),
+                full_permissions: agent.sessions.full_permissions(),
+            },
+            &wt_harness::LiveWitness {
+                tmux_id: witness.id.clone(),
+                created_at: witness.created_at,
+            },
+            &wt_actions::apply_vars(args, &Default::default()),
+            &context.processes,
+            &context.cancellation,
+        )
+        .await
+        .context("compact the idle Claude Code session")
+}
+
 async fn close_idle_session_with(
     context: &AppContext,
     app: &AppHarness,
