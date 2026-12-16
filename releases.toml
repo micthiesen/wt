@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.74"
+date = "2026-12-16"
+title = "Landed worktrees can be cleaned up automatically after a timeout"
+highlights = [
+  "New opt-in [lifecycle] clean_landed_after removes landed rows c would take",
+]
+
+[[release]]
 version = "0.2.73"
 date = "2026-12-16"
 title = "Landed and removed rows say where their checks stand"
