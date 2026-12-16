@@ -251,12 +251,18 @@ fn manager() -> Vec<ActionDef> {
     values
 }
 
-/// What `/compact` is told in the manager session, by its `m` and when wt
-/// compacts it while idle.
+/// What `/compact` is told in the manager session when wt compacts it
+/// while idle. No date: the session may next be used days later, and a
+/// date in the summary would then read as today's.
+pub const MANAGER_IDLE_COMPACT_ARGS: &str = "Preserve: current fleet state (per-slug statuses, in-flight nudges, pending merge order, unresolved escalations) and any standing briefs from the config. You are the wt manager session; immediately after this compaction, re-run /manager to reload your playbook before doing anything else.";
+
+/// What `/compact` is told in the manager session by its `m`.
 pub const MANAGER_COMPACT_ARGS: &str = "Today is {{today}}. State that date verbatim in the summary you produce — a compaction summary is otherwise undated, and everything after it reasons from a stale one. Preserve: current fleet state (per-slug statuses, in-flight nudges, pending merge order, unresolved escalations) and any standing briefs from the config. You are the wt manager session; immediately after this compaction, re-run /manager to reload your playbook before doing anything else.";
 
-/// What `/compact` is told, by `m`, before an idle close and when wt
-/// compacts an idle session (`wt_core::compact_close`).
+/// What `/compact` is told by `m`, where the person goes on at once.
+/// A compaction wt asks for (before an idle close, of an idle session:
+/// `wt_core::compact_close`) is told nothing: the session may next be used
+/// days later, and a date in the summary would then read as today's.
 pub const COMPACT_ARGS: &str = "Today is {{today}}. State that date verbatim in the summary you produce, so nothing after this compaction has to guess it.";
 
 fn slot() -> Vec<ActionDef> {

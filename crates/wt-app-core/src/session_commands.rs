@@ -931,9 +931,9 @@ pub async fn compact_idle_session(
         agent.managed_name = Some(managed_name.clone());
     }
     let args = if selection.target == SessionTarget::Manager {
-        crate::action_builtins::MANAGER_COMPACT_ARGS
+        crate::action_builtins::MANAGER_IDLE_COMPACT_ARGS
     } else {
-        crate::action_builtins::COMPACT_ARGS
+        ""
     };
     AppHarness::new(context)
         .claude_sessions
@@ -949,7 +949,7 @@ pub async fn compact_idle_session(
                 tmux_id: witness.id.clone(),
                 created_at: witness.created_at,
             },
-            &wt_actions::apply_vars(args, &Default::default()),
+            args,
             &context.processes,
             &context.cancellation,
         )
@@ -1017,9 +1017,7 @@ async fn close_idle_session_with(
             None
         };
         let request = wt_harness::IdleCloseRequest {
-            compact: owner.as_ref().map(|_| {
-                wt_actions::apply_vars(crate::action_builtins::COMPACT_ARGS, &Default::default())
-            }),
+            compact: owner.as_ref().map(|_| String::new()),
             owner: owner.as_ref().map(|owner| owner.id().to_owned()),
             after_compaction: None,
         };

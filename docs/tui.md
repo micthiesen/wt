@@ -1357,8 +1357,10 @@ its prompt cache (one hour) is still warm, so a later resume sends only the
 summary. Only a live process does that: a session closed sooner is resumed
 whole and uncached, and that one request can cost more than the work that
 wakes it. So when an idle close finds a Claude Code conversation worth it, wt
-asks the session to compact first (`/compact` through wt's mod, with the
-instructions `m` sends), and closes it once the compaction has finished.
+asks the session to compact first (`/compact` through wt's mod, with no
+instructions: `m` has the summary state today's date, and a session closed
+or left idle may next be used days later, when that date would read as the
+present), and closes it once the compaction has finished.
 Worth it means all of these; any other close is immediate:
 
 - [`[harness] compact_before_close`](configuration.md#harness--coding-agent-default)
@@ -1390,7 +1392,8 @@ loses that compaction. The notice says what waits: `Compacting 2 sessions before
 them. Closed 3 idle sessions`, or for `; d` `Compacting the Claude Code
 session before closing it. ; d again closes it now`.
 
-A session that stays open is asked the same way, by the same test of worth,
+A session that stays open is asked the same way (the manager's is also told
+what to preserve and to reload its playbook), by the same test of worth,
 once its last reply is 40 minutes old
 ([`[harness] compact_idle`](configuration.md#harness--coding-agent-default),
 on by default): any row's, the manager's, `wt`'s and `dotfiles`', with a
