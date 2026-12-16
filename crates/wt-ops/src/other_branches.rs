@@ -523,6 +523,17 @@ async fn whereabouts(ctx: &AppContext, path: &Path, slug: &str, branch: &str) ->
     found
 }
 
+/// Whether the row's checkout is on the branch the row names right now.
+async fn checkout_is_on(ctx: &AppContext, row: &WorktreeRecord) -> bool {
+    run_git(
+        ctx,
+        Path::new(&row.target.path),
+        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )
+    .await
+    .is_ok_and(|on| on.status.success() && on.stdout_text().trim() == row.target.branch)
+}
+
 /// Tell the session of a worktree whose checkout left its recorded branch,
 /// once per branch it lands on, and only a session that is already running.
 pub async fn notify_off_branch(ctx: &AppContext, row: &WorktreeRecord, slug_state: &Value) {
@@ -536,6 +547,12 @@ pub async fn notify_off_branch(ctx: &AppContext, row: &WorktreeRecord, slug_stat
         || current == recorded
         || slug_state[wt_core::OFF_BRANCH_NOTICE].as_str() == Some(current)
     {
+        return;
+    }
+    // The row may have been read before the checkout last moved: `wt next`
+    // records the new branch at once, and a row still naming the old one
+    // would read as having left it. Only the checkout says where it is.
+    if !checkout_is_on(ctx, row).await {
         return;
     }
     let slug = row.target.slug().to_owned();
@@ -609,6 +626,20 @@ mod tests {
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap()
+    }
+
+    /// A row read before `wt next` moved the checkout names the branch it
+    /// left: that is no checkout off its branch, and tells the session
+    /// nothing.
+    #[tokio::test]
+    async fn a_row_read_before_the_checkout_moved_is_not_where_the_checkout_is() {
+        let fixture = CommandFixture::new().await.unwrap();
+        let ctx = &fixture.ctx;
+        let before = row_one(ctx).await;
+        assert!(checkout_is_on(ctx, &before).await);
+        git(ctx, &["switch", "-c", "michael/one-2"]).await;
+        assert!(!checkout_is_on(ctx, &before).await);
+        assert!(checkout_is_on(ctx, &row_one(ctx).await).await);
     }
 
     async fn row_one(ctx: &AppContext) -> WorktreeRecord {
