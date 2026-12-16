@@ -67,6 +67,8 @@ pub(crate) struct UpdateRestarts {
     tried_at_ms: Option<i64>,
     /// The error last logged for a session, so a lasting one is told once.
     failing: HashMap<Process, String>,
+    /// Why each session was last kept, so a lasting reason is told once.
+    kept: HashMap<Process, String>,
     install_unknown_told: bool,
 }
 
@@ -79,6 +81,7 @@ impl UpdateRestarts {
             failed: HashMap::new(),
             tried_at_ms: None,
             failing: HashMap::new(),
+            kept: HashMap::new(),
             install_unknown_told: false,
         })
     }
@@ -106,6 +109,7 @@ impl UpdateRestarts {
             .retain(|key, _| self.idle_since.contains_key(key));
         self.failing
             .retain(|key, _| self.idle_since.contains_key(key));
+        self.kept.retain(|key, _| self.idle_since.contains_key(key));
         if paused || self.tried_at_ms.is_some_and(|at| now_ms - at < SPACING_MS) {
             return None;
         }
@@ -118,8 +122,8 @@ impl UpdateRestarts {
         }
         let Some(installed) = installed() else {
             if !std::mem::replace(&mut self.install_unknown_told, true) {
-                tracing::info!(
-                    "harness.restart_idle_on_update: the claude on the launch PATH is not a native install's versions/<version> link, so no update is known"
+                tracing::warn!(
+                    "harness.restart_idle_on_update: the claude on the launch PATH is not a native install's versions/<version> link, so no update is known and no session restarts"
                 );
             }
             return None;
@@ -172,7 +176,12 @@ impl UpdateRestarts {
                 self.idle_since.remove(&key);
             }
             Ok(UpdateRestart::Kept(why)) => {
-                tracing::debug!(%source, %why, "kept a session on its Claude Code build");
+                // Told once while the reason lasts: a session that never
+                // restarts must say why somewhere a person can read it.
+                if self.kept.get(&key) != Some(&why) {
+                    tracing::info!(%source, %why, onto = %installed, "kept a session on its Claude Code build; trying again after it settles");
+                    self.kept.insert(key.clone(), why);
+                }
                 self.idle_since.insert(key, now_ms);
             }
             Ok(UpdateRestart::Failed(why)) => {

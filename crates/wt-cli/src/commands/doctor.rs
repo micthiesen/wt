@@ -671,6 +671,14 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
         );
     }
     if ctx.config.harness.restart_idle_on_update
+        && wt_app_core::harness::installed_claude_version(ctx).is_none()
+    {
+        println!(
+            "{} Claude restarts onto updates: the claude on the launch PATH is not a native install's versions/<version> link, so wt cannot tell an update was installed and harness.restart_idle_on_update restarts nothing",
+            display_status(CheckStatus::Warn)
+        );
+    }
+    if ctx.config.harness.restart_idle_on_update
         && let Some(count) = wt_app_core::harness::claude_sessions_predating_settings(ctx).await
         && count > 0
     {

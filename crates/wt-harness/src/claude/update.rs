@@ -1,7 +1,11 @@
 //! Which Claude Code build a new `claude` would run, read from the native
 //! installer's layout: the `claude` found on the launch `PATH` is a link
-//! into `.../versions/<version>`, and an update repoints it. A running
-//! process records its own build in Claude's registry (`version`).
+//! to `.../versions/<version>`, and an update repoints it. Since 2.1.347
+//! that entry is itself a link into an app bundle
+//! (`versions/bundles/<version>@<id>/claude.app/...`), so the links are
+//! followed one at a time and the first `versions/<version>` on the way
+//! names the build. A running process records its own build in Claude's
+//! registry (`version`).
 
 use std::{cmp::Ordering, path::Path};
 
@@ -10,10 +14,18 @@ use std::{cmp::Ordering, path::Path};
 /// install (a package manager's script, a wrapper), whose version a path
 /// does not say.
 pub fn installed_version(path_value: &str) -> Option<String> {
-    let found = std::env::split_paths(path_value)
+    let mut at = std::env::split_paths(path_value)
         .map(|dir| dir.join("claude"))
         .find(|candidate| candidate.is_file())?;
-    version_of(&std::fs::canonicalize(found).ok()?)
+    // No install links deeper than a few hops; a loop ends here too.
+    for _ in 0..8 {
+        if let Some(version) = version_of(&at) {
+            return Some(version);
+        }
+        let link = std::fs::read_link(&at).ok()?;
+        at = at.parent()?.join(link);
+    }
+    None
 }
 
 fn version_of(executable: &Path) -> Option<String> {
@@ -65,6 +77,27 @@ mod tests {
         std::fs::write(script.join("claude"), "#!/bin/sh\n").unwrap();
         assert_eq!(installed_version(&path(&[&script, &bin])), None);
         assert_eq!(installed_version(&path(&[&empty])), None);
+    }
+
+    #[test]
+    fn a_version_that_links_into_an_app_bundle_still_names_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let versions = tmp.path().join("share/claude/versions");
+        let macos = versions.join("bundles/2.1.349@be07.1e67/claude.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(macos.join("claude"), "").unwrap();
+        std::os::unix::fs::symlink(
+            "bundles/2.1.349@be07.1e67/claude.app/Contents/MacOS/claude",
+            versions.join("2.1.349"),
+        )
+        .unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(versions.join("2.1.349"), bin.join("claude")).unwrap();
+        assert_eq!(
+            installed_version(bin.to_str().unwrap()).as_deref(),
+            Some("2.1.349")
+        );
     }
 
     #[test]
