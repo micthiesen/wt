@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.72"
+date = "2026-12-16"
+title = "wt asks open idle Claude Code sessions to compact"
+highlights = [
+  "Idle sessions compact 40 minutes after their last reply, in every slot",
+  "[harness] compact_idle = false leaves idle compaction to Claude Code",
+]
+
+[[release]]
 version = "0.2.71"
 date = "2026-12-16"
 title = "Idle restarts see Claude Code updates again, and say why they wait"
