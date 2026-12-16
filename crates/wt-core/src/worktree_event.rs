@@ -34,6 +34,8 @@ pub enum RemovedVia {
     Cli,
     /// `wt cleanup`.
     CliCleanup,
+    /// The engine, under `[lifecycle] clean_landed_after`.
+    AutoCleanup,
 }
 
 impl RemovedBy {
@@ -61,6 +63,7 @@ impl RemovedBy {
             RemovedVia::BoardCleanup => "the board's cleanup",
             RemovedVia::Cli => "wt rm",
             RemovedVia::CliCleanup => "wt cleanup",
+            RemovedVia::AutoCleanup => "wt's automatic cleanup",
         };
         match &self.agent {
             Some(agent) => format!("{via}, run in {agent}'s session"),

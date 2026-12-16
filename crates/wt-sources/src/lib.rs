@@ -23,6 +23,7 @@ mod idle_compact;
 pub mod inventory;
 pub mod issue_source;
 pub mod keep_awake;
+mod landed_clean;
 pub mod late_watches;
 pub mod local_source;
 pub mod mcp_delivery;

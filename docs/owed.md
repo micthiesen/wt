@@ -216,7 +216,12 @@ ones the pushed branch has or that came from the base, so a branch rebased
 after its last push is not held for those. The board cannot count that way,
 so the `c` menu leaves unpushed commits to removal.
 
-Cleanup (`c`, `wt clean`, `builtin:clean` and the pre-clean of
+With [`[lifecycle] clean_landed_after`](configuration.md#lifecycle) set,
+the engine removes a landed worktree by itself once the `c` review would
+have taken it for that long: the same predicate, the same holds, and the
+same checks at removal.
+
+Cleanup (`c`, `wt clean`, `builtin:clean`, `clean_landed_after` and the pre-clean of
 `builtin:restack`) also waits for the worktree's agents. It removes a landed
 worktree only when every agent session there is closed (no session, or its
 process exited) or idle: its turn is over with nothing pending, queued or

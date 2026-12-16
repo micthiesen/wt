@@ -1324,10 +1324,16 @@ pub async fn cleanup_confirmed(
     ctx: &AppContext,
     confirmed: &[wt_board::RemovalRevision],
 ) -> Result<String> {
-    start_cleanup_with_evidence(ctx, confirmed, Evidence::Fresh, None)
-        .await?
-        .finish()
-        .await
+    start_cleanup_with_evidence(
+        ctx,
+        confirmed,
+        Evidence::Fresh,
+        None,
+        wt_core::RemovedVia::BoardCleanup,
+    )
+    .await?
+    .finish()
+    .await
 }
 
 /// Check the exact board-selected rows after confirmation. Only confirmed
@@ -1366,7 +1372,32 @@ pub async fn start_cleanup_targets_cached(
     targets: &[wt_board::CleanupTarget],
     github: Option<&Confirmed<GithubData>>,
 ) -> Result<CleanupStarts> {
-    start_cleanup_with_evidence(ctx, &[], Evidence::Cached(github), Some(targets)).await
+    start_cleanup_with_evidence(
+        ctx,
+        &[],
+        Evidence::Cached(github),
+        Some(targets),
+        wt_core::RemovedVia::BoardCleanup,
+    )
+    .await
+}
+
+/// [`start_cleanup_targets_cached`] for the engine's own cleanup
+/// (`[lifecycle] clean_landed_after`): the same plan and the same checks
+/// under each worktree's lock, with GitHub read afresh, since nobody
+/// confirmed what a board showed.
+pub async fn start_auto_cleanup(
+    ctx: &AppContext,
+    targets: &[wt_board::CleanupTarget],
+) -> Result<CleanupStarts> {
+    start_cleanup_with_evidence(
+        ctx,
+        &[],
+        Evidence::Fresh,
+        Some(targets),
+        wt_core::RemovedVia::AutoCleanup,
+    )
+    .await
 }
 
 /// One removal a cleanup started.
@@ -1433,6 +1464,7 @@ async fn start_cleanup_with_evidence(
     confirmed: &[wt_board::RemovalRevision],
     evidence: Evidence<'_>,
     targets: Option<&[wt_board::CleanupTarget]>,
+    via: wt_core::RemovedVia,
 ) -> Result<CleanupStarts> {
     // Board selections carry identity only. Current hazards and landing proof
     // must pass before the worker receives its locked removal revision.
@@ -1513,7 +1545,7 @@ async fn start_cleanup_with_evidence(
                     expected_revision: Some(plan.revision),
                     removed_snapshot: Some(plan.removed_snapshot),
                     require_idle_agents: true,
-                    by: Some(wt_core::RemovedBy::board(wt_core::RemovedVia::BoardCleanup)),
+                    by: Some(wt_core::RemovedBy::board(via)),
                 },
             )
             .await

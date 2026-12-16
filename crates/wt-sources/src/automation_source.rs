@@ -239,6 +239,9 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut idle_close =
             crate::idle_close::LandedIdleClose::new(context.config.harness.close_idle_landed_after);
         let mut idle_closes = JoinSet::new();
+        let mut landed_clean =
+            crate::landed_clean::LandedClean::new(context.config.lifecycle.clean_landed_after);
+        let mut landed_cleans = JoinSet::new();
         let mut update_restart =
             crate::update_restart::UpdateRestarts::new(context.config.harness.restart_idle_on_update);
         let mut update_restarts = JoinSet::new();
@@ -354,6 +357,14 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     continue;
                 }
                 _ = notices.join_next(), if !notices.is_empty() => continue,
+                cleaned = landed_cleans.join_next(), if !landed_cleans.is_empty() => {
+                    match cleaned {
+                        Some(Ok(cleaned)) => if let Some(sweep) = landed_clean.as_mut() { sweep.finish(cleaned); },
+                        Some(Err(error)) => tracing::warn!(%error, "automatic cleanup of landed worktrees stopped"),
+                        None => {}
+                    }
+                    continue;
+                }
                 closed = idle_closes.join_next(), if !idle_closes.is_empty() => {
                     match closed {
                         Some(Ok(closed)) => if let Some(sweep) = idle_close.as_mut() { sweep.finish(closed); },
@@ -822,6 +833,13 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     idle_closes.spawn(crate::idle_close::close(context.clone(), due));
                 }
             }
+            if let (Some(sweep), Some(board)) = (landed_clean.as_mut(), base_board.data()) {
+                let hold = facts.globally_paused || board.automations_pause.holds_everything(facts.context.now_ms) || !landed_cleans.is_empty();
+                let due = sweep.pass(board, &engine.occupied_slugs(), hold, facts.context.now_ms);
+                if !due.is_empty() {
+                    landed_cleans.spawn(crate::landed_clean::clean(context.clone(), due));
+                }
+            }
             if let (Some(sweep), Some(board)) = (update_restart.as_mut(), base_board.data()) {
                 let hold = facts.globally_paused || board.automations_pause.holds_everything(facts.context.now_ms) || !update_restarts.is_empty();
                 let installed = || wt_app_core::harness::installed_claude_version(&context);
@@ -843,6 +861,8 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         // except a restart past its kill, which brings the session back
         // first and reports what it did, as at any time.
         while idle_closes.join_next().await.is_some() {}
+        // A started removal is a durable job; this only waits for its reply.
+        while landed_cleans.join_next().await.is_some() {}
         while idle_compactions.join_next().await.is_some() {}
         while let Some(restarted) = update_restarts.join_next().await {
             match restarted {

@@ -658,6 +658,34 @@ pub struct LifecycleConfig {
     /// in the main clone by hand would surface as failures inside sessions.
     pub seed_from_main_clone: bool,
     pub destroy_command: Option<String>,
+    /// Remove a worktree in the Landed block once `c` would have taken it
+    /// for this long without a break. Unset: nothing is removed unasked.
+    #[serde(with = "delay_text")]
+    pub clean_landed_after: Option<wt_core::watch::Delay>,
+}
+
+/// A duration as its text (`30m`, `2h`, `1d`) in a table read whole.
+mod delay_text {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use wt_core::watch::Delay;
+
+    pub fn serialize<S: Serializer>(value: &Option<Delay>, to: S) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(delay) => to.serialize_some(&delay.to_string()),
+            None => to.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Delay>, D::Error> {
+        let Some(text) = Option::<String>::deserialize(from)? else {
+            return Ok(None);
+        };
+        Delay::parse(text.trim()).map(Some).ok_or_else(|| {
+            D::Error::custom(format!(
+                "\"{text}\" is not a duration such as \"30m\", \"2h\" or \"1d\" (more than zero, at most a year)"
+            ))
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
