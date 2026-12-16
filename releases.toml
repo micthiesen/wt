@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.75"
+date = "2026-12-16"
+title = "Compactions wt asks for leave today's date out of the summary"
+highlights = [
+  "A compaction before an idle close or while idle no longer dates its summary",
+]
+
+[[release]]
 version = "0.2.74"
 date = "2026-12-16"
 title = "Landed worktrees can be cleaned up automatically after a timeout"
