@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.69"
+date = "2026-12-16"
+title = "wt next no longer earns a left-its-branch notice from a stale row"
+highlights = [
+  "No false 'left its branch' notice right after wt next",
+]
+
+[[release]]
 version = "0.2.68"
 date = "2026-12-15"
 title = "Z opens the verification page for removed and settled rows"
