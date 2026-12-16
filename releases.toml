@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.71"
+date = "2026-12-16"
+title = "Idle restarts see Claude Code updates again, and say why they wait"
+highlights = [
+  "restart_idle_on_update works with Claude Code 2.1.347 and later installs",
+  "wt doctor warns when wt cannot read the installed Claude Code version",
+]
+
+[[release]]
 version = "0.2.70"
 date = "2026-12-16"
 title = "An open removed view no longer runs the tracker reader in a loop"
