@@ -1097,6 +1097,21 @@ async fn plan_row(
     if landed {
         extra.insert("gitState".into(), serde_json::json!("merged"));
     }
+    // The provider's mirror forgets a settled pull request once its
+    // worktree is gone, so the record keeps how many checks were closed.
+    let closed = wt_core::provided::row_provided(
+        &wt_store::stored_provided(state),
+        row.target.slug(),
+        stored["createdAt"].as_str(),
+    )
+    .prs
+    .iter()
+    .flat_map(|entry| &entry.checks)
+    .filter(|check| check.state.closed())
+    .count();
+    if closed > 0 {
+        extra.insert(wt_core::CHECKS_CLOSED.into(), serde_json::json!(closed));
+    }
     // A branch may have advanced after an older PR merged. Persist the
     // current revision's verdict so historical PR metadata cannot turn
     // those unlanded commits into a claim that all work landed.
@@ -2192,6 +2207,27 @@ mod tests {
             landed.removed_snapshot.extra["prMergeCommitOid"],
             "f".repeat(40)
         );
+        assert!(
+            !landed
+                .removed_snapshot
+                .extra
+                .contains_key(wt_core::CHECKS_CLOSED)
+        );
+        // The record keeps how many of a provider's checks were closed:
+        // the mirror forgets a settled pull request with its worktree.
+        let mut tracked = state.clone();
+        let check = |id: &str, state: &str| serde_json::json!({"id": id, "what": "x", "by": "agent", "holds": false, "state": state});
+        tracked["provided"] = serde_json::json!({"source": "relay", "prs": [{
+            "pr": 7, "slug": "one", "incarnation": tracked["slugs"]["one"]["createdAt"],
+            "tracked": true, "stage": "staging",
+            "checks": [check("a", "done"), check("b", "waived"), check("c", "open")],
+        }]});
+        let kept = plan_with_evidence(ctx, vec![row_one(ctx).await], &tracked, &github, None)
+            .await
+            .unwrap()
+            .rows
+            .remove(0);
+        assert_eq!(kept.removed_snapshot.extra[wt_core::CHECKS_CLOSED], 2);
 
         // A follow-up nobody pushed is not a copy of anything.
         std::fs::write(path.join("later.txt"), "later\n").unwrap();

@@ -139,7 +139,7 @@ narrower than the shortest form.
        Renew the add-on expiry             due staging  …
        Retire the Edge fallback             production  …
        Rerun the renewal check            Mon 10:53AM  …
-       Drop the old topic sweep                   done  …
+       Drop the old topic sweep               verified  …
 
 Rows are in landing order, oldest first: a row never moves inside the block
 when what it owes changes or on a later refresh. The landing time is the one
@@ -158,7 +158,15 @@ time and the order can change once when the landing events arrive.
 Each row says, dim and right-aligned just left of its glyph cluster, what it
 waits for next: `due staging`, `due production` or `due` (yellow, red once
 anything is overdue), `staging`, `production`, the time its next item comes
-due (`10:32PM`, `Fri 06:12PM`), `other work`, or `done`. A row that asks for a
+due (`10:32PM`, `Fri 06:12PM`), or `other work`. A row that owes nothing
+more says how its checks ended instead of `done`: `verified` in green
+when every check it had is closed, `no check` dim when there was nothing
+to check ([where a row's checks stand](#where-a-rows-checks-stand)). A row
+with some checks closed and some open adds the fraction (`due staging
+1/3`). A row with an open check that holds the next release says `blocks
+release` in red, whatever else it waits for, and the header counts it
+first, as `N blocking` in red, instead of under `due`: that count is
+never dropped, whatever the width. A row that asks for a
 person says `needs-human` there instead, in red like its marker: that is
 what it waits for, and its own pane says what it owes and what it asks. Otherwise the label is the
 heading `wt owed --all` lists the row under
@@ -612,7 +620,8 @@ rules the list uses; `/` filters with a match count and highlights hits.
 History rows are prepared in the background and retained when the pane closes.
 `T` shows them immediately while tracker and landing facts refresh.
 When `T` opens removed-worktree history, the list pane reads `removed · N`,
-with `· K loose` when K rows have a loose end, and, under a blank row as the board's list starts, groups rows under day rules, each day starting at 04:00AM local time. A row
+with `· B blocking` when B rows have an open check that holds the next
+release and `· K loose` when K rows have a loose end, and, under a blank row as the board's list starts, groups rows under day rules, each day starting at 04:00AM local time. A row
 shows one marker for how it ended and the ID it held,
 as the list draws a row (a record from before IDs existed keeps
 the ID's cells blank, so its title lines up with the rest), the title, at
@@ -625,22 +634,53 @@ most two words saying what needs a look, and the time of day it was removed
 - no code: nothing to land and nothing saying there was (no PR, `verified`, `todo` or no status); a dim hollow circle and `no PR`.
 - not landed: removed without landing while the record says there was work (an open PR or one whose state was not recorded, a merged PR whose later commits did not land, or a status still in progress); a yellow warning and `PR open` or `not landed`. This is the row that may have lost work.
 
-The words beside the title, most pressing first, are something owed
-(`owes production check`, yellow when due, red when overdue), work that did
-not land, a tracker task still open (`task In Review`: the tracker is read
-live, so this is the task's status now, while the marker is what the record
-saved at removal; a done or cancelled task says nothing), something owed
-later, then the outcome words above. The last words give way first when the
+The words beside the title, most pressing first, are a check that is due,
+broken or holds a release (`check due`, `check broken`, `blocks
+release`: [where a row's checks stand](#where-a-rows-checks-stand)), a
+step that is due (`owes <its first line>`, yellow, red when overdue),
+work that did not land, a tracker task still open (`task In Review`: the
+tracker is read live, so this is the task's status now, while the marker is
+what the record saved at removal; a done or cancelled task says nothing),
+where its checks stand when that is quiet (`verified`, `no check` on a
+row that landed, `check waiting`), a step owed later, then the outcome
+words above. A check has no other word: an owed check is said by its
+standing, once. The last words give way first when the
 pane is narrow, so the title keeps at least 16 cells. A row has a loose end
-when it did not land, owes something, or its task is still open; `l` shows
+when it did not land, owes something, has a check still open, or its task is still open; `l` shows
 only those rows and says so in the pane title, keeping the selected row
 when it is one of them. Older records can be checked
 against a bounded local GitHub-merge and production-history scan while history
 is open. A landing only moves forward: once a removal is proven in
 production its record keeps that (`landedOn`), so a later refresh or restart
-never shows it back at the base. The `removal record` pane shows the title and branch, then one sentence saying how it ended and when it went, and by what when its `removed` event says (`Merged into main, not deployed yet. Removed today at 04:12PM by the board's cleanup.`), then `Loose ends` (`none` when there are none): work that may not have landed, what the record still owes (one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), a task the tracker still has open, and paused automations. Reference facts follow: the PR as `#<number> <state>`, the tracker task and its status, the slug when it differs from the title, the host of a remote row, the status it asserted where the sentence does not already say it (a landed row's was about the merge), what it was blocked on, the last status `note`, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base, its owed verification and, within the 30 days an ID is held, its ID), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
+never shows it back at the base. The `removal record` pane shows the title and branch, then one sentence saying how it ended and when it went, and by what when its `removed` event says (`Merged into main, not deployed yet. Removed today at 04:12PM by the board's cleanup.`), then `Loose ends` (`none` when there are none): work that may not have landed, what the record still owes (one line an item, each ending with the command that closes it there: `wt done <id> --slug <slug>` for a due step, `wt done <stage> --slug <slug>` for a check), a task the tracker still has open, and paused automations. A verification provider's open checks are one line there (`1 of 3 checks done · 2 due · blocks the next release`, with `Z opens its page` where it has one). Reference facts follow: `checks` for a row with none open (`verified · all 3 checks done`, `nothing to check`), the PR as `#<number> <state>`, the tracker task and its status, the slug when it differs from the title, the host of a remote row, the status it asserted where the sentence does not already say it (a landed row's was about the merge), what it was blocked on, the last status `note`, and the row's recorded history when it has one. A branch or slug too long for its row breaks after a `-` or `/`, never cut. Both panes draw a scrollbar on their border when they overflow, and the record pane scrolls no further than its last line. `Enter` restores (a restore of a branch that still exists keeps its stack base, its owed verification and, within the 30 days an ID is held, its ID), `H` opens the row's history modal as on the board, `p` opens the PR, `i` opens
 the issue when known, and `y` copies the branch. `j`/`k`, `g`/`G`, and `PgUp`/`PgDn` move the cursor, `Ctrl+J`/`Ctrl+K` scroll the record pane, `r` refreshes, and `Esc` or `T` returns to the board. The attention feed's own keys also work: `x` marks it seen and `Ctrl+E`/`Ctrl+Y` scroll it. Global keys (help, performance, create, manager and slot sessions, automations pause) work as on the board, and `q` quits the app. `p` and `i` toast when nothing is recorded, and `O`
 opens the main clone as it does on the board.
+
+### Where a row's checks stand
+
+A landed row and a removal record each say where their post-merge checks
+stand, in one word that reads the same in the Landed block, the removed
+view and both panes:
+
+| word | means |
+|---|---|
+| `no check` | nothing was to check: no check was owed, and a [verification provider](owed.md#checks-a-provider-keeps) lists none for its pull request |
+| `verified` | every check is closed (done or waived), or the worktree's own status is `verified` where no provider lists a check |
+| `check waiting` | a check is open and cannot be run yet: its stage does not have the change, the provider runs it itself or has not listed it, or a fix is awaited |
+| `check due` | a check can be run now; red once overdue |
+| `check broken` | a check was recorded broken and no fix is linked |
+| `blocks release` | an open check holds the next release: a provider's check marked `holds` on a stage that runs it, or a due check of the worktree's own set `--before-release` |
+
+`1/3` follows while some checks are closed and some are not. The counts
+take the provider's checks from its record, open and closed, and the
+worktree's own open checks from the owed list. A landed row's pane says the
+same in its header after the phase (`done · verified · all 2 checks done`,
+`2 due · 1 of 3 checks done · blocks the next release`). The provider
+forgets a settled pull request once its worktree is removed, so the removal
+record keeps how many of its checks were closed
+(`providedChecksClosed`); a record written before that was kept reads
+from the status it saved. A host on an older build prepares no summary:
+its rows read from their owed list alone.
 
 ### More than one pull request
 

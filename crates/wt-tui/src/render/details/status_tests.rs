@@ -129,7 +129,7 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     assert_eq!(
         plain(&styled),
         [
-            "\u{f42e} done",
+            "\u{f42e} done · nothing to check",
             "│ Lead sentence.",
             "│ OPS     none",
             "│ REVERT  safe"
@@ -171,7 +171,10 @@ fn the_header_counts_what_is_owed_and_a_landed_row_reads_from_its_phase() {
     let mut asks = landed(OwedPhase::Done, Vec::new());
     asks.work.as_mut().unwrap().effective_state = Some(WorkState::NeedsHuman);
     let styled = banner(&asks, &Times::new(), 200);
-    assert_eq!(plain(&styled)[0], "\u{f111} needs-human · \u{f42e} done");
+    assert_eq!(
+        plain(&styled)[0],
+        "\u{f111} needs-human · \u{f42e} done · nothing to check"
+    );
     assert_eq!(styled[0].spans[1].style.fg, Some(red));
     assert_eq!(color_of(&styled, "done"), Some(theme::OK));
     // The rail beside the note is the ask's colour too.

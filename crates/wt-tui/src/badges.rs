@@ -221,6 +221,93 @@ pub(crate) enum LandedNeed {
     Done,
 }
 
+/// A row's verification summary, read off its owed list where its host
+/// prepared none (an older build): an owed check is then all that is known.
+pub(crate) fn verify_of(
+    verify: &wt_core::VerifySummary,
+    owes: &[crate::OwedView],
+) -> wt_core::VerifySummary {
+    use wt_core::VerifyStanding as S;
+    let checks = || {
+        owes.iter()
+            .filter(|item| item.kind == wt_core::OwedKind::Check)
+    };
+    if verify.standing != S::None || checks().next().is_none() {
+        return *verify;
+    }
+    let due = checks().any(|item| item.due());
+    wt_core::VerifySummary {
+        standing: if due { S::Due } else { S::Waiting },
+        done: 0,
+        total: u32::try_from(checks().count()).unwrap_or(u32::MAX),
+        blocking: checks().any(|item| item.due() && item.before_release),
+        overdue: checks().any(|item| item.overdue),
+    }
+}
+
+/// Where a landed or removed worktree's checks stand, in the fewest words
+/// a list has room for: `verified`, `no check`, `check due`, `check
+/// waiting`, `check broken`, with `1/3` while only part is done. An open
+/// check that holds the next release reads `blocks release` instead.
+/// `None` where nothing was to check and `settled` is false: a row that
+/// never landed says how it ended, not that it had no check.
+pub(crate) fn verify_word(
+    verify: &wt_core::VerifySummary,
+    settled: bool,
+) -> Option<(String, Color)> {
+    use wt_core::VerifyStanding as S;
+    let (word, color) = match verify.standing {
+        _ if verify.blocking => ("blocks release", theme::ERR),
+        S::Broken => ("check broken", theme::ERR),
+        S::Due if verify.overdue => ("check due", theme::ERR),
+        S::Due => ("check due", theme::WARN),
+        S::Waiting => ("check waiting", theme::FG_MID),
+        S::Verified => ("verified", theme::OK),
+        S::None if settled => ("no check", theme::FG_DIM),
+        S::None => return None,
+    };
+    Some((
+        match verify.partial() {
+            Some(part) => format!("{word} {part}"),
+            None => word.to_owned(),
+        },
+        color,
+    ))
+}
+
+/// The same as a details pane says it, counts in full: `nothing to
+/// check`, `verified · all 3 checks done`, `1 of 3 checks done · 2 due ·
+/// blocks the next release`. `beside_list` leaves out how many are open,
+/// for a line that sits above the owed list that counts them.
+pub(crate) fn verify_sentence(
+    verify: &wt_core::VerifySummary,
+    beside_list: bool,
+) -> (String, Color) {
+    use wt_core::VerifyStanding as S;
+    let (done, total) = (verify.done, verify.total);
+    let open = total.saturating_sub(done);
+    let state = match verify.standing {
+        S::Broken => "broken",
+        S::Due => "due",
+        _ => "waiting",
+    };
+    let mut text = match verify.standing {
+        S::None => "nothing to check".to_owned(),
+        S::Verified if total > 1 => format!("verified · all {total} checks done"),
+        S::Verified => "verified".to_owned(),
+        // A pull request the provider has not listed yet has no count.
+        _ if total == 0 => "checks not listed yet".to_owned(),
+        _ if beside_list => format!("{done} of {total} checks done"),
+        _ if total == 1 => format!("check {state}"),
+        _ => format!("{done} of {total} checks done · {open} {state}"),
+    };
+    if verify.blocking {
+        text.push_str(" · blocks the next release");
+    }
+    let color = verify_word(verify, true).map_or(theme::FG_DIM, |(_, color)| color);
+    (text, color)
+}
+
 impl LandedNeed {
     /// `None` outside the Landed block: there the asserted state speaks.
     pub(crate) fn of(row: &BoardRow) -> Option<Self> {

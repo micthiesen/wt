@@ -127,6 +127,13 @@ fn status_header(row: &BoardRow) -> Option<(Vec<Spans>, ratatui::style::Color)> 
     // What a landed row owes is all it has left to say: the claim's risk
     // and age were about a merge that has happened.
     if row.owed_phase.is_some() {
+        let verify = badges::verify_of(&row.verify, &row.owes);
+        // The list below already names an open check: the header adds
+        // only what it cannot, checks closed and a held release.
+        if row.owed_phase == Some(wt_core::OwedPhase::Done) || verify.done > 0 || verify.blocking {
+            let (text, color) = badges::verify_sentence(&verify, verify.open());
+            header.push(vec![Span::styled(text, theme::fg(color))]);
+        }
         header.extend(stamp);
         return Some((header, color));
     }

@@ -697,6 +697,10 @@ pub struct RemovedHistoryRow {
     /// that had come due.
     #[serde(default)]
     pub owes: Vec<OwedView>,
+    /// Where its checks stand, the verification provider's included:
+    /// `BoardRow::verify` for a worktree that is gone.
+    #[serde(default)]
+    pub verify: wt_core::VerifySummary,
     /// Git and PR outcome recorded at removal, such as `merged`.
     #[serde(default)]
     pub git_state: Option<String>,
@@ -1560,6 +1564,11 @@ pub struct BoardRow {
     /// reads its list: the label it wears in the Landed block.
     #[serde(default)]
     pub owed_block: Option<OwedBlock>,
+    /// Where a landed row's checks stand, closed ones included
+    /// (`wt_core::verify_summary`). The default from a host on an older
+    /// build, and for a row that has not landed.
+    #[serde(default)]
+    pub verify: wt_core::VerifySummary,
     /// Its work ended with nothing of its own to land
     /// (`wt_core::ended_with_nothing_to_land`) and did not land: cleanup
     /// takes it as it takes a landed row.

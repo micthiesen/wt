@@ -224,6 +224,12 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
         Paragraph::new(lines).block(crate::render::status::pane(
             list_title(
                 board.removed_history.rows.len(),
+                board
+                    .removed_history
+                    .rows
+                    .iter()
+                    .filter(|row| badges::verify_of(&row.verify, &row.owes).blocking)
+                    .count(),
                 loose,
                 model.history.loose_only,
             ),
@@ -289,12 +295,18 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, list: Rect, detai
     }
 }
 
-/// `removed · 12 · 3 loose`, or with `l` on, `removed · 3 loose of 12`.
-fn list_title(all: usize, loose: usize, loose_only: bool) -> String {
+/// `removed · 12 · 1 blocking · 3 loose`, or with `l` on, `removed · 3
+/// loose of 12`. `blocking` counts the rows with an open check that holds
+/// the next release, ahead of the loose count so a narrow pane cuts it last.
+fn list_title(all: usize, blocking: usize, loose: usize, loose_only: bool) -> String {
+    let blocking = match blocking {
+        0 => String::new(),
+        count => format!(" · {count} blocking"),
+    };
     match (loose_only, loose) {
-        (true, _) => format!("removed · {loose} loose of {all} · l shows all"),
-        (false, 0) => format!("removed · {all}"),
-        (false, _) => format!("removed · {all} · {loose} loose"),
+        (true, _) => format!("removed{blocking} · {loose} loose of {all} · l shows all"),
+        (false, 0) => format!("removed · {all}{blocking}"),
+        (false, _) => format!("removed · {all}{blocking} · {loose} loose"),
     }
 }
 
@@ -410,7 +422,10 @@ impl Reading<'_> {
     /// Something on the record still needs a person: work that may not
     /// have landed, something owed, or a task left open.
     pub(crate) fn loose(&self, row: &RemovedHistoryRow) -> bool {
-        self.outcome == Outcome::Unlanded || !row.owes.is_empty() || self.open_task.is_some()
+        self.outcome == Outcome::Unlanded
+            || !row.owes.is_empty()
+            || badges::verify_of(&row.verify, &row.owes).open()
+            || self.open_task.is_some()
     }
 }
 
@@ -497,12 +512,9 @@ fn pr_number(row: &RemovedHistoryRow) -> Option<&str> {
         .filter(|tail| !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// `owes staging check`, `owes Real-user check of t…`, with `+N` for more.
+/// `owes Real-user check of t…` for a step, with `+N` for more.
 fn owed_chip(item: &crate::OwedView, count: usize) -> String {
-    let what = match (item.kind, item.stage) {
-        (OwedKind::Check, Some(stage)) => format!("owes {} check", stage.as_str()),
-        _ => format!("owes {}", truncate_end(&item.headline, 24)),
-    };
+    let what = format!("owes {}", truncate_end(&item.headline, 24));
     if count > 1 {
         format!("{what} +{}", count - 1)
     } else {
@@ -510,17 +522,31 @@ fn owed_chip(item: &crate::OwedView, count: usize) -> String {
     }
 }
 
-/// The words right of a title, most pressing first: something due, work
-/// that may not have landed, a task the tracker still has open, something
-/// owed later, then how it ended where its marker alone leaves that
-/// unsaid. At most two; the list drops the last first when narrow.
+/// The words right of a title, most pressing first: a check that is due,
+/// broken or holds a release, a step that is due, work that may not have
+/// landed, a task the tracker still has open, where its checks stand when
+/// that is quiet, something owed later, then how it ended where its marker
+/// alone leaves that unsaid. At most two; the list drops the last first
+/// when narrow. Checks are said once, by [`badges::verify_word`]: an owed
+/// check has no chip of its own.
 fn chips(row: &RemovedHistoryRow, reading: &Reading<'_>) -> Vec<(String, Color)> {
     let mut chips = Vec::new();
-    let due = row.owes.iter().find(|item| item.due());
+    let landed = matches!(reading.outcome, Outcome::Shipped | Outcome::NotDeployed);
+    let verify = badges::verify_word(&badges::verify_of(&row.verify, &row.owes), landed);
+    let loud = |chip: &(String, Color)| matches!(chip.1, theme::WARN | theme::ERR);
+    if let Some(chip) = verify.clone().filter(loud) {
+        chips.push(chip);
+    }
+    let steps: Vec<_> = row
+        .owes
+        .iter()
+        .filter(|item| item.kind != OwedKind::Check)
+        .collect();
+    let due = steps.iter().find(|item| item.due());
     if let Some(item) = due {
-        let overdue = row.owes.iter().any(|item| item.overdue);
+        let overdue = steps.iter().any(|item| item.overdue);
         chips.push((
-            owed_chip(item, row.owes.len()),
+            owed_chip(item, steps.len()),
             if overdue { theme::ERR } else { theme::WARN },
         ));
     }
@@ -535,10 +561,13 @@ fn chips(row: &RemovedHistoryRow, reading: &Reading<'_>) -> Vec<(String, Color)>
     if let Some(status) = reading.open_task {
         chips.push((format!("task {status}"), theme::WARN));
     }
+    if let Some(chip) = verify.filter(|chip| !loud(chip)) {
+        chips.push(chip);
+    }
     if due.is_none()
-        && let Some(item) = row.owes.first()
+        && let Some(item) = steps.first()
     {
-        chips.push((owed_chip(item, row.owes.len()), theme::FG_MID));
+        chips.push((owed_chip(item, steps.len()), theme::FG_MID));
     }
     match reading.outcome {
         Outcome::NotDeployed => chips.push(("not deployed".into(), theme::INFO)),
@@ -908,8 +937,13 @@ fn record_lines(
     }
     lines.push(Line::default());
 
+    // A provider's open check is not in the owed list of a row that is
+    // gone, so it is named here.
+    let verify = badges::verify_of(&row.verify, &row.owes);
+    let provided_open = verify.open() && !row.owes.iter().any(|item| item.kind == OwedKind::Check);
     let loose_ends = reading.outcome == Outcome::Unlanded
         || !row.owes.is_empty()
+        || provided_open
         || reading.open_task.is_some()
         || row.automations_paused;
     if loose_ends {
@@ -926,6 +960,15 @@ fn record_lines(
             "its work may not have landed · enter restores the worktree",
             theme::WARN,
         );
+    }
+    if provided_open {
+        let (mut text, color) = badges::verify_sentence(&verify, false);
+        if row.verification_url.is_some() {
+            text.push_str(" · Z opens its page");
+        }
+        item(&mut lines, &text, color);
+    } else if verify.blocking {
+        item(&mut lines, "its check blocks the next release", theme::ERR);
     }
     for owed in &row.owes {
         // The worktree is gone, so closing names it: a due step by its id
@@ -974,6 +1017,13 @@ fn record_lines(
     }
     lines.push(Line::default());
 
+    // Where its checks stand, for every row that landed or had one.
+    let landed = matches!(reading.outcome, Outcome::Shipped | Outcome::NotDeployed);
+    // Open ones are a loose end above, or in the owed list there.
+    if !verify.open() && (landed || verify.standing != wt_core::VerifyStanding::None) {
+        let (text, color) = badges::verify_sentence(&verify, false);
+        field(&mut lines, "checks", &text, color);
+    }
     let pr_state = row.pr_state.as_deref().map(str::to_lowercase);
     let pr = match (pr_number(row), &pr_state) {
         (Some(number), Some(state)) => Some(format!("#{number} {state}")),
@@ -1361,7 +1411,7 @@ mod tests {
             .into_iter()
             .map(|(text, _)| text)
             .collect();
-        assert_eq!(words, ["owes production check", "task In Review"]);
+        assert_eq!(words, ["check due", "task In Review"]);
         let text = |width: usize| -> String {
             history_row(&row, &read, false, false, false, width)
                 .spans
@@ -1369,31 +1419,58 @@ mod tests {
                 .map(|span| span.content.as_ref())
                 .collect()
         };
-        assert!(text(90).contains("owes production check  task In Review  02:15PM"));
+        assert!(text(90).contains("check due  task In Review  02:15PM"));
         // Narrow: the last word goes first, then the next, and the title
         // keeps its minimum.
-        let narrow = text(60);
+        let narrow = text(50);
         assert!(
-            narrow.contains("owes production check") && !narrow.contains("task"),
+            narrow.contains("check due") && !narrow.contains("task"),
             "{narrow}"
         );
         // Narrower still, the time gives way before the loose end does.
-        let tight = text(48);
+        let tight = text(36);
         assert!(
-            tight.contains("owes production check") && !tight.contains("02:15PM"),
+            tight.contains("check due") && !tight.contains("02:15PM"),
             "{tight}"
         );
-        let narrower = text(40);
-        assert!(!narrower.contains("owes"), "{narrower}");
+        let narrower = text(30);
+        assert!(!narrower.contains("check"), "{narrower}");
         assert!(narrower.contains("02:15PM"), "{narrower}");
         assert!(narrower.contains("Transfer the d"), "{narrower}");
-        // Nothing loose: a shipped row with a done task says nothing.
+        // Nothing loose: a shipped row with a done task says only that it
+        // had no check.
         row.owes.clear();
         row.issue_status = Some("Done".into());
         row.landed_on = Some(LandingKind::Production);
         let read = reading(&board, &row);
         assert!(!read.loose(&row));
-        assert!(chips(&row, &read).is_empty());
+        assert_eq!(chips(&row, &read), [("no check".to_owned(), theme::FG_DIM)]);
+        // Its checks, said once: all closed, part closed with one due, and
+        // one that holds the next release.
+        let mut says = |done, total, standing, blocking| {
+            row.verify = wt_core::VerifySummary {
+                standing,
+                done,
+                total,
+                blocking,
+                overdue: false,
+            };
+            let read = reading(&board, &row);
+            (chips(&row, &read), read.loose(&row))
+        };
+        use wt_core::VerifyStanding as S;
+        assert_eq!(
+            says(2, 2, S::Verified, false),
+            (vec![("verified".to_owned(), theme::OK)], false)
+        );
+        assert_eq!(
+            says(1, 3, S::Due, false),
+            (vec![("check due 1/3".to_owned(), theme::WARN)], true)
+        );
+        assert_eq!(
+            says(1, 3, S::Due, true),
+            (vec![("blocks release 1/3".to_owned(), theme::ERR)], true)
+        );
     }
 
     #[test]
@@ -1509,10 +1586,14 @@ mod tests {
         model.history_input(KeyEvent::from(KeyCode::Char('l')), 20);
         assert_eq!(model.history.selected, 1);
         assert_eq!(model.history.selected_key.as_deref(), Some("two"));
-        assert_eq!(list_title(3, 1, false), "removed · 3 · 1 loose");
-        assert_eq!(list_title(3, 0, false), "removed · 3");
+        assert_eq!(list_title(3, 0, 1, false), "removed · 3 · 1 loose");
+        assert_eq!(list_title(3, 0, 0, false), "removed · 3");
         assert_eq!(
-            list_title(3, 1, true),
+            list_title(3, 2, 1, false),
+            "removed · 3 · 2 blocking · 1 loose"
+        );
+        assert_eq!(
+            list_title(3, 0, 1, true),
             "removed · 1 loose of 3 · l shows all"
         );
     }

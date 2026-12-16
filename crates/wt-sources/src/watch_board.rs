@@ -189,6 +189,14 @@ fn attach(
         row.owed_block = row
             .owed_phase
             .map(|phase| wt_core::OwedBlock::of_row(phase, &items));
+        row.verify = if row.owed_phase.is_some() {
+            let verified = record
+                .as_ref()
+                .is_some_and(|record| record.state == wt_core::WorkState::Verified);
+            wt_core::verify_summary(&items, &row_provided, verified, 0, clock.now_ms)
+        } else {
+            wt_core::VerifySummary::default()
+        };
         // Something due is something to do now, whichever kind it is. A due
         // check already shows as needs-testing; a step that came due has no
         // state of its own to show it.

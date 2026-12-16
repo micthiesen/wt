@@ -628,6 +628,12 @@ pub(crate) fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String,
         return Some(("removing".to_owned(), theme::FG_DIM));
     }
     let block = row.owed_block?;
+    // An open check that holds the next release outranks everything else
+    // the row could say.
+    let verify = badges::verify_of(&row.verify, &row.owes);
+    if verify.blocking {
+        return badges::verify_word(&verify, true);
+    }
     // A person is asked: that is what the row waits for, whatever it owes.
     if let Some(need @ badges::LandedNeed::Human) = badges::LandedNeed::of(row) {
         return Some((
@@ -654,7 +660,27 @@ pub(crate) fn waits_for(row: &BoardRow, board: &crate::Board) -> Option<(String,
         OwedBlock::Due => theme::WARN,
         _ => theme::FG_DIM,
     };
-    Some((block.waits_for(due_stage, at), color))
+    // A row that owes nothing more says how its checks ended.
+    if block == OwedBlock::Done {
+        return badges::verify_word(&verify, true);
+    }
+    let mut words = block.waits_for(due_stage, at);
+    if let Some(part) = verify.partial() {
+        words = format!("{words} {part}");
+    }
+    Some((words, color))
+}
+
+/// Rows of the Landed block with an open check that holds the next
+/// release. They are counted in their own group as well.
+pub(crate) fn landed_blocking(rows: &[&BoardRow]) -> usize {
+    rows.iter()
+        .filter(|row| {
+            !being_removed(row)
+                && row.owed_block.is_some()
+                && badges::verify_of(&row.verify, &row.owes).blocking
+        })
+        .count()
 }
 
 /// The row is being removed, or its removal failed: it stays where it is
@@ -738,7 +764,24 @@ fn landed_count_pieces(rows: &[&BoardRow], short: bool, kinds: usize) -> LandedL
     };
     let waiting = if short { "wait" } else { "waiting" };
     let mut label = LandedLabel::new();
-    for (count, (word, color)) in landed_counts(rows)
+    // Never dropped: it is the count the header exists for.
+    let blocking = landed_blocking(rows);
+    if blocking > 0 {
+        label.push((format!("{blocking} blocking"), theme::ERR));
+    }
+    // A blocking row is counted once, there: it is due by definition.
+    let mut counts = landed_counts(rows);
+    counts[1] = counts[1].saturating_sub(
+        rows.iter()
+            .filter(|row| {
+                !being_removed(row)
+                    && row.owed_block == Some(crate::OwedBlock::Due)
+                    && badges::LandedNeed::of(row) != Some(badges::LandedNeed::Human)
+                    && badges::verify_of(&row.verify, &row.owes).blocking
+            })
+            .count(),
+    );
+    for (count, (word, color)) in counts
         .into_iter()
         .zip([
             ("", badges::LandedNeed::Human.color()),
@@ -1596,7 +1639,7 @@ mod tests {
             "production",
             "Fri 18:12",
             "other work",
-            "done",
+            "no check",
         ];
         for width in [30, 35, 50] {
             let lines = drawn(&board, width);
@@ -1673,6 +1716,54 @@ mod tests {
     /// whole, before it gives up its rule or name; folded it says `wait`
     /// and then drops its name. No count is cut. Folded, the counts sit
     /// at the right edge and there is no marker tally.
+    /// A row with an open check that holds the next release says so in
+    /// red, is counted once under `blocking`, and that count outlasts
+    /// every other when the pane narrows.
+    #[test]
+    fn a_blocking_row_leads_the_landed_header_and_is_never_dropped() {
+        use wt_core::{VerifyStanding, VerifySummary};
+        let mut board = landed_board();
+        // Row `a` is due in staging with one of its three checks closed.
+        board.rows[0].verify = VerifySummary {
+            standing: VerifyStanding::Due,
+            done: 1,
+            total: 3,
+            blocking: true,
+            overdue: false,
+        };
+        // The done row had two checks, both closed.
+        let done = board.rows.len() - 1;
+        board.rows[done].verify = VerifySummary {
+            standing: VerifyStanding::Verified,
+            done: 2,
+            total: 2,
+            ..Default::default()
+        };
+        let lines = drawn(&board, 70);
+        let text: Vec<String> = lines.iter().map(plain).collect();
+        assert!(
+            text[0].starts_with(" ── Landed · 1 blocking · 2 due · 4 waiting · 1 done ─"),
+            "{text:#?}"
+        );
+        let colored = |line: &ListLine, words: &str| {
+            line.line
+                .spans
+                .iter()
+                .find(|span| span.content.trim() == words)
+                .and_then(|span| span.style.fg)
+        };
+        assert_eq!(colored(&lines[0], "1 blocking"), Some(theme::ERR));
+        assert_eq!(colored(&lines[1], "blocks release 1/3"), Some(theme::ERR));
+        assert_eq!(colored(&lines[done + 1], "verified"), Some(theme::OK));
+        for width in 12..70 {
+            let header = plain(&drawn(&board, width)[0]);
+            assert!(
+                width < 22 || header.contains("1 blocking"),
+                "{width}: {header}"
+            );
+        }
+    }
+
     #[test]
     fn the_landed_header_never_cuts_a_count() {
         let board = landed_board();
@@ -1804,7 +1895,7 @@ mod tests {
                 "production",
                 "Fri 18:12",
                 "other work",
-                "done",
+                "no check",
             ];
             for (line, label) in lines[1..].iter().zip(labels) {
                 let spans = &line.line.spans;

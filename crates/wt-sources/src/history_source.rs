@@ -16,7 +16,11 @@ use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::watch;
 use wt_board::{Board, RemovedHistoryRow, RemovedHistorySnapshot};
-use wt_core::{Domain, sanitize_terminal_text};
+use wt_core::{
+    Domain,
+    provided::{Provided, RowProvided},
+    sanitize_terminal_text,
+};
 use wt_platform::process::CommandSpec;
 use wt_runtime::{
     Persistence, RefreshPolicy, Request, SourceHandle, SourceSpec, SourceState, Stamp, TaskScope,
@@ -195,14 +199,14 @@ pub fn start(
                 .map(|row| row.worktree.target.slug().to_owned())
                 .collect::<BTreeSet<_>>();
             let observed = Stamp::now();
-            let records = match read_records(&context, &live_slugs).await {
-                Ok(records) => records,
+            let (records, mirror) = match read_records(&context, &live_slugs).await {
+                Ok(read) => read,
                 Err(error) => {
                     publisher.set_state(SourceState::Failed(format!("history: {error:#}").into()));
                     continue;
                 }
             };
-            last_prepared = prepare_ledger(&context, &records, &last_prepared);
+            last_prepared = prepare_ledger(&context, &records, &mirror, &last_prepared);
             let records_seen = records.clone();
             publisher.publish_live(last_prepared.clone(), observed);
             if !is_active {
@@ -237,7 +241,7 @@ pub fn start(
                     }
                     continue;
                 }
-                result = enrich(&context, records, &request_cancellation) => result,
+                result = enrich(&context, records, &mirror, &request_cancellation) => result,
             };
             match prepared {
                 Ok((mut snapshot, fact_error)) if !cancellation.is_cancelled() => {
@@ -336,13 +340,16 @@ pub fn overlay(
 async fn read_records(
     context: &AppContext,
     live_slugs: &BTreeSet<String>,
-) -> Result<Vec<RemovedWorktree>> {
-    let records = context
+) -> Result<(Vec<RemovedWorktree>, Provided)> {
+    let (records, mirror) = context
         .database
-        .read(|store| Ok(store.read_removed_worktrees()?))
+        .read(|store| {
+            let mirror = wt_store::stored_provided(&store.read_wt_state()?);
+            Ok((store.read_removed_worktrees()?, mirror))
+        })
         .await?;
     let cutoff = now_ms().saturating_sub(MAX_AGE.as_millis().min(i64::MAX as u128) as i64);
-    Ok(filter_records(records, live_slugs, cutoff))
+    Ok((filter_records(records, live_slugs, cutoff), mirror))
 }
 
 /// A landing never un-happens: keep a row's earlier, stronger answer when a
@@ -384,6 +391,7 @@ fn keep_strongest_landing(
 fn prepare_ledger(
     context: &AppContext,
     records: &[RemovedWorktree],
+    mirror: &Provided,
     previous: &RemovedHistorySnapshot,
 ) -> RemovedHistorySnapshot {
     let statuses = BTreeMap::new();
@@ -392,7 +400,8 @@ fn prepare_ledger(
         .cloned()
         .map(|entry| {
             let page = verification_page(context, &entry);
-            let mut row = present(
+            let provided = removed_provided(mirror, &entry);
+            let mut row = present_with(
                 context
                     .config
                     .issue_tracker
@@ -403,6 +412,7 @@ fn prepare_ledger(
                 None,
                 None,
                 context.config.branch.separate_production(),
+                &provided,
             );
             row.verification_url = page;
             if let Some(old) = previous
@@ -423,6 +433,7 @@ fn prepare_ledger(
 async fn enrich(
     context: &AppContext,
     records: Vec<RemovedWorktree>,
+    mirror: &Provided,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<(RemovedHistorySnapshot, Option<String>)> {
     let statuses = read_issue_statuses(context, &records, cancellation).await;
@@ -451,7 +462,8 @@ async fn enrich(
         .map(|entry| {
             let landed = landing.values.get(&entry.slug).copied().flatten();
             let page = verification_page(context, &entry);
-            let mut row = present(
+            let provided = removed_provided(mirror, &entry);
+            let mut row = present_with(
                 context
                     .config
                     .issue_tracker
@@ -462,6 +474,7 @@ async fn enrich(
                 github_repo.as_deref(),
                 landed,
                 context.config.branch.separate_production(),
+                &provided,
             );
             row.verification_url = page;
             row
@@ -487,6 +500,24 @@ fn verification_page(context: &AppContext, entry: &RemovedWorktree) -> Option<St
         .flatten()
 }
 
+/// What the provider's mirror holds for a removed worktree: the entries
+/// of its pull request. A removal record keeps no creation time to match a
+/// mirror entry's worktree by, and a pull request belongs to one worktree.
+fn removed_provided(mirror: &Provided, entry: &RemovedWorktree) -> RowProvided {
+    let pr = entry.extra.get("prNumber").and_then(Value::as_u64);
+    RowProvided {
+        source: mirror.source.clone(),
+        prs: mirror
+            .prs
+            .iter()
+            .filter(|listed| Some(listed.pr) == pr)
+            .cloned()
+            .collect(),
+        stale_since_ms: mirror.stale_since_ms(),
+    }
+}
+
+#[cfg(test)]
 fn present(
     issue_url_template: Option<&str>,
     entry: RemovedWorktree,
@@ -494,6 +525,26 @@ fn present(
     github_repo: Option<&str>,
     landing_override: Option<bool>,
     separate_production: bool,
+) -> RemovedHistoryRow {
+    present_with(
+        issue_url_template,
+        entry,
+        statuses,
+        github_repo,
+        landing_override,
+        separate_production,
+        &RowProvided::default(),
+    )
+}
+
+fn present_with(
+    issue_url_template: Option<&str>,
+    entry: RemovedWorktree,
+    statuses: &BTreeMap<String, String>,
+    github_repo: Option<&str>,
+    landing_override: Option<bool>,
+    separate_production: bool,
+    provided: &RowProvided,
 ) -> RemovedHistoryRow {
     let issue_override = entry.extra.get("issueId").and_then(Value::as_str);
     let issue_id = issue_identity::resolve(&entry.slug, issue_override);
@@ -541,7 +592,7 @@ fn present(
         .map(|status| sanitize_terminal_text(status));
     // What the removal record still owes: its checks per stage and the
     // steps that had come due. A gate left on it holds nothing.
-    let owes = {
+    let (owes, verify) = {
         let now = now_ms();
         let clock = wt_core::watch::LocalClock {
             now_ms: now,
@@ -556,20 +607,34 @@ fn present(
             production_landed == Some(true),
             separate_production,
         );
-        wt_core::owed_items(
+        // The provider's checks are not listed as owed here: they are
+        // closed with its commands, not by naming a worktree that is gone.
+        let items = wt_core::owed_items(
             record.as_ref(),
             &landing,
             &[],
             &entry.owed(),
-            &wt_core::provided::RowProvided::default(),
+            &RowProvided::default(),
             now,
-        )
-        .iter()
-        .filter(|item| item.kind != wt_core::OwedKind::Gate)
-        .map(|item| {
-            crate::watch_board::owed_view(item, &[], clock, None, false, &Default::default())
-        })
-        .collect()
+        );
+        let verified = record
+            .as_ref()
+            .is_some_and(|record| record.state == wt_core::WorkState::Verified);
+        let closed = entry
+            .extra
+            .get(wt_core::CHECKS_CLOSED)
+            .and_then(Value::as_u64)
+            .and_then(|closed| u32::try_from(closed).ok())
+            .unwrap_or(0);
+        let verify = wt_core::verify_summary(&items, provided, verified, closed, now);
+        let owes = items
+            .iter()
+            .filter(|item| item.kind != wt_core::OwedKind::Gate)
+            .map(|item| {
+                crate::watch_board::owed_view(item, &[], clock, None, false, &Default::default())
+            })
+            .collect();
+        (owes, verify)
     };
     let day_label = removal_day_label(&entry.removed_at);
     let removed_time = removal_clock(&entry.removed_at);
@@ -604,6 +669,7 @@ fn present(
             .and_then(|work| work.blocked_on.as_deref())
             .map(sanitize_terminal_text),
         owes,
+        verify,
         git_state,
         pr_state,
         issue_id: issue_id.as_deref().map(sanitize_terminal_text),
