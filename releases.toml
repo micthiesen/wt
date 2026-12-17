@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.83"
+date = "2026-12-17"
+title = "A plugin's MCP server no longer keeps a session from closing"
+highlights = [
+  "Cleanup and idle close no longer refuse over a plugin's MCP server",
+  "wt service install updates the unit of a renamed repository",
+]
+
+[[release]]
 version = "0.2.82"
 date = "2026-12-17"
 title = "A conversation copied to another account stays the slot's"
