@@ -2466,10 +2466,9 @@ async fn each_other_repository(
     verb: &str,
     flag: Option<&str>,
 ) -> i32 {
-    let aimed = options
-        .env
-        .get(wt_config::REPO_ENV)
-        .is_some_and(|name| !name.trim().is_empty());
+    // The process's own environment: `options` always names the
+    // repository that was selected, however it was.
+    let aimed = std::env::var(wt_config::REPO_ENV).is_ok_and(|name| !name.trim().is_empty());
     if aimed {
         return 0;
     }
