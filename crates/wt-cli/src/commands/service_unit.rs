@@ -466,13 +466,24 @@ fn decide(
             log.unwrap_or("nowhere")
         ));
     }
-    for selector in ["WT_CONFIG", "WT_REPO_CONFIG"] {
+    // A configuration that lists its repositories reads no repository file,
+    // and a unit installed before the repository was listed names none: it
+    // starts in the main clone, which selects the same repository. The
+    // label and log path above already tie it to this one.
+    let listed = expected.environment.contains_key(wt_config::REPO_ENV);
+    for selector in ["WT_CONFIG", "WT_REPO_CONFIG", wt_config::REPO_ENV] {
         let wanted = expected
             .environment
             .get(selector)
             .cloned()
             .unwrap_or_default();
         let found = environment(selector).unwrap_or_default();
+        if listed
+            && (selector == "WT_REPO_CONFIG"
+                || (selector == wt_config::REPO_ENV && found.is_empty()))
+        {
+            continue;
+        }
         if canonical(&found) != canonical(&wanted) {
             return Ownership::Foreign(format!(
                 "it selects {selector}={found}, this configuration {wanted}"

@@ -1,0 +1,218 @@
+//! `[repos.<name>]`: the repositories one user configuration manages. Each
+//! table is that repository's settings, merged over the shared ones the way
+//! a repository file is. With the table present no repository file is read.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::discovery::{absolute, canonical, env, expand_home, merge};
+use crate::{ConfigError, LoadOptions, REPO_ENV, RepoEntry};
+
+const TABLE: &str = "repos";
+const PRIMARY: &str = "primary";
+
+/// The repository a process loads, and every repository listed.
+pub(crate) struct Listed {
+    pub name: String,
+    pub repos: Vec<RepoEntry>,
+}
+
+impl Listed {
+    /// The shared settings with this repository's table merged over them.
+    pub fn merged(&self, raw: &toml::Value) -> toml::Value {
+        let mut merged = raw.clone();
+        // Where a repository keeps its files is never shared: a common
+        // [paths] or tmux socket would put two engines in one cache root
+        // or on one tmux server. Builds that predate [repos] still read
+        // them, which is why they may be there.
+        if let Some(table) = merged.as_table_mut() {
+            table.remove("paths");
+            if let Some(tmux) = table.get_mut("tmux").and_then(toml::Value::as_table_mut) {
+                tmux.remove("socket");
+            }
+        }
+        let own = merged
+            .as_table_mut()
+            .and_then(|table| table.remove(TABLE))
+            .and_then(|mut repos| repos.as_table_mut()?.remove(&self.name));
+        if let Some(mut own) = own {
+            if let Some(table) = own.as_table_mut() {
+                table.remove(PRIMARY);
+            }
+            merge(&mut merged, &own);
+        }
+        merged
+    }
+}
+
+/// `None` when the configuration lists no repositories. Otherwise the one
+/// `WT_REPO` names, else the one the working directory is in, else the
+/// primary.
+pub(crate) fn select(
+    raw: &toml::Value,
+    options: &LoadOptions,
+    source: &Path,
+) -> Result<Option<Listed>, ConfigError> {
+    let Some(value) = raw.get(TABLE) else {
+        return Ok(None);
+    };
+    let mut errors = Vec::new();
+    let repos = entries(value, options, &mut errors);
+    let named = env(&options.env, REPO_ENV)
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let name = match named {
+        Some(name) if repos.iter().any(|repo| repo.name == name) => Some(name.to_owned()),
+        Some(name) => {
+            errors.push(format!(
+                "{REPO_ENV} names \"{name}\", which [repos] does not list ({})",
+                names(&repos)
+            ));
+            None
+        }
+        None => containing(&repos, &options.cwd)
+            .or_else(|| repos.iter().find(|repo| repo.primary))
+            .map(|repo| repo.name.clone()),
+    };
+    if !errors.is_empty() {
+        return Err(ConfigError::invalid(source.to_path_buf(), errors));
+    }
+    Ok(name.map(|name| Listed { name, repos }))
+}
+
+fn names(repos: &[RepoEntry]) -> String {
+    repos
+        .iter()
+        .map(|repo| repo.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn entries(value: &toml::Value, options: &LoadOptions, errors: &mut Vec<String>) -> Vec<RepoEntry> {
+    let Some(table) = value.as_table() else {
+        errors.push("repos must be a table of repositories: [repos.<name>]".into());
+        return Vec::new();
+    };
+    if table.is_empty() {
+        errors.push(
+            "repos lists no repository: add [repos.<name>] with its [repos.<name>.paths]".into(),
+        );
+    }
+    let mut repos = Vec::new();
+    for (name, entry) in table {
+        if !valid_name(name) {
+            errors.push(format!(
+                "repos.{name}: a repository name is lowercase letters, digits, - and _, starting with a letter or digit"
+            ));
+            continue;
+        }
+        let Some(entry) = entry.as_table() else {
+            errors.push(format!("repos.{name} must be a table"));
+            continue;
+        };
+        let primary = match entry.get(PRIMARY) {
+            None => false,
+            Some(toml::Value::Boolean(primary)) => *primary,
+            Some(_) => {
+                errors.push(format!("repos.{name}.primary must be true or false"));
+                false
+            }
+        };
+        let path = |key: &str, errors: &mut Vec<String>| {
+            let value = entry
+                .get("paths")
+                .and_then(|paths| paths.get(key))
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            match value {
+                Some(value) => absolute(&expand_home(value, &options.home), &options.cwd),
+                None => {
+                    // Never the shared [paths]: two repositories would
+                    // then share one clone.
+                    errors.push(format!(
+                        "repos.{name}: set paths.{key} in [repos.{name}.paths]"
+                    ));
+                    PathBuf::new()
+                }
+            }
+        };
+        repos.push(RepoEntry {
+            name: name.clone(),
+            main_clone: path("main_clone", errors),
+            worktree_root: path("worktree_root", errors),
+            primary,
+        });
+    }
+    match repos.iter().filter(|repo| repo.primary).count() {
+        1 => {}
+        0 if repos.len() == 1 => repos[0].primary = true,
+        0 => errors.push(format!(
+            "repos: set primary = true on the repository boards open on ({})",
+            names(&repos)
+        )),
+        _ => errors.push("repos: only one repository can be primary".into()),
+    }
+    let mut seen = BTreeSet::new();
+    for repo in &repos {
+        for path in [&repo.main_clone, &repo.worktree_root] {
+            if !path.as_os_str().is_empty() && !seen.insert(path.clone()) {
+                errors.push(format!(
+                    "repos.{}: {} is already a path of another repository",
+                    repo.name,
+                    path.display()
+                ));
+            }
+        }
+    }
+    repos
+}
+
+fn valid_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
+}
+
+/// The repository whose main clone or worktree root holds `cwd`, or whose
+/// main clone a linked worktree at `cwd` belongs to.
+fn containing<'a>(repos: &'a [RepoEntry], cwd: &Path) -> Option<&'a RepoEntry> {
+    let here = canonical(cwd, cwd);
+    let holds = |root: &Path, path: &Path| {
+        !root.as_os_str().is_empty() && path.starts_with(canonical(root, cwd))
+    };
+    repos
+        .iter()
+        .filter(|repo| holds(&repo.main_clone, &here) || holds(&repo.worktree_root, &here))
+        // The deepest root wins when one repository's root is inside another's.
+        .max_by_key(|repo| {
+            [&repo.main_clone, &repo.worktree_root]
+                .into_iter()
+                .filter(|root| holds(root, &here))
+                .map(|root| canonical(root, cwd).components().count())
+                .max()
+        })
+        .or_else(|| {
+            let main = linked_main_clone(&here)?;
+            repos
+                .iter()
+                .find(|repo| canonical(&repo.main_clone, cwd) == main)
+        })
+}
+
+/// The main clone of the linked worktree `path` is in, read from its `.git`
+/// pointer and Git `commondir` file.
+fn linked_main_clone(path: &Path) -> Option<PathBuf> {
+    let worktree = path.ancestors().find(|dir| dir.join(".git").is_file())?;
+    let pointer = fs::read_to_string(worktree.join(".git")).ok()?;
+    let gitdir = pointer.trim().strip_prefix("gitdir:")?.trim();
+    let gitdir = absolute(Path::new(gitdir), worktree);
+    let common = fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common = absolute(Path::new(common.trim()), &gitdir);
+    (common.file_name()?.to_string_lossy() == ".git")
+        .then(|| common.parent().map(|main| canonical(main, main)))?
+}

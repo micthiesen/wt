@@ -93,10 +93,10 @@ pub fn with_detached_maintenance(ctx: &AppContext, service: LifecycleService) ->
     let Some(executable) = WORKER_EXECUTABLE.get().cloned() else {
         return service;
     };
-    let (main_clone, home, repository_config) = (
+    let (main_clone, home, selectors) = (
         ctx.config.paths.main_clone.clone(),
         ctx.home.clone(),
-        ctx.config.repository_config.clone(),
+        ctx.config.selectors(),
     );
     service.with_deferred_maintenance(move || {
         // On failure the next origin fetch by the board or the events
@@ -106,7 +106,7 @@ pub fn with_detached_maintenance(ctx: &AppContext, service: LifecycleService) ->
             MAINTENANCE_WORKER_COMMAND,
             &main_clone,
             &home,
-            repository_config.as_deref(),
+            &selectors,
         ) {
             tracing::warn!(target: "wt::origin", %error, "could not start ref maintenance after creation")
         }
@@ -120,7 +120,7 @@ fn spawn_worker(
     worker: &str,
     main_clone: &Path,
     home: &Path,
-    repository_config: Option<&Path>,
+    selectors: &[(&'static str, String); 2],
 ) -> std::io::Result<()> {
     let mut command = std::process::Command::new(executable);
     command
@@ -130,9 +130,7 @@ fn spawn_worker(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    if let Some(path) = repository_config {
-        command.env("WT_REPO_CONFIG", path);
-    }
+    command.envs(selectors.iter().map(|(name, value)| (name, value)));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -160,7 +158,7 @@ pub fn start_quarantine_worker(ctx: &AppContext) -> Option<std::io::Result<()>> 
         QUARANTINE_WORKER_COMMAND,
         &ctx.config.paths.main_clone,
         &ctx.home,
-        ctx.config.repository_config.as_deref(),
+        &ctx.config.selectors(),
     ))
 }
 
@@ -1835,7 +1833,7 @@ mod tests {
         let (script, seen) = (dir_path.join("wt"), dir_path.join("seen"));
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s|%s|%s|%s' \"$1\" \"$PWD\" \"$HOME\" \"$WT_REPO_CONFIG\" > seen.tmp && mv seen.tmp seen\n",
+            "#!/bin/sh\nprintf '%s|%s|%s|%s|%s' \"$1\" \"$PWD\" \"$HOME\" \"$WT_REPO_CONFIG\" \"$WT_REPO\" > seen.tmp && mv seen.tmp seen\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1845,7 +1843,10 @@ mod tests {
             QUARANTINE_WORKER_COMMAND,
             &dir_path,
             &dir_path,
-            Some(&config),
+            &[
+                ("WT_REPO_CONFIG", config.to_string_lossy().into_owned()),
+                ("WT_REPO", "app".to_owned()),
+            ],
         )
         .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1856,7 +1857,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&seen).unwrap(),
             format!(
-                "_delete-removed-checkouts|{home}|{home}|{}",
+                "_delete-removed-checkouts|{home}|{home}|{}|app",
                 config.display()
             )
         );

@@ -33,7 +33,12 @@ pub fn service(context: &AppContext) -> Result<DevServerService> {
             settings,
             tmux: TmuxClient::new(processes.clone(), server),
             executable: std::env::current_exe().context("find native wt executable")?,
-            config_selector: context.config.repository_config.clone(),
+            config_selectors: context
+                .config
+                .selectors()
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
             home: context.home.clone(),
         },
         (*context.repository).clone(),

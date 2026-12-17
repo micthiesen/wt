@@ -158,10 +158,8 @@ pub async fn dispatch_automation(
     match plan {
         ActionPlan::Tracked(prepared) => {
             let mut request = prepared.request;
-            if let Some(path) = &context.config.repository_config {
-                request
-                    .config_selectors
-                    .insert("WT_REPO_CONFIG".into(), path.to_string_lossy().into_owned());
+            for (name, value) in context.config.selectors() {
+                request.config_selectors.insert(name.to_owned(), value);
             }
             match wt_app_core::actions::service(context) {
                 Ok(service) => tracked_outcome(service.start(request, &context.cancellation).await),
@@ -789,10 +787,8 @@ pub async fn dispatch_prepared(
     match plan {
         ActionPlan::Tracked(prepared) => {
             let mut request = prepared.request;
-            if let Some(path) = &context.config.repository_config {
-                request
-                    .config_selectors
-                    .insert("WT_REPO_CONFIG".into(), path.to_string_lossy().into_owned());
+            for (name, value) in context.config.selectors() {
+                request.config_selectors.insert(name.to_owned(), value);
             }
             let start = wt_app_core::actions::service(context)?
                 .start(request, &context.cancellation)

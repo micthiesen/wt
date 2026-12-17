@@ -608,16 +608,18 @@ pub fn pinned_environment(
     home: &Path,
     cwd: &Path,
     repository_config: Option<&Path>,
+    repo: Option<&str>,
     executable: Option<&Path>,
     inherited: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    harness_session_environment(home, cwd, repository_config, executable, inherited)
+    harness_session_environment(home, cwd, repository_config, repo, executable, inherited)
 }
 
 fn harness_session_environment(
     home: &Path,
     cwd: &Path,
     repository_config: Option<&Path>,
+    repo: Option<&str>,
     executable: Option<&Path>,
     inherited: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
@@ -647,6 +649,12 @@ fn harness_session_environment(
         repository_config
             .map(|path| absolute_session_path(path, cwd, home))
             .unwrap_or_default(),
+    );
+    // Set even when empty, so a name inherited from another repository's
+    // process never selects that repository here.
+    environment.insert(
+        wt_config::REPO_ENV.into(),
+        repo.unwrap_or_default().to_owned(),
     );
 
     let install_root = inherited
@@ -775,6 +783,7 @@ impl AppHarness {
             &context.home,
             &context.cwd,
             context.config.repository_config.as_deref(),
+            context.config.repo_name.as_deref(),
             std::env::current_exe().ok().as_deref(),
             &inherited_environment,
         );
@@ -2866,6 +2875,7 @@ mod tests {
                 Path::new("/users/test"),
                 Path::new("/repo"),
                 None,
+                None,
                 Some(Path::new("/runtime/bin/wt")),
                 &inherited,
             );
@@ -2886,9 +2896,11 @@ mod tests {
             Path::new("/users/test"),
             Path::new("/repo/worktree"),
             Some(Path::new("/repo/main/.wt.toml")),
+            Some("app"),
             Some(Path::new("/release/wt/versions/abc/bin/wt")),
             &inherited,
         );
+        assert_eq!(env["WT_REPO"], "app");
         assert_eq!(env["PATH"], "/release/wt/versions/abc/bin:/shim:/usr/bin");
         assert_eq!(env["WT_CONFIG"], "/users/test/profiles/one.toml");
         assert_eq!(env["WT_REPO_CONFIG"], "/repo/main/.wt.toml");
@@ -2900,9 +2912,14 @@ mod tests {
             Path::new("/users/test"),
             Path::new("/repo/worktree"),
             None,
+            None,
             Some(Path::new("/opt/wt/bin/wt")),
-            &BTreeMap::from([("PATH".into(), "/usr/bin".into())]),
+            &BTreeMap::from([
+                ("PATH".into(), "/usr/bin".into()),
+                ("WT_REPO".into(), "stale".into()),
+            ]),
         );
+        assert_eq!(defaulted["WT_REPO"], "");
         assert_eq!(defaulted["WT_CONFIG"], "/users/test/.config/wt/config.toml");
         assert_eq!(defaulted["WT_REPO_CONFIG"], "");
         assert_eq!(defaulted["XDG_CONFIG_HOME"], "/users/test/.config");

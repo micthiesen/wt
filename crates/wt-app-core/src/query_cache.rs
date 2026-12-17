@@ -79,6 +79,10 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         maintenance: _,
         service: _,
         warnings: _,
+        // The repository's id and paths say what is read; its name in the
+        // list, and the other repositories, do not.
+        repo_name: _,
+        repos: _,
     } = config;
     // No section holds a hash map, so each debug form is stable across
     // processes.

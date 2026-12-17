@@ -740,6 +740,7 @@ pub(crate) fn unit_for(options: &LoadOptions, config: &Config) -> Option<Unit> {
         &options.home,
         &options.cwd,
         config.repository_config.as_deref(),
+        config.repo_name.as_deref(),
         Some(&launcher),
         &options.env,
     )
@@ -747,7 +748,7 @@ pub(crate) fn unit_for(options: &LoadOptions, config: &Config) -> Option<Unit> {
     .filter(|(name, value)| {
         matches!(
             name.as_str(),
-            "HOME" | "XDG_CONFIG_HOME" | "WT_CONFIG" | "WT_REPO_CONFIG"
+            "HOME" | "XDG_CONFIG_HOME" | "WT_CONFIG" | "WT_REPO_CONFIG" | wt_config::REPO_ENV
         ) && !value.is_empty()
     })
     .collect();
@@ -808,6 +809,7 @@ pub(crate) struct Spawner {
     options: LoadOptions,
     main_clone: PathBuf,
     repository_config: Option<PathBuf>,
+    repo: Option<String>,
     paths: Arc<ServicePaths>,
 }
 
@@ -817,6 +819,7 @@ impl Spawner {
             options: options.clone(),
             main_clone: config.paths.main_clone.clone(),
             repository_config: config.repository_config.clone(),
+            repo: config.repo_name.clone(),
             paths: Arc::new(ServicePaths::of(options, config)),
         }
     }
@@ -847,6 +850,7 @@ impl Spawner {
             &self.options.home,
             &self.options.cwd,
             self.repository_config.as_deref(),
+            self.repo.as_deref(),
             Some(&executable),
             &self.options.env,
         ));

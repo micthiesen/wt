@@ -74,6 +74,10 @@ impl Config {
         } else {
             toml::Value::Table(Default::default())
         };
+        if let Some(listed) = crate::repos::select(&user_raw, options, &config_path)? {
+            let merged = listed.merged(&user_raw);
+            return Self::from_raw_listed(merged, options, None, config_path, Some(listed));
+        }
         let discovered = repository_config(&options.cwd, &options.env);
 
         // Discovery may have found a worktree copy. Inspect paths from both
@@ -105,6 +109,11 @@ impl Config {
     /// Build a resolved config from an already parsed, merged TOML value.
     /// Repository discovery still runs so path-derived identity matches `load`.
     pub fn from_raw(raw: toml::Value, options: &LoadOptions) -> Result<Self, ConfigError> {
+        let label = options.cwd.join("<config>");
+        if let Some(listed) = crate::repos::select(&raw, options, &label)? {
+            let merged = listed.merged(&raw);
+            return Self::from_raw_listed(merged, options, None, label, Some(listed));
+        }
         let repo =
             select_repository_config(&raw, repository_config(&options.cwd, &options.env), options);
         let label = repo.clone().unwrap_or_else(|| options.cwd.join("<config>"));
@@ -117,6 +126,18 @@ impl Config {
         repository: Option<PathBuf>,
         source_path: PathBuf,
     ) -> Result<Self, ConfigError> {
+        Self::from_raw_listed(raw, options, repository, source_path, None)
+    }
+
+    /// `listed` is this repository's entry under `[repos]`, with `raw`
+    /// already its table merged over the shared settings.
+    fn from_raw_listed(
+        raw: toml::Value,
+        options: &LoadOptions,
+        repository: Option<PathBuf>,
+        source_path: PathBuf,
+        listed: Option<crate::repos::Listed>,
+    ) -> Result<Self, ConfigError> {
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
         let root = raw.as_table();
@@ -128,6 +149,7 @@ impl Config {
         required(&paths_raw.main_clone, "paths.main_clone", &mut errors);
         required(&paths_raw.worktree_root, "paths.worktree_root", &mut errors);
         if repository.is_none()
+            && listed.is_none()
             && (paths_raw.main_clone.is_empty() || paths_raw.worktree_root.is_empty())
         {
             errors.push(format!(
@@ -167,7 +189,10 @@ impl Config {
             )
         };
 
-        let own_repository_config = !identify_by_main_clone;
+        // A repository listed under [repos] is identified by its main clone
+        // and keeps its own cache directory and tmux server, as one with a
+        // repository file does.
+        let own_repository_config = !identify_by_main_clone || listed.is_some();
         let default_cache_db = if own_repository_config {
             options
                 .home
@@ -604,8 +629,14 @@ impl Config {
         if !errors.is_empty() {
             return Err(ConfigError::invalid(source_path, errors));
         }
+        let (repo_name, repos) = match listed {
+            Some(listed) => (Some(listed.name), listed.repos),
+            None => (None, Vec::new()),
+        };
         Ok(Config {
             repository_config: repository,
+            repo_name,
+            repos,
             repo_id,
             repo_path,
             paths,

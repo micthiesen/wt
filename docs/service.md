@@ -128,7 +128,7 @@ The unit runs `<install root>/bin/wt service run --manager launchd` with
 Interactive, `LimitLoadToSessionType` Aqua, a 70-second `ExitTimeOut`
 (the drain's minute plus margin), the main clone as working directory,
 output to `service.log`, and `HOME`, the pinned `XDG_CONFIG_HOME`,
-`WT_CONFIG`, `WT_REPO_CONFIG` and a non-default `WT_INSTALL_ROOT` as its
+`WT_CONFIG`, `WT_REPO_CONFIG`, `WT_REPO` and a non-default `WT_INSTALL_ROOT` as its
 environment. Install and uninstall rewrite or remove an existing unit only
 when its label, launcher arguments, log path and pinned configuration show
 it is this repository's; another one is named and left alone. Each

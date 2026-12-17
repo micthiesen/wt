@@ -52,6 +52,7 @@ pub async fn run(
         &ctx.home,
         &ctx.cwd,
         ctx.config.repository_config.as_deref(),
+        ctx.config.repo_name.as_deref(),
         Some(&executable),
         &inherited,
     )

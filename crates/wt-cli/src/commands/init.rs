@@ -29,10 +29,17 @@ pub async fn run(
     cancel: &CancellationToken,
 ) -> Result<i32> {
     let (path, namespace) = initialize(options, args, cancel).await?;
-    println!(
-        "created {}\nnamespace {namespace}\nnext: run wt in this repository to open the board",
-        path.display()
-    );
+    if path == options.user_config_path() {
+        println!(
+            "added [repos.{namespace}] to {}\nnext: run wt to open the board; a running board shows the repository once it is started again",
+            path.display()
+        );
+    } else {
+        println!(
+            "created {}\nnamespace {namespace}\nnext: run wt in this repository to open the board",
+            path.display()
+        );
+    }
     Ok(0)
 }
 
@@ -60,6 +67,9 @@ async fn initialize(
         )
     })?;
     let root = PathBuf::from(root);
+    if let Some(user) = listed_user_config(options).await? {
+        return add_listed(options, args, &runner, &root, user, cancel).await;
+    }
     let config_path = root.join(".wt.toml");
     if tokio::fs::try_exists(&config_path).await? {
         bail!("{} already exists", config_path.display());
@@ -118,6 +128,133 @@ async fn initialize(
     })
     .await??;
     Ok((config_path, namespace))
+}
+
+/// The user configuration's text, when it lists its repositories under
+/// `[repos]`: a repository is then added there, not in a file of its own.
+async fn listed_user_config(options: &LoadOptions) -> Result<Option<String>> {
+    let path = options.user_config_path();
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let value: toml::Value =
+        toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok(value.get("repos").is_some().then_some(text))
+}
+
+/// Append `[repos.<name>]` for `root` to the user configuration, leaving
+/// every line already there as it is. Returns the file and the name.
+async fn add_listed(
+    options: &LoadOptions,
+    args: &InitArgs,
+    runner: &ProcessRunner,
+    root: &Path,
+    user: String,
+    cancel: &CancellationToken,
+) -> Result<(PathBuf, String)> {
+    let path = options.user_config_path();
+    let directory = root
+        .file_name()
+        .context("repository root must have a directory name")?
+        .to_string_lossy()
+        .to_lowercase();
+    let name: String = directory
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned();
+    if name.is_empty() {
+        bail!(
+            "{} has no name a repository can be listed under",
+            root.display()
+        );
+    }
+    let listed: toml::Value = toml::from_str(&user)?;
+    if listed["repos"].get(&name).is_some() {
+        bail!("[repos.{name}] already exists in {}", path.display());
+    }
+    let display_home = tokio::fs::canonicalize(&options.home)
+        .await
+        .unwrap_or_else(|_| options.home.clone());
+    let base = detect_base(runner, root, cancel).await?;
+    let worktrees = root.with_file_name(format!(
+        "{}-worktrees",
+        root.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let mut entry = toml::Table::new();
+    let mut paths = toml::Table::new();
+    paths.insert(
+        "main_clone".into(),
+        display_path(root, &display_home).into(),
+    );
+    paths.insert(
+        "worktree_root".into(),
+        display_path(&worktrees, &display_home).into(),
+    );
+    entry.insert("paths".into(), paths.into());
+    let mut branch = toml::Table::new();
+    branch.insert("base".into(), base.into());
+    if let Some(prefix) = args
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        branch.insert("prefix".into(), prefix.into());
+    }
+    entry.insert("branch".into(), branch.into());
+    if let Some(primary) = &args.primary {
+        let harness: toml::Table = [("primary".to_owned(), primary.clone().into())]
+            .into_iter()
+            .collect();
+        entry.insert("harness".into(), harness.into());
+    }
+    let mut repos = toml::Table::new();
+    repos.insert(name.clone(), entry.into());
+    let mut added = toml::Table::new();
+    added.insert("repos".into(), repos.into());
+    let content = format!(
+        "{}\n# Added by `wt init`.\n{}",
+        user.trim_end(),
+        toml::to_string(&added)?
+    );
+    // Refuse a file the addition would make unloadable (a shared path, a
+    // second primary) before writing it.
+    let mut check = options.clone();
+    check.env.insert(wt_config::REPO_ENV.into(), name.clone());
+    wt_config::Config::from_raw(toml::from_str(&content)?, &check)
+        .with_context(|| format!("{} cannot list {}", path.display(), root.display()))?;
+    if cancel.is_cancelled() {
+        bail!("initialization cancelled");
+    }
+    // The file a link names is the one replaced, with its permissions.
+    let destination = tokio::fs::canonicalize(&path).await?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let parent = destination
+            .parent()
+            .context("user config has no directory")?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all(content.as_bytes())?;
+        temporary
+            .as_file()
+            .set_permissions(std::fs::metadata(&destination)?.permissions())?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(&destination)
+            .with_context(|| format!("replace {}", destination.display()))?;
+        Ok(())
+    })
+    .await??;
+    Ok((path, name))
 }
 
 async fn inherited_prefix(options: &LoadOptions) -> Result<Option<String>> {
@@ -308,6 +445,58 @@ mod tests {
                 .contains("already exists")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn a_listing_user_config_gains_the_repository_and_no_file_is_made() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap().join("home");
+        let (first, second) = (home.join("Code/first"), home.join("Code/My.App"));
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::default();
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root).unwrap();
+            git(&runner, root, ["init", "--initial-branch=trunk"], &cancel)
+                .await
+                .unwrap();
+        }
+        std::fs::create_dir_all(home.join(".config/wt")).unwrap();
+        let user = home.join(".config/wt/config.toml");
+        let before = "# mine\n[branch]\nprefix = 'me'\n\n[repos.first.paths]\nmain_clone = '~/Code/first'\nworktree_root = '~/Code/first-wt'\n";
+        std::fs::write(&user, before).unwrap();
+        let options = LoadOptions::new(&second, &home, BTreeMap::new());
+        let args = InitArgs {
+            directory: None,
+            primary: None,
+            prefix: None,
+        };
+        // One listed repository is the primary by itself. A second needs
+        // the person's choice first, and nothing is written without it.
+        let error = initialize(&options, &args, &cancel).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("set primary = true"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read_to_string(&user).unwrap(), before);
+        let before = before.replace(
+            "[repos.first.paths]",
+            "[repos.first]\nprimary = true\n[repos.first.paths]",
+        );
+        std::fs::write(&user, &before).unwrap();
+        let (path, name) = initialize(&options, &args, &cancel).await.unwrap();
+        assert_eq!((path.as_path(), name.as_str()), (user.as_path(), "my-app"));
+        assert!(!second.join(".wt.toml").exists());
+        let after = std::fs::read_to_string(&user).unwrap();
+        assert!(after.starts_with(before.trim_end()), "{after}");
+        let error = initialize(&options, &args, &cancel).await.unwrap_err();
+        assert!(error.to_string().contains("[repos.my-app] already exists"));
+        let config = wt_config::Config::load(&options).unwrap();
+        assert_eq!(config.repo_name.as_deref(), Some("my-app"));
+        assert_eq!(config.branch.base, "trunk");
+        assert_eq!(
+            config.paths.worktree_root,
+            home.join("Code/My.App-worktrees")
+        );
     }
 
     #[tokio::test]

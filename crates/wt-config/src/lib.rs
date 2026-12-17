@@ -7,6 +7,7 @@
 mod discovery;
 mod error;
 mod load;
+mod repos;
 mod schema;
 
 pub use error::ConfigError;

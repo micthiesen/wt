@@ -1613,3 +1613,256 @@ fn stage_deployed_rules_need_a_probed_stage_and_probes_shorten_the_verification_
         assert!(error.contains(expected), "{extra}: {error}");
     }
 }
+
+/// Two repositories in one user configuration: one (primary) and two.
+fn listed_repos(root: &Path) -> (std::path::PathBuf, String) {
+    let home = root.join("home");
+    for dir in ["one", "one-wt", "two", "two-wt", "elsewhere"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    fs::create_dir_all(home.join(".config/wt")).unwrap();
+    let path = |name: &str| root.join(name).display().to_string();
+    let text = format!(
+        "[branch]\nprefix = 'me'\nbase = 'trunk'\n[[actions]]\nid = 'shared'\nname = 'Shared'\nshell = 'true'\n\n\
+         [repos.one]\nprimary = true\n[repos.one.paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\
+         [repos.one.branch]\nbase = 'staging'\n[[repos.one.actions]]\nid = 'only-one'\nname = 'Only one'\nshell = 'true'\n\n\
+         [repos.two.paths]\nmain_clone = {:?}\nworktree_root = {:?}\n",
+        path("one"),
+        path("one-wt"),
+        path("two"),
+        path("two-wt"),
+    );
+    fs::write(home.join(".config/wt/config.toml"), &text).unwrap();
+    (home, text)
+}
+
+#[test]
+fn listed_repositories_are_chosen_by_name_then_directory_then_primary() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, _) = listed_repos(&root);
+    let load = |cwd: &str, env: &[(&str, &str)]| {
+        Config::load(&options(&root.join(cwd), &home, env))
+            .unwrap()
+            .repo_name
+            .unwrap()
+    };
+    assert_eq!(load("elsewhere", &[]), "one", "the primary");
+    assert_eq!(load("two", &[]), "two", "its main clone");
+    fs::create_dir_all(root.join("two-wt/feature/src")).unwrap();
+    assert_eq!(load("two-wt/feature/src", &[]), "two", "its worktree root");
+    assert_eq!(load("two", &[("WT_REPO", "one")]), "one", "named");
+    assert_eq!(load("elsewhere", &[("WT_REPO", "two")]), "two");
+    // A linked worktree kept outside the worktree root.
+    let gitdir = root.join("two/.git/worktrees/away");
+    fs::create_dir_all(&gitdir).unwrap();
+    fs::create_dir_all(root.join("elsewhere/away/src")).unwrap();
+    fs::write(
+        root.join("elsewhere/away/.git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    assert_eq!(load("elsewhere/away/src", &[]), "two", "a linked worktree");
+    // A stale repository-file selector from before [repos] selects nothing.
+    assert_eq!(load("two", &[("WT_REPO_CONFIG", "/gone/.wt.toml")]), "two");
+}
+
+#[test]
+fn a_listed_repository_merges_its_table_over_the_shared_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, _) = listed_repos(&root);
+    // A repository file is not read once [repos] lists the repositories.
+    fs::write(root.join("one/.wt.toml"), "[branch]\nprefix = 'file'\n").unwrap();
+    let one = Config::load(&options(&root.join("one"), &home, &[])).unwrap();
+    let two = Config::load(&options(&root.join("two"), &home, &[])).unwrap();
+
+    assert_eq!(one.branch.prefix, "me");
+    assert_eq!(
+        (one.branch.base.as_str(), two.branch.base.as_str()),
+        ("staging", "trunk")
+    );
+    let named = |config: &Config| {
+        config
+            .actions
+            .iter()
+            .map(|action| action.name.clone())
+            .filter(|name| name == "Shared" || name == "Only one")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(&one),
+        ["Only one"],
+        "a repository's list replaces the shared one"
+    );
+    assert_eq!(named(&two), ["Shared"]);
+    assert_eq!(one.repository_config, None);
+    assert!(one.is_primary() && !two.is_primary());
+    assert_eq!(one.primary_repo().unwrap().name, "one");
+    assert_eq!(
+        one.other_repos()
+            .map(|repo| repo.name.as_str())
+            .collect::<Vec<_>>(),
+        ["two"]
+    );
+    assert_eq!(one.repos, two.repos);
+    assert_eq!(two.paths.main_clone, root.join("two"));
+    assert_eq!(two.repo_path, root.join("two"));
+    // Each has its own cache directory and tmux server, and they share the
+    // state database, which is partitioned by repository id.
+    assert_ne!(one.repo_id, two.repo_id);
+    for config in [&one, &two] {
+        assert!(config.own_namespace());
+        assert_eq!(config.tmux.socket, format!("wt-{}", config.repo_id));
+        assert_eq!(
+            config.paths.cache_root,
+            home.join(".cache/wt").join(&config.repo_id)
+        );
+        assert_eq!(
+            config.paths.state_db,
+            home.join(".local/state/wt/wt.sqlite")
+        );
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    }
+    assert_eq!(
+        two.selectors(),
+        [
+            ("WT_REPO_CONFIG", String::new()),
+            ("WT_REPO", "two".to_owned())
+        ]
+    );
+    // The same repository loads the same configuration however it was chosen.
+    assert_eq!(
+        two,
+        Config::load(&options(
+            &root.join("elsewhere"),
+            &home,
+            &[("WT_REPO", "two")]
+        ))
+        .unwrap()
+    );
+}
+
+#[test]
+fn a_repository_identity_is_the_one_its_repository_file_gave_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, _) = listed_repos(&root);
+    let listed = Config::load(&options(&root.join("one"), &home, &[])).unwrap();
+    // The same clone, set up the earlier way: a repository file in it.
+    fs::write(
+        home.join(".config/wt/config.toml"),
+        "[branch]\nprefix = 'me'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("one/.wt.toml"),
+        format!(
+            "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n",
+            root.join("one").display().to_string(),
+            root.join("one-wt").display().to_string()
+        ),
+    )
+    .unwrap();
+    let filed = Config::load(&options(&root.join("one"), &home, &[])).unwrap();
+    assert_eq!(listed.repo_id, filed.repo_id);
+    assert_eq!(listed.repo_path, filed.repo_path);
+    assert_eq!(listed.paths, filed.paths);
+    assert_eq!(listed.tmux.socket, filed.tmux.socket);
+}
+
+#[test]
+fn listed_repositories_never_share_where_they_keep_their_files() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, text) = listed_repos(&root);
+    let plain = Config::load(&options(&root.join("two"), &home, &[])).unwrap();
+    // What a build from before [repos] reads at the top level, kept for it.
+    let shared = format!(
+        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\ncache_db = {:?}\n[tmux]\nsocket = 'wt'\n{text}",
+        root.join("one").display().to_string(),
+        root.join("one-wt").display().to_string(),
+        root.join("shared/cache.sqlite").display().to_string(),
+    );
+    fs::write(home.join(".config/wt/config.toml"), shared).unwrap();
+    let env = [("WT_REPO_CONFIG", "/gone/.wt.toml")];
+    let two = Config::load(&options(&root.join("two"), &home, &env)).unwrap();
+    assert_eq!(two.paths, plain.paths);
+    assert_eq!(two.tmux.socket, plain.tmux.socket);
+    assert_eq!(two.repository_config, None);
+    let one = Config::load(&options(&root.join("one"), &home, &[])).unwrap();
+    assert_ne!(one.paths.cache_root, two.paths.cache_root);
+    assert_ne!(one.tmux.socket, two.tmux.socket);
+}
+
+#[test]
+fn a_listing_that_cannot_name_one_repository_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, text) = listed_repos(&root);
+    let refused = |text: &str, env: &[(&str, &str)]| {
+        fs::write(home.join(".config/wt/config.toml"), text).unwrap();
+        match Config::load(&options(&root.join("elsewhere"), &home, env)) {
+            Err(ConfigError::Invalid { errors, .. }) => errors,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    assert!(
+        refused(&text, &[("WT_REPO", "three")]).contains("which [repos] does not list (one, two)")
+    );
+    assert!(
+        refused(&text.replace("primary = true\n", ""), &[])
+            .contains("set primary = true on the repository boards open on (one, two)")
+    );
+    assert!(
+        refused(
+            &text.replace(
+                "[repos.two.paths]",
+                "[repos.two]\nprimary = true\n[repos.two.paths]"
+            ),
+            &[]
+        )
+        .contains("only one repository can be primary")
+    );
+    // The shared [paths] never stands in for a repository's own.
+    let shared = format!(
+        "[paths]\nmain_clone = '/shared'\nworktree_root = '/shared-wt'\n{}\n[repos.three]\n",
+        text
+    );
+    let errors = refused(&shared, &[]);
+    assert!(
+        errors.contains("repos.three: set paths.main_clone in [repos.three.paths]"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("repos.three: set paths.worktree_root"),
+        "{errors}"
+    );
+    let twice = text.replace(
+        &format!("{:?}", root.join("two").display().to_string()),
+        &format!("{:?}", root.join("one").display().to_string()),
+    );
+    assert!(refused(&twice, &[]).contains("is already a path of another repository"));
+    assert!(
+        refused(&text.replace("repos.two", "repos.Two"), &[])
+            .contains("repos.Two: a repository name")
+    );
+    assert!(refused("repos = 1\n", &[]).contains("repos must be a table"));
+}
+
+#[test]
+fn one_listed_repository_is_the_primary_without_saying_so() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let raw = format!(
+        "[branch]\nprefix = 'me'\n[repos.only.paths]\nmain_clone = {:?}\nworktree_root = {:?}\n",
+        root.path().join("main").display().to_string(),
+        root.path().join("wt").display().to_string()
+    );
+    let config = Config::from_raw(toml_value(&raw), &options(root.path(), &home, &[])).unwrap();
+    assert_eq!(config.repo_name.as_deref(), Some("only"));
+    assert!(config.is_primary());
+    assert_eq!(config.other_repos().count(), 0);
+}

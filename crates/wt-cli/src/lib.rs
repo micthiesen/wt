@@ -26,6 +26,13 @@ struct Cli {
     /// Print version
     #[arg(short = 'v', action = clap::ArgAction::Version)]
     _version: Option<bool>,
+    /// Act on this repository of the configuration's [repos], instead of
+    /// the one the directory is in. Goes before the command:
+    /// wt --repo relay ls
+    // Not global: a command that passes its arguments on (the gh and git
+    // guards) must keep a --repo that is theirs.
+    #[arg(long, value_name = "NAME")]
+    repo: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -152,6 +159,17 @@ mod cli_tests {
                 );
             }
         }
+        // The repository is named before the command; after it, --repo is
+        // the command's own, as gh's is behind the guard.
+        let named = Cli::try_parse_from(["wt", "--repo", "relay", "ls"]).unwrap();
+        assert_eq!(named.repo.as_deref(), Some("relay"));
+        let guard =
+            Cli::try_parse_from(["wt", "_gh-guard", "--repo", "o/r", "pr", "create"]).unwrap();
+        assert_eq!(guard.repo, None);
+        assert!(matches!(
+            guard.command,
+            Some(Command::GhGuard { args }) if args == ["--repo", "o/r", "pr", "create"]
+        ));
         assert_eq!(
             Cli::try_parse_from(["wt", "invalid-command"])
                 .err()
@@ -573,7 +591,12 @@ fn run(mut cli: Cli) -> Result<i32> {
         unsafe { commands::service_env::adopt_login_environment() };
     }
     // SAFETY: the worker runtime below starts the first other thread.
-    let options = unsafe { startup_options() };
+    let mut options = unsafe { startup_options() };
+    if let Some(repo) = &cli.repo {
+        options.env.insert(wt_config::REPO_ENV.into(), repo.clone());
+        // SAFETY: as above. Commands this process starts inherit the choice.
+        unsafe { std::env::set_var(wt_config::REPO_ENV, repo) };
+    }
     let boot = if matches!(
         cli.command,
         Some(Command::Install(_) | Command::Update(_) | Command::Rollback(_))
@@ -643,10 +666,38 @@ fn run(mut cli: Cli) -> Result<i32> {
             if let Some(Command::Init(args)) = &cli.command {
                 return commands::init::run(&options, args, &token).await;
             }
+            let board = cli.command.is_none();
+            let mut options = options;
             let config_options = options.clone();
             let config = Arc::new(
-                tokio::task::spawn_blocking(move || Config::load(&config_options)).await??,
+                tokio::task::spawn_blocking(move || {
+                    let config = Config::load(&config_options)?;
+                    // A board opens on the primary repository wherever it
+                    // is started, unless a repository was named.
+                    match config.primary_repo() {
+                        Some(primary)
+                            if board
+                                && !config.is_primary()
+                                && config_options
+                                    .env
+                                    .get(wt_config::REPO_ENV)
+                                    .is_none_or(|name| name.trim().is_empty()) =>
+                        {
+                            let mut options = config_options.clone();
+                            options
+                                .env
+                                .insert(wt_config::REPO_ENV.into(), primary.name.clone());
+                            Config::load(&options)
+                        }
+                        _ => Ok(config),
+                    }
+                })
+                .await??,
             );
+            // Everything this process starts is for the repository it loaded.
+            if let Some(name) = &config.repo_name {
+                options.env.insert(wt_config::REPO_ENV.into(), name.clone());
+            }
             let _logging = wt_app_core::logging::initialize(&config.paths.app_log_dir)?;
             if cli.command.is_none() {
                 wt_ops::updates::startup_check(&options, &config, &token).await?;

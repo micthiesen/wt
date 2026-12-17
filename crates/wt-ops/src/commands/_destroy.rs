@@ -513,9 +513,7 @@ async fn start_remove_inner(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr));
-    if let Some(path) = &ctx.config.repository_config {
-        command.env("WT_REPO_CONFIG", path);
-    }
+    command.envs(ctx.config.selectors());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

@@ -526,7 +526,7 @@ fn forgettable_session_lists(
 /// repository without its own `.wt.toml` gets the common one, with its tmux
 /// socket and lock directory.
 fn shared_cache_root(ctx: &AppContext) -> bool {
-    ctx.config.repository_config.is_none()
+    !ctx.config.own_namespace()
 }
 
 /// The pass's stamp file and lock key. In a shared cache root each

@@ -218,10 +218,12 @@ async fn install_request(
         INSTALL_WORKER_COMMAND.to_owned(),
         target.path.clone(),
     ];
-    let mut config_selectors = std::collections::BTreeMap::new();
-    if let Some(path) = &ctx.config.repository_config {
-        config_selectors.insert("WT_REPO_CONFIG".into(), path.to_string_lossy().into_owned());
-    }
+    let config_selectors = ctx
+        .config
+        .selectors()
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
     Ok(Some(wt_actions::ActionRequest {
         action_key: wt_core::worktree_target_key(target),
         slug: target.slug().to_owned(),

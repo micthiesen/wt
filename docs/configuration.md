@@ -51,6 +51,69 @@ base = "develop"
 
 The repository file may be committed when its values are useful to every contributor, or ignored when it contains machine-specific paths.
 
+## Several repositories in one user config
+
+Instead of a `.wt.toml` in each repository, the user config can list every
+repository wt manages under `[repos]`. Everything outside `[repos]` is shared;
+each `[repos.<name>]` table is that repository's settings, merged over the
+shared ones by the same rule (tables merge by key, scalars and arrays
+replace):
+
+```toml
+[branch]
+prefix = "yourname"
+
+[repos.app]
+primary = true
+
+[repos.app.paths]
+main_clone    = "~/Code/app"
+worktree_root = "~/Code/app-wt"
+
+[repos.app.branch]
+base = "develop"
+
+[repos.relay.paths]
+main_clone    = "~/Code/relay"
+worktree_root = "~/Code/relay-wt"
+```
+
+- A name is lowercase letters, digits, `-` and `_`. Each repository sets its own
+  `paths.main_clone` and `paths.worktree_root` (a shared `[paths]` cannot stand
+  in for them), and no two repositories may share either path.
+- Exactly one repository sets `primary = true`: the one a board opens on, and
+  the one commands run for from a directory outside every listed repository. A
+  lone repository is the primary without saying so.
+- A process picks its repository once at startup: `--repo <name>` (or
+  `$WT_REPO`), else the listed repository whose main clone, worktree root or
+  linked worktree holds the current directory, else the primary. A bare `wt`
+  opens the board on the primary whatever directory it is started in;
+  `wt --repo <name>` opens another repository's board. `--repo` goes before
+  the command (`wt --repo relay ls`). An unknown name is an error that lists the
+  names.
+- With `[repos]` present no `.wt.toml` is read and `$WT_REPO_CONFIG` is ignored,
+  so a repository's settings have one home. A shared `[paths]` table and a
+  shared `[tmux] socket` are ignored too: where a repository keeps its files
+  is never shared, so those go in its own table or take their defaults. wt carries the chosen name into
+  the processes it starts with `$WT_REPO`.
+- Each repository keeps its own engine, cache directory
+  (`~/.cache/wt/<repo-id>/`), tmux socket (`wt-<repo-id>`) and partition of the
+  state database, exactly as a repository with its own `.wt.toml` does. The
+  repository id still derives from the main clone's path, so moving a
+  repository's settings from `.wt.toml` into `[repos]` keeps its state. A
+  setup that had no `.wt.toml` at all (`[paths]` in the user config) kept its
+  state database, cache and tmux server in the common places
+  (`~/.cache/wt/wt.sqlite`, `~/.cache/wt/`, socket `wt`); listing it moves it
+  to the per-repository ones, so set `state_db`, `cache_db` and `[tmux] socket`
+  in its table to the old values to keep its state and sessions.
+- `wt init` in a repository appends its `[repos.<name>]` table to the user
+  config when that config already has `[repos]`, and writes no `.wt.toml`.
+
+An older wt build reads such a config as if `[repos]` were absent (it reports
+the section as unknown and loads the rest), so while sessions started by an
+older build still run, keep what they need where they look for it: `[paths]`
+at the top level or the repository's `.wt.toml`.
+
 The loader is fail-fast: it validates the merged result at startup and exits with **one aggregated error message** listing every missing or malformed field. Neither file is required on its own: required fields may come from either layer. With no `.wt.toml` from the current directory upward and no user config, the error says to run `wt init --prefix <your-branch-namespace>` inside the repository; when `[paths]` is missing and no `.wt.toml` was found, the error names both candidate homes: run `wt init` inside the repository, or keep `[paths]` in the user config as the fallback. There is no hot reload; edits require restarting `wt`.
 
 Only three fields are required in the merged result. Everything else has a generic default or is an optional integration that turns on when its section is present.

@@ -896,6 +896,11 @@ pub struct MaintenanceConfig {
 pub struct Config {
     /// Selected repository `.wt.toml`, when one was found.
     pub repository_config: Option<PathBuf>,
+    /// This repository's name under `[repos]`, when the user configuration
+    /// lists its repositories there.
+    pub repo_name: Option<String>,
+    /// Every repository `[repos]` lists, by name. Empty without `[repos]`.
+    pub repos: Vec<RepoEntry>,
     pub repo_id: String,
     pub repo_path: PathBuf,
     pub paths: PathsConfig,
@@ -935,4 +940,63 @@ pub struct Config {
     /// such as an automation whose trigger this build does not know, or a key
     /// no section reads.
     pub warnings: Vec<String>,
+}
+
+/// One repository the user configuration lists under `[repos]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoEntry {
+    pub name: String,
+    pub main_clone: PathBuf,
+    pub worktree_root: PathBuf,
+    /// The repository a board opens on, and the one whose manager session
+    /// the others report to.
+    pub primary: bool,
+}
+
+/// Names the repository a child process must load: `WT_REPO`.
+pub const REPO_ENV: &str = "WT_REPO";
+
+impl Config {
+    /// Whether this is the repository boards open on. True for a
+    /// configuration that lists no repositories.
+    pub fn is_primary(&self) -> bool {
+        self.repos
+            .iter()
+            .find(|repo| Some(&repo.name) == self.repo_name.as_ref())
+            .is_none_or(|repo| repo.primary)
+    }
+
+    /// The repository boards open on, when `[repos]` lists any.
+    pub fn primary_repo(&self) -> Option<&RepoEntry> {
+        self.repos.iter().find(|repo| repo.primary)
+    }
+
+    /// The listed repositories other than this one, by name.
+    pub fn other_repos(&self) -> impl Iterator<Item = &RepoEntry> {
+        self.repos
+            .iter()
+            .filter(|repo| Some(&repo.name) != self.repo_name.as_ref())
+    }
+
+    /// Whether this repository has a cache directory and tmux server of its
+    /// own: it has a repository file, or `[repos]` lists it.
+    pub fn own_namespace(&self) -> bool {
+        self.repository_config.is_some() || self.repo_name.is_some()
+    }
+
+    /// The environment that makes a child process load this repository's
+    /// configuration whatever its directory. Both are always set, so a
+    /// stale value a parent inherited never selects another repository.
+    pub fn selectors(&self) -> [(&'static str, String); 2] {
+        [
+            (
+                "WT_REPO_CONFIG",
+                self.repository_config
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            (REPO_ENV, self.repo_name.clone().unwrap_or_default()),
+        ]
+    }
 }

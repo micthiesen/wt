@@ -121,10 +121,12 @@ async fn enqueue(
     idle: Option<&[IdleMember]>,
 ) -> Result<UiReply> {
     let executable = std::env::current_exe().context("resolve wt executable for restack worker")?;
-    let mut config_selectors = std::collections::BTreeMap::new();
-    if let Some(path) = &context.config.repository_config {
-        config_selectors.insert("WT_REPO_CONFIG".into(), path.to_string_lossy().into_owned());
-    }
+    let config_selectors = context
+        .config
+        .selectors()
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
     let request = ActionRequest {
         action_key: key.to_owned(),
         slug: row.target.slug().to_owned(),

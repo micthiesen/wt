@@ -121,6 +121,26 @@ fn ownership_is_proven_by_arguments_log_and_selectors() {
             foreign(edit)
         );
     }
+    // The repository's settings moved from its own file into [repos]: the
+    // unit installed before that is still this repository's, and one that
+    // names another listed repository is not.
+    let mut listed = ours.clone();
+    listed.environment.remove("WT_REPO_CONFIG");
+    listed
+        .environment
+        .insert("WT_REPO".to_owned(), "app".to_owned());
+    let mut earlier = plist_json(&ours);
+    earlier["EnvironmentVariables"]["WT_REPO_CONFIG"] = "/home/a/src/repo/.wt.toml".into();
+    assert_eq!(plist_ownership(&earlier, &listed), Ownership::Owned);
+    assert_eq!(
+        plist_ownership(&plist_json(&listed), &listed),
+        Ownership::Owned
+    );
+    earlier["EnvironmentVariables"]["WT_REPO"] = "relay".into();
+    assert!(matches!(
+        plist_ownership(&earlier, &listed),
+        Ownership::Foreign(_)
+    ));
     for unreadable in [
         serde_json::json!({}),
         serde_json::json!({"Label": ours.name}),

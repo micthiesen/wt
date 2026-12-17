@@ -402,6 +402,7 @@ fn kept(name: &str) -> bool {
         "XDG_CONFIG_HOME",
         "WT_CONFIG",
         "WT_REPO_CONFIG",
+        wt_config::REPO_ENV,
         wt_launcher::INSTALL_ROOT_ENV,
     ];
     name.starts_with("XPC_") || NAMES.contains(&name)

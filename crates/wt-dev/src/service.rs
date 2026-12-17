@@ -53,7 +53,8 @@ pub struct DevServerConfig {
     pub settings: Settings,
     pub tmux: TmuxClient,
     pub executable: PathBuf,
-    pub config_selector: Option<PathBuf>,
+    /// Environment that selects the repository's configuration.
+    pub config_selectors: Vec<(String, String)>,
     pub home: PathBuf,
 }
 
@@ -442,8 +443,8 @@ impl DevServerService {
             format!("HOME={}", self.config.home.display()),
             "WT_AGENT=".to_owned(),
         ];
-        if let Some(config_selector) = &self.config.config_selector {
-            command.push(format!("WT_REPO_CONFIG={}", config_selector.display()));
+        for (name, value) in &self.config.config_selectors {
+            command.push(format!("{name}={value}"));
         }
         command.extend([
             self.config.executable.to_string_lossy().into_owned(),
@@ -1995,7 +1996,7 @@ mod tests {
                     wt_tmux::TmuxServer::named("wt-port-test-unused"),
                 ),
                 executable: PathBuf::from("wt"),
-                config_selector: None,
+                config_selectors: Vec::new(),
                 home: temp.path().to_path_buf(),
             },
             GitRepository::new(
@@ -2105,7 +2106,7 @@ mod tests {
                 },
                 tmux: tmux.clone(),
                 executable: supervisor,
-                config_selector: None,
+                config_selectors: Vec::new(),
                 home: temp.path().to_path_buf(),
             },
             GitRepository::new(
@@ -2663,7 +2664,7 @@ mod tests {
                 },
                 tmux: tmux.clone(),
                 executable: supervisor,
-                config_selector: None,
+                config_selectors: Vec::new(),
                 home: temp.path().to_path_buf(),
             },
             GitRepository::new(
