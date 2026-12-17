@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.80"
+date = "2026-12-17"
+title = "A repository that was down joins the board when it answers"
+highlights = [
+  "A listed repository that could not start is retried, and named in the header",
+  "wt service install covers every listed repository; doctor flags a gap",
+  "Closing a session on another repository's row reaches that repository",
+]
+
+[[release]]
 version = "0.2.79"
 date = "2026-12-17"
 title = "A listed repository can name the shared settings it inherits"
