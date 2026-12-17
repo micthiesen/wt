@@ -14,7 +14,9 @@
 //! from local state only, and still never blocks or fails. The other is a
 //! prompt submitted in a worktree with notes waiting (`F` on the board):
 //! that `UserPromptSubmit` returns the notes as additional context and
-//! then drops them from the worktree's inbox.
+//! then drops them from the worktree's inbox. And a prompt a person typed
+//! that carries a link a rule follows (`[automations.follow]`): the session
+//! follows it from then on, and is told so the same way.
 
 use std::{
     io::{Read, Write},
@@ -77,6 +79,28 @@ pub async fn run(args: &ClaudeHookArgs) -> anyhow::Result<i32> {
                 println!("{output}");
             }
         }
+        let emit = |output: &str| {
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "{output}");
+            let _ = stdout.flush();
+        };
+        // A hook answers once, so what the prompt made the session follow
+        // rides with its notes when it has both.
+        // Both reads share one wait, which ends before the hook's deadline:
+        // a follow that was recorded is always said.
+        let until = tokio::time::Instant::now() + HINT_WAIT;
+        let followed = match input.as_deref().and_then(|input| {
+            prompt_to_follow(Path::new(dir), input, wt_app_core::follows::session_owner())
+        }) {
+            Some((cwd, owner, prompt)) => {
+                tokio::time::timeout_at(until, follow_prompt(cwd, owner, prompt))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        let mut told = false;
         let markers = wt_harness::claude_hooks::note_markers_beside(Path::new(dir));
         if let Some(markers) = markers
             && let Some((cwd, slug)) = input
@@ -87,12 +111,22 @@ pub async fn run(args: &ClaudeHookArgs) -> anyhow::Result<i32> {
                 cwd,
                 ..LoadOptions::default()
             };
-            hand_over_notes(options, &markers, &slug, |output| {
-                let mut stdout = std::io::stdout().lock();
-                let _ = writeln!(stdout, "{output}");
-                let _ = stdout.flush();
-            })
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            hand_over_notes(
+                options,
+                &markers,
+                &slug,
+                followed.as_deref(),
+                left,
+                |output| {
+                    told = true;
+                    emit(output);
+                },
+            )
             .await;
+        }
+        if !told && let Some(followed) = followed {
+            emit(&prompt_context(&followed));
         }
     }
     Ok(0)
@@ -114,17 +148,95 @@ fn prompt_with_notes(markers: &Path, input: &[u8]) -> Option<(PathBuf, String)> 
     Some((PathBuf::from(cwd), slug))
 }
 
+fn prompt_context(context: &str) -> String {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": context,
+        }
+    })
+    .to_string()
+}
+
+/// The session's directory, the owner of its follows and the prompt, when
+/// `input` is a prompt a person typed, in a worktree's session or the
+/// manager's, that carries a link some rule follows. A prompt wt delivered
+/// (an automation's, another agent's message) follows nothing: its links
+/// are not the person's.
+fn prompt_to_follow(
+    state: &Path,
+    input: &[u8],
+    owner: Option<String>,
+) -> Option<(PathBuf, String, String)> {
+    let name = b"UserPromptSubmit";
+    if !input.windows(name.len()).any(|window| window == name) {
+        return None;
+    }
+    let links = wt_harness::claude_hooks::follow_links_beside(state);
+    if links.is_empty() {
+        return None;
+    }
+    let event: Value = serde_json::from_slice(input).ok()?;
+    if event["hook_event_name"] != "UserPromptSubmit" {
+        return None;
+    }
+    let prompt = event["prompt"].as_str()?;
+    if !links.iter().any(|link| prompt.contains(link.as_str())) {
+        return None;
+    }
+    let owner = owner?;
+    let sent = wt_harness::claude_hooks::sent_beside(state)?;
+    if wt_harness::claude_hooks::was_sent(&sent, prompt) {
+        return None;
+    }
+    let cwd = event["cwd"].as_str().filter(|cwd| !cwd.is_empty())?;
+    Some((PathBuf::from(cwd), owner, prompt.to_owned()))
+}
+
+/// Follow the prompt's links for `owner`, and return what to tell the
+/// session about the ones that are new.
+async fn follow_prompt(cwd: PathBuf, owner: String, prompt: String) -> Option<String> {
+    let options = LoadOptions {
+        cwd,
+        ..LoadOptions::default()
+    };
+    let config = tokio::task::spawn_blocking(move || Config::load(&options))
+        .await
+        .ok()?
+        .ok()?;
+    let config = Arc::new(config);
+    let now = wt_app_core::feeds::epoch_ms() as i64;
+    // A link to the place and not to a thing in it follows nothing: no
+    // database for that.
+    wt_app_core::follows::rules(&config)
+        .any(|(_, shape)| {
+            wt_core::follow::links_in(&prompt, &shape.link)
+                .into_iter()
+                .any(|link| {
+                    wt_core::follow::Follow::from_link(shape.shape(), link, &owner, now).is_some()
+                })
+        })
+        .then_some(())?;
+    let database = Database::open(&config).await.ok()?;
+    let followed =
+        wt_app_core::follows::follow_links(&config, &database, &owner, &prompt, now).await;
+    let _ = database.shutdown().await;
+    wt_app_core::follows::context_note(&followed.ok()?)
+}
+
 /// Hand `slug`'s waiting notes to the session whose prompt this is: `emit`
 /// takes the hook's reply carrying them as `additionalContext`, and only
 /// then are they dropped from the inbox, by name, so a note written
 /// meanwhile stays. A hook cut off between the two delivers them once
 /// more with the next prompt, which is better than never. Reading is
-/// bounded by [`HINT_WAIT`]; when it fails or runs out, nothing is said
+/// bounded by `wait`; when it fails or runs out, nothing is said
 /// and the notes wait for the next prompt.
 async fn hand_over_notes(
     options: LoadOptions,
     markers: &Path,
     slug: &str,
+    also: Option<&str>,
+    wait: Duration,
     emit: impl FnOnce(&str),
 ) {
     let read = async {
@@ -136,22 +248,19 @@ async fn hand_over_notes(
         let state = database.call(|store| Ok(store.read_wt_state()?)).await;
         Some((database, state.ok()?))
     };
-    let Some((database, state)) = tokio::time::timeout(HINT_WAIT, read).await.ok().flatten() else {
+    let Some((database, state)) = tokio::time::timeout(wait, read).await.ok().flatten() else {
         return;
     };
     let notes = wt_core::stored_notes(&state["slugs"][slug]);
     let mut left = 0;
     if !notes.is_empty() {
         let now = wt_app_core::feeds::epoch_ms() as i64;
-        emit(
-            &json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
-                    "additionalContext": wt_core::notes_context(&notes, now),
-                }
-            })
-            .to_string(),
-        );
+        let mut context = wt_core::notes_context(&notes, now);
+        if let Some(also) = also {
+            context.push_str("\n\n");
+            context.push_str(also);
+        }
+        emit(&prompt_context(&context));
         let ids: Vec<String> = notes.into_iter().map(|note| note.id).collect();
         let slug = slug.to_owned();
         left = database
@@ -509,9 +618,14 @@ mod tests {
         }
 
         let mut said = Vec::new();
-        hand_over_notes(options(), &markers, "one", |reply| {
-            said.push(reply.to_owned())
-        })
+        hand_over_notes(
+            options(),
+            &markers,
+            "one",
+            Some("wt now follows a link"),
+            HINT_WAIT,
+            |reply: &str| said.push(reply.to_owned()),
+        )
         .await;
         assert_eq!(said.len(), 1);
         let reply: Value = serde_json::from_str(&said[0]).unwrap();
@@ -527,6 +641,8 @@ mod tests {
             "{context}"
         );
         assert!(context.contains("second\n  line"), "{context}");
+        // What the same prompt made the session follow rides along.
+        assert!(context.ends_with("\n\nwt now follows a link"), "{context}");
         // Delivered: the inbox is empty and the next prompt loads nothing.
         let left = ctx
             .database
@@ -539,13 +655,63 @@ mod tests {
         // A listing with nothing behind it says nothing and is dropped.
         mark_notes_waiting(&markers, "one", &ctx.cwd).unwrap();
         let mut said = Vec::new();
-        hand_over_notes(options(), &markers, "one", |reply| {
-            said.push(reply.to_owned())
-        })
+        hand_over_notes(
+            options(),
+            &markers,
+            "one",
+            None,
+            HINT_WAIT,
+            |reply: &str| said.push(reply.to_owned()),
+        )
         .await;
         assert!(said.is_empty());
         assert_eq!(prompt_with_notes(&markers, &prompt), None);
         fixture.close().await.unwrap();
+    }
+
+    #[test]
+    fn only_a_typed_prompt_with_a_followed_link_in_an_owning_session_follows() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let state = wt_harness::claude_hooks::hook_state_dir(&cache);
+        let link = "https://app.example.com/chats";
+        let prompt = format!("thoughts? {link}?channel=c&thread=t1");
+        let event = |name: &str, prompt: &str| {
+            serde_json::to_vec(&json!({"hook_event_name": name, "cwd": "/w/one", "prompt": prompt}))
+                .unwrap()
+        };
+        let typed = event("UserPromptSubmit", &prompt);
+        let owner = || Some("one".to_owned());
+        // No rule follows links: a prompt costs one missing file.
+        assert_eq!(prompt_to_follow(&state, &typed, owner()), None);
+        wt_harness::claude_hooks::list_follow_links(&cache, &[link.to_owned()]).unwrap();
+        assert_eq!(
+            prompt_to_follow(&state, &typed, owner()),
+            Some((PathBuf::from("/w/one"), "one".to_owned(), prompt.clone()))
+        );
+        // A session that owns no follows, another event, a prompt without
+        // the link.
+        assert_eq!(prompt_to_follow(&state, &typed, None), None);
+        assert_eq!(
+            prompt_to_follow(&state, &event("Stop", &prompt), owner()),
+            None
+        );
+        assert_eq!(
+            prompt_to_follow(
+                &state,
+                &event("UserPromptSubmit", "UserPromptSubmit go"),
+                owner()
+            ),
+            None
+        );
+        // The same text delivered by wt is not the person's.
+        wt_harness::claude_hooks::mark_sent(&wt_harness::claude_hooks::sent_dir(&cache), &prompt);
+        assert_eq!(prompt_to_follow(&state, &typed, owner()), None);
+        let reply: Value = serde_json::from_str(&prompt_context("wt now follows x")).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["additionalContext"],
+            "wt now follows x"
+        );
     }
 
     #[test]

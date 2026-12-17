@@ -1358,10 +1358,11 @@ fn evaluate_stage(rule: &AutomationDef, context: &AutomationEvalContext) -> Opti
 pub const MCP_EVENTS_PER_PROMPT: usize = 20;
 
 /// An event about an artifact a live worktree recorded as its guide goes to
-/// that worktree; it waits while the worktree is paused, being removed or
-/// busy, and the events of one rule that wait for one worktree share a fire,
-/// so a burst costs its session one turn. Any other event goes to the
-/// manager, one fire each.
+/// that worktree, and so does one a worktree's session follows
+/// (`[automations.follow]`); it waits while the worktree is paused, being
+/// removed or busy, and the events of one rule that wait for one worktree
+/// share a fire, so a burst costs its session one turn. Any other event
+/// goes to the manager, one fire each.
 fn evaluate_mcp(
     rule: &AutomationDef,
     rows: &[AutomationRow],
@@ -1373,7 +1374,11 @@ fn evaluate_mcp(
         .iter()
         .filter(|event| event.rule == rule.id)
     {
-        let owner = guide_owner(&event.data, &event.server_url, &context.guides);
+        let owner = match event.follower.as_deref() {
+            Some(wt_core::follow::MANAGER_OWNER) => None,
+            Some(follower) => Some(follower),
+            None => guide_owner(&event.data, &event.server_url, &context.guides),
+        };
         let slug = match owner {
             Some(slug) => match rows.iter().find(|row| row.slug == slug) {
                 Some(row) if eligible(row, context) => slug.to_owned(),
@@ -1395,7 +1400,9 @@ fn evaluate_mcp(
         if let Some(by) = text("by") {
             detail.push_str(&format!(" by {by}"));
         }
-        if slug != FLEET_SLUG
+        // The manager takes its events one at a time, except the ones it
+        // follows: a thread's burst is one thing to read.
+        if (slug != FLEET_SLUG || event.follower.is_some())
             && let Some(fire) = fires.iter_mut().rev().find(|fire: &&mut AutomationFire| {
                 fire.slug == slug && fire.fire_keys.len() < MCP_EVENTS_PER_PROMPT
             })
@@ -1533,6 +1540,12 @@ pub fn pending_mcp_events(
                 name: name.to_owned(),
                 timestamp: event["timestamp"].as_str().unwrap_or_default().to_owned(),
                 data: event["data"].clone(),
+                // Only wt writes this, and only for a rule that follows.
+                follower: rule
+                    .follow
+                    .as_ref()
+                    .and_then(|_| event["follower"].as_str())
+                    .map(str::to_owned),
             });
         }
     }
@@ -3021,6 +3034,76 @@ mod tests {
             .arguments
             .insert("artifact".into(), serde_json::json!("a9ib"));
         assert!(crate::pending_mcp_events(&[edited], &servers, &state).is_empty());
+    }
+
+    #[test]
+    fn a_followed_event_goes_to_the_session_that_follows_it() {
+        assert_eq!(FLEET_SLUG, wt_core::follow::MANAGER_OWNER);
+        let rule = AutomationDef {
+            id: "threads".into(),
+            on: AutomationTrigger::McpEvent,
+            run: "thread-activity".into(),
+            server: Some("chat".into()),
+            event: Some("chat.activity".into()),
+            follow: Some(wt_config::McpFollow::default()),
+            ..AutomationDef::default()
+        };
+        // The delivery loop keeps one copy of an event per follower.
+        let copy = |id: &str, follower: &str| serde_json::json!({"eventId": format!("{id}@{follower}"), "name": "chat.activity", "follower": follower, "data": {"parentMessageId": "t1"}});
+        let state = serde_json::json!({"mcpEvents": {"threads": {
+            "subscription": crate::mcp_subscription(&rule),
+            "pending": [
+                copy("m1", "feature-1"),
+                copy("m1", FLEET_SLUG),
+                copy("m2", "feature-1"),
+                copy("m2", "gone"),
+                copy("m2", FLEET_SLUG),
+            ]
+        }}});
+        let mut context = AutomationEvalContext {
+            mcp_events: crate::pending_mcp_events(
+                std::slice::from_ref(&rule),
+                &BTreeMap::new(),
+                &state,
+            ),
+            // A guide never claims a followed event.
+            guides: vec![GuideOwner {
+                slug: "feature-2".into(),
+                url: "https://chat.example.com/a/t1".into(),
+            }],
+            ..AutomationEvalContext::default()
+        };
+        let fires = evaluate(std::slice::from_ref(&rule), &[row()], &context);
+        let routed = fires
+            .iter()
+            .map(|fire| (fire.slug.as_str(), fire.fire_keys.clone()))
+            .collect::<Vec<_>>();
+        // Each follower's two share a prompt, the manager's too; a follower
+        // with no row waits.
+        assert_eq!(
+            routed,
+            [
+                (
+                    "feature-1",
+                    vec![
+                        "threads:mcp:m1@feature-1".to_owned(),
+                        "threads:mcp:m2@feature-1".to_owned()
+                    ]
+                ),
+                (
+                    FLEET_SLUG,
+                    vec![
+                        format!("threads:mcp:m1@{FLEET_SLUG}"),
+                        format!("threads:mcp:m2@{FLEET_SLUG}")
+                    ]
+                ),
+            ]
+        );
+        // A paused follower holds its copies; nobody else gets them.
+        context.pauses.slugs.insert("feature-1".into());
+        let fires = evaluate(std::slice::from_ref(&rule), &[row()], &context);
+        assert_eq!(fires.len(), 1);
+        assert_eq!(fires[0].slug, FLEET_SLUG);
     }
 
     #[test]

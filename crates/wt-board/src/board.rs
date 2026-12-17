@@ -1506,6 +1506,10 @@ pub struct BoardRow {
     /// The change guide the worktree's agent recorded with `wt guide`.
     #[serde(default)]
     pub guide: Option<GuideView>,
+    /// What the worktree's session follows (`wt follow`), one line each:
+    /// its name, or its address until an event names it, and its rule.
+    #[serde(default)]
+    pub follows: Vec<String>,
     /// The verification provider's page for the row's merged pull request,
     /// where the provider gives one.
     #[serde(default)]

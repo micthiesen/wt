@@ -98,6 +98,31 @@ run    = "answer-guide"
   exclude   = { senderId = "u_bot" }
   ```
 
+- **Following a link.** <a id="following-a-link"></a>A rule with an `[automations.follow]` table subscribes to nothing by itself. It delivers events about links that sessions *follow*, each to the session that follows it, and every follow of the rule shares the rule's one subscription, so any number of followed threads cost one stream.
+
+  ```toml
+  [[automations]]
+  id        = "threads"
+  on        = "mcp.event"
+  server    = "chat"
+  event     = "chat.activity"
+  run       = "thread-activity"            # a prompt action, target = "session"
+  arguments = { kinds = ["message", "thread_reply"] }
+
+  [automations.follow]
+  link      = "https://chat.example.com/chats"
+  keys      = { thread = ["thread", "message"] }
+  arguments = { channel_ids = ["{{channel}}"], conversation_ids = ["{{conversation}}"] }
+  where     = { parentMessageId = "{{thread}}" }
+  label     = "chatName"
+  note      = "Read the whole thread before you answer."
+  ```
+
+  - **What a follow is.** A link that starts with `link`, read through the table: `{{name}}` is the link's query parameter `name`, or the first present of the parameters `keys` lists for it (above, a link to a reply names its thread in `thread`, and a link to a top-level message is the thread itself). `where` says which events are about it, by a field of the event's `data`; a link that lacks a part `where` needs is not followed. `arguments` is what the follow adds to the subscription: each value joins the rule's list of that name, and one whose parameter the link lacks is left out. A parameter's value is used only when it is letters, digits and `-._~`.
+  - **Who follows.** A person's prompt in a worktree's or the manager's Claude Code session that carries such a link makes that session follow it, with nothing to run: the session is told so, and the table's `note`, with that prompt. A prompt wt delivered, such as an automation's or another agent's message, follows nothing. `wt follow <link>` does the same from any harness, `wt follow` lists, and `wt follow --rm` ends one. A worktree's pane shows what it follows on a `follows` row, named by the `label` field of the last event.
+  - **Delivery.** An event that matches a follow is recorded once for each session following it (its id gains `@<owner>`) and fires for that session as any owned event does: waiting while it is busy or paused, and the events one session is waiting for share a prompt, the manager's too. An event in the subscription that nobody follows is dropped as a filtered one is, counted under `nobody follows it`. The rule's own `where` and `exclude` apply first.
+  - **One subscription that changes.** The server is asked for the rule's `arguments` plus what every follow adds. When that changes, wt closes the stream and opens it again from the same cursor, so nothing between the two is lost; a follow that adds nothing new (a second thread in a channel already watched, a second session on the same thread) changes nothing. While nothing is followed the rule asks the server nothing, holds no stream and drops its cursor, and `wt doctor` shows it `idle` (it still counts as one of the server's `max_streams` rules); the next follow starts from then. Nothing before a follow is replayed: the session reads what is already there itself.
+  - **How it ends.** What was still waiting to be delivered for a follow goes with it. A follow ends when it has had no event and no new mention for `quiet_days` (3 by default; the activity feed says so), with `wt follow --rm`, or with its worktree.
 - **Credentials.** `token_command` prints the bearer token, typically from the macOS Keychain. Its output is never logged, stored or shown in an error, and it is fetched again once when the server answers 401. wt has no credential store of its own and cannot borrow a harness's or gateway's MCP login, so the token is one the server issues for headless clients (an artifacts.boo agent token from the workspace's settings). A server that answers 401 to a token fetched afresh, or a `token_command` that exits 77 or names an OAuth refusal (`invalid_grant`, `invalid_token`, `invalid_client`, `unauthorized_client`) on stderr, is a [refused credential](#refused-credentials): every rule on that server waits, and the server gets one attention line rather than one per rule and request. Any other `token_command` failure, a 403 and a 401 with no `token_command` are reported and backed off as before.
 
 ## Watches

@@ -325,7 +325,9 @@ merge-base, last commit and creation ages, upstream counts in parentheses, base
 counts in brackets). The git row's counts are body text, never the status
 yellow or red, and leave out a zero side (`+12`, not `+12 −0`); a row with no
 commits ahead of its base shows no `committed` age, because its last commit
-is the base's. The pane no longer shows a `path` row: the id is ignored
+is the base's. A worktree whose session follows links
+([`wt follow`](automations.md#following-a-link)) has a `follows` row for as
+long as it does, one line a link, whatever `[ui].rows` lists. The pane no longer shows a `path` row: the id is ignored
 where it is still listed, as unknown group names are. On narrow panes the `pr` and `git` rows drop their least important
 parts first. When GitHub removed the pull request from the merge queue after
 wt armed it and nothing holds the merge, the `pr` row says `removed from the

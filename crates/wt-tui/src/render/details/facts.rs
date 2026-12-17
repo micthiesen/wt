@@ -203,6 +203,11 @@ fn definition(
         "issue" => vec![issue_value(row)],
         "dev" => vec![dev_value(row)],
         "guide" => vec![guide_value(row)],
+        "follows" => group
+            .lines
+            .iter()
+            .map(|line| glyph_text(glyphs::PLUG, line, theme::FG))
+            .collect(),
         "pr" => pr_value(row, policy, value_width),
         "claude" => session_values(row, policy, full_permissions),
         "git" => vec![git_value(row, value_width, now)],

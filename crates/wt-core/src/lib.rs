@@ -5,6 +5,7 @@ pub mod cleanup_review;
 pub mod compact_close;
 mod domain;
 pub mod feed;
+pub mod follow;
 mod fork_base;
 mod harness;
 mod merge_arm;

@@ -16,6 +16,7 @@ pub mod dev;
 pub mod display_time;
 pub mod editor;
 pub mod feeds;
+pub mod follows;
 pub mod harness;
 pub mod host_errors;
 pub mod host_routing;

@@ -324,6 +324,66 @@ pub struct AutomationDef {
     /// `data` before it is recorded.
     #[serde(skip_serializing_if = "McpEventFilter::is_empty")]
     pub filter: McpEventFilter,
+    /// `mcp.event`: the rule delivers only events about links sessions
+    /// follow, to the session that follows each.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<McpFollow>,
+}
+
+/// An `mcp.event` rule's `[automations.follow]` table: how a link a
+/// session was given becomes a [`wt_core::follow::Follow`] of this rule.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpFollow {
+    /// A link that starts with this is one the rule follows.
+    pub link: String,
+    /// A template name to the link's query parameters that may hold it,
+    /// tried in order; a name not listed is the parameter of that name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, Vec<String>>,
+    /// What each follow adds to the subscription's list arguments.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub arguments: BTreeMap<String, Vec<String>>,
+    /// A field of an event's `data` to the value a followed link gives it.
+    #[serde(rename = "where")]
+    pub require: BTreeMap<String, String>,
+    /// A follow ends after this long with no event and no new mention.
+    pub quiet_days: f64,
+    /// Said to the session with the news that it follows the link.
+    pub note: Option<String>,
+    /// The field of an event's `data` that names what is followed.
+    pub label: Option<String>,
+}
+
+impl McpFollow {
+    pub const QUIET_DAYS: f64 = 3.0;
+
+    pub fn shape(&self) -> wt_core::follow::FollowShape<'_> {
+        wt_core::follow::FollowShape {
+            link: &self.link,
+            keys: &self.keys,
+            arguments: &self.arguments,
+            require: &self.require,
+        }
+    }
+
+    pub fn quiet_ms(&self) -> i64 {
+        (self.quiet_days * 86_400_000.0) as i64
+    }
+}
+
+impl Default for McpFollow {
+    fn default() -> Self {
+        Self {
+            link: String::new(),
+            keys: BTreeMap::new(),
+            arguments: BTreeMap::new(),
+            require: BTreeMap::new(),
+            quiet_days: Self::QUIET_DAYS,
+            note: None,
+            label: None,
+        }
+    }
 }
 
 /// An `mcp.event` rule's `where` and `exclude` tables: a dotted path into
@@ -361,6 +421,7 @@ impl Default for AutomationDef {
             event: None,
             arguments: BTreeMap::new(),
             filter: McpEventFilter::default(),
+            follow: None,
         }
     }
 }

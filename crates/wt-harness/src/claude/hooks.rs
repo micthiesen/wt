@@ -94,6 +94,88 @@ pub fn relist_notes_waiting(dir: &Path, slug: &str, listing: &str) -> std::io::R
     write_atomic(&note_marker(dir, slug), listing.as_bytes())
 }
 
+/// How long a text wt delivered is remembered as wt's: a prompt queues
+/// behind a running turn before its `UserPromptSubmit`.
+const SENT_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Where the texts wt delivers to sessions are listed, by digest, so the
+/// hook command can tell a prompt a person typed from one wt sent.
+pub fn sent_dir(cache_dir: &Path) -> PathBuf {
+    hook_dir(cache_dir).join("sent")
+}
+
+/// [`sent_dir`], from the snapshot directory the recorder is given.
+pub fn sent_beside(state: &Path) -> Option<PathBuf> {
+    Some(state.parent()?.join("sent"))
+}
+
+/// List `text` as about to be delivered by wt. Best-effort: a text not
+/// listed reads as a person's.
+pub fn mark_sent(dir: &Path, text: &str) {
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > SENT_KEPT);
+        if old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let _ = fs::write(dir.join(wt_core::follow::prompt_digest(text)), b"");
+}
+
+/// Whether wt listed `text` as its own delivery.
+pub fn was_sent(dir: &Path, text: &str) -> bool {
+    fs::metadata(dir.join(wt_core::follow::prompt_digest(text)))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age <= SENT_KEPT)
+}
+
+fn follow_links_file(hooks: &Path) -> PathBuf {
+    hooks.join("follow-links")
+}
+
+/// List the link prefixes sessions may follow (`[automations.follow] link`),
+/// one a line, so the hook command reads one small file per prompt and
+/// loads configuration only for a prompt that carries such a link.
+pub fn list_follow_links(cache_dir: &Path, links: &[String]) -> std::io::Result<()> {
+    let file = follow_links_file(&hook_dir(cache_dir));
+    if links.is_empty() {
+        return match fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    }
+    let body = links.join("\n") + "\n";
+    if fs::read_to_string(&file).ok().as_deref() == Some(body.as_str()) {
+        return Ok(());
+    }
+    fs::create_dir_all(hook_dir(cache_dir))?;
+    write_atomic(&file, body.as_bytes())
+}
+
+/// The listed link prefixes, from the snapshot directory the recorder is
+/// given.
+pub fn follow_links_beside(state: &Path) -> Vec<String> {
+    state
+        .parent()
+        .and_then(|hooks| fs::read_to_string(follow_links_file(hooks)).ok())
+        .map(|body| {
+            body.lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The slug of the worktree `cwd` is in, when that worktree is listed as
 /// having notes waiting: the innermost one when checkouts nest.
 pub fn notes_waiting_at(dir: &Path, cwd: &Path) -> Option<String> {
@@ -1523,6 +1605,31 @@ mod tests {
             hook_executable(Some(&launcher), Some(versioned)),
             Some(launcher)
         );
+    }
+
+    #[test]
+    fn a_delivered_text_and_the_followed_links_are_found_from_the_snapshot_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let state = hook_state_dir(&cache);
+        let sent = sent_beside(&state).unwrap();
+        assert_eq!(sent, sent_dir(&cache));
+        assert!(!was_sent(&sent, "look at this"));
+        mark_sent(&sent, "look at\n  this");
+        assert!(was_sent(&sent, "look at this"));
+        assert!(!was_sent(&sent, "look at that"));
+
+        assert!(follow_links_beside(&state).is_empty());
+        let links = [
+            "https://a.example/chats".to_owned(),
+            "https://b.example/t".to_owned(),
+        ];
+        list_follow_links(&cache, &links).unwrap();
+        list_follow_links(&cache, &links).unwrap();
+        assert_eq!(follow_links_beside(&state), links);
+        list_follow_links(&cache, &[]).unwrap();
+        list_follow_links(&cache, &[]).unwrap();
+        assert!(follow_links_beside(&state).is_empty());
     }
 
     #[test]

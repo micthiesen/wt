@@ -1040,6 +1040,94 @@ fn from_raw_selects_the_same_repository_identity_as_load_in_a_worktree_copy() {
 }
 
 #[test]
+fn a_follow_table_reads_its_link_shape_and_refuses_one_that_cannot_match() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let rule = |on: &str, extra: &str| {
+        let mut text = minimal_config(root.path());
+        text.push_str("\n[mcp_servers.chat]\nurl='https://example.com/mcp'\n");
+        text.push_str(&format!(
+            "[[automations]]\nid='threads'\non='{on}'\nrun='builtin:notify'\n{extra}\n"
+        ));
+        Config::from_raw(toml_value(&text), &options(root.path(), &home, &[]))
+    };
+    let mcp = "server='chat'\nevent='chat.activity'\narguments = { kinds = ['thread_reply'], channel_ids = ['c0'] }\n";
+    let config = rule(
+        "mcp.event",
+        &format!("{mcp}[automations.follow]\nlink = 'https://app.example.com/chats'\nkeys = {{ thread = ['thread', 'message'], channel = 'channel' }}\narguments = {{ channel_ids = ['{{{{channel}}}}'], conversation_ids = '{{{{conversation}}}}' }}\nwhere = {{ parentMessageId = '{{{{thread}}}}' }}\nnote = ' Read it all. '\nlabel = 'chatName'"),
+    )
+    .unwrap();
+    let follow = config.automations[0].follow.as_ref().unwrap();
+    assert_eq!(follow.link, "https://app.example.com/chats");
+    assert_eq!(follow.keys["thread"], ["thread", "message"]);
+    assert_eq!(follow.keys["channel"], ["channel"]);
+    assert_eq!(follow.arguments["conversation_ids"], ["{{conversation}}"]);
+    assert_eq!(follow.require["parentMessageId"], "{{thread}}");
+    assert_eq!(follow.quiet_days, 3.0);
+    assert_eq!(follow.note.as_deref(), Some("Read it all."));
+    assert_eq!(follow.label.as_deref(), Some("chatName"));
+    let made = wt_core::follow::Follow::from_link(
+        follow.shape(),
+        "https://app.example.com/chats?channel=c1&message=m1",
+        "one",
+        0,
+    )
+    .unwrap();
+    assert_eq!(made.require["parentMessageId"], "m1");
+
+    let link = "link = 'https://app.example.com/chats'\n";
+    let wanted = "where = { parentMessageId = '{{thread}}' }\n";
+    for (on, extra, want) in [
+        (
+            "pr.conflict",
+            format!("[automations.follow]\n{link}{wanted}"),
+            "follow only applies to on = \"mcp.event\"",
+        ),
+        (
+            "mcp.event",
+            format!("{mcp}[automations.follow]\nlink = 'app.example.com'\n{wanted}"),
+            "follow.link must be the http(s) address",
+        ),
+        (
+            "mcp.event",
+            format!("{mcp}[automations.follow]\n{link}"),
+            "follow.where is required",
+        ),
+        (
+            "mcp.event",
+            format!("{mcp}[automations.follow]\n{link}where = {{ kind = 'thread_reply' }}"),
+            "follow.where.kind must name a part of the link",
+        ),
+        (
+            "mcp.event",
+            format!("{mcp}[automations.follow]\n{link}{wanted}arguments = {{ kinds = 3 }}"),
+            "follow.arguments.kinds must be a string or a list of strings",
+        ),
+        (
+            "mcp.event",
+            format!(
+                "server='chat'\nevent='chat.activity'\narguments = {{ mentions = true }}\n[automations.follow]\n{link}{wanted}arguments = {{ mentions = 'x' }}"
+            ),
+            "the rule's arguments.mentions is not one",
+        ),
+        (
+            "mcp.event",
+            format!("{mcp}[automations.follow]\n{link}{wanted}quiet_days = 0"),
+            "follow.quiet_days must be more than 0",
+        ),
+        (
+            "mcp.event",
+            format!("{mcp}[automations.follow]\n{link}{wanted}linc = 'x'"),
+            "unknown field `linc`",
+        ),
+    ] {
+        let error = rule(on, &extra).unwrap_err().to_string();
+        assert!(error.contains(want), "{extra}: {error}");
+    }
+}
+
+#[test]
 fn mcp_event_filters_read_scalars_and_lists_and_refuse_anything_else() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");

@@ -77,6 +77,9 @@ struct Timing {
     heartbeat: Duration,
     /// A stream due again this soon is waited for rather than polled around.
     stream_soon: Duration,
+    /// How often a rule that follows links looks for the nudge that its
+    /// follows changed: one `stat`.
+    follows_glance: Duration,
 }
 
 impl Timing {
@@ -90,6 +93,7 @@ impl Timing {
         open_timeout: Duration::from_secs(30),
         heartbeat: Duration::from_secs(30),
         stream_soon: Duration::from_secs(5),
+        follows_glance: Duration::from_secs(1),
     };
 }
 
@@ -106,6 +110,15 @@ pub fn start(
         .iter()
         .filter(|rule| rule.on == AutomationTrigger::McpEvent)
         .collect::<Vec<_>>();
+    // What a prompt must carry for the hook command to look further.
+    let links = wt_app_core::follows::rules(&ctx.config)
+        .map(|(_, follow)| follow.link.clone())
+        .collect::<Vec<_>>();
+    if let Err(error) =
+        wt_harness::claude_hooks::list_follow_links(&ctx.config.paths.cache_root, &links)
+    {
+        tracing::warn!(%error, "cannot list the links sessions follow; a prompt will not follow one by itself");
+    }
     if rules.is_empty() {
         return;
     }
@@ -244,6 +257,9 @@ enum StreamEnd {
         code: i64,
         message: String,
     },
+    /// What the rule's sessions follow changed, so its arguments did: open
+    /// again at once, from the cursor.
+    Changed,
     Cancelled,
 }
 
@@ -268,6 +284,30 @@ struct Poller {
     /// changes, in either mode.
     reported: Option<String>,
     stream: StreamHealth,
+    /// The rule as the server is asked: its arguments with what its follows
+    /// add. The rule itself for one that follows nothing.
+    wire: AutomationDef,
+    follows: Followed,
+}
+
+/// How often the follows are read again with no nudge: a follow ends by
+/// going quiet, which nothing announces.
+const FOLLOWS_REREAD: Duration = Duration::from_secs(60);
+const NOT_FOLLOWED: &str = "nobody follows it";
+
+/// What a rule's sessions follow, as last read from wt state.
+#[derive(Default)]
+struct Followed {
+    list: Vec<wt_core::follow::Follow>,
+    read_at: Option<Instant>,
+    /// The nudge file's time when the list was read.
+    stamp: Option<std::time::SystemTime>,
+    /// The cursor was dropped while nothing was followed.
+    cursor_dropped: bool,
+    /// When the nudge file is next looked at. Kept here because the wait
+    /// is dropped and started again on every stream message: a clock that
+    /// restarted with it would never ring on a busy stream.
+    glance_at: Option<Instant>,
 }
 
 impl Poller {
@@ -292,9 +332,137 @@ impl Poller {
                 refused_told: false,
             },
             timing,
+            wire: rule.clone(),
             rule,
             reported: None,
+            follows: Followed::default(),
         })
+    }
+
+    fn follow_stamp(&self) -> Option<std::time::SystemTime> {
+        std::fs::metadata(wt_app_core::follows::stamp_path(&self.ctx.config))
+            .and_then(|meta| meta.modified())
+            .ok()
+    }
+
+    /// Read what the rule's sessions follow, ending the follows that went
+    /// quiet. Returns whether what the server is asked changed.
+    async fn read_follows(&mut self) -> Result<bool> {
+        let Some(shape) = self.rule.follow.clone() else {
+            return Ok(false);
+        };
+        let stamp = self.follow_stamp();
+        let rule = self.rule.id.clone();
+        let now = now_ms();
+        let (follows, ended) = self
+            .ctx
+            .database
+            .call(move |store| {
+                let quiet = shape.quiet_ms();
+                let ended =
+                    store.remove_mcp_follows(&rule, |follow| follow.quiet_since(now, quiet))?;
+                let state = store.read_wt_state()?;
+                let follows = wt_core::follow::stored_follows(&state, &rule);
+                store.drop_unfollowed_mcp_events(&rule, &follows)?;
+                Ok((follows, ended))
+            })
+            .await
+            .context("read the followed links")?;
+        for follow in &ended {
+            let owner = wt_app_core::follows::owner_name(&follow.owner);
+            let quiet = wt_app_core::follows::quiet_words(
+                self.rule
+                    .follow
+                    .as_ref()
+                    .map_or(0.0, |follow| follow.quiet_days),
+            );
+            tracing::info!(
+                event_channel = "activity",
+                event_source = %follow.owner,
+                event_text = %format!(
+                    "stopped following {} for {owner}: quiet for {quiet}",
+                    wt_core::sanitize_terminal_text(
+                        follow.label.as_deref().unwrap_or(&follow.url)
+                    )
+                ),
+                rule = %self.rule.id,
+                "a followed link went quiet"
+            );
+        }
+        let arguments = wt_core::follow::merged_arguments(&self.rule.arguments, &follows);
+        let changed =
+            arguments != self.wire.arguments || follows.is_empty() != self.follows.list.is_empty();
+        self.wire.arguments = arguments;
+        self.follows.list = follows;
+        self.follows.read_at = Some(Instant::now());
+        self.follows.stamp = stamp;
+        Ok(changed)
+    }
+
+    /// Resolves once what the server is asked has changed: checked when a
+    /// follow is added or ended (the nudge file) and every minute. Never,
+    /// for a rule that follows nothing.
+    async fn follows_changed(&mut self) {
+        if self.rule.follow.is_none() {
+            return std::future::pending().await;
+        }
+        loop {
+            let at = *self
+                .follows
+                .glance_at
+                .get_or_insert_with(|| Instant::now() + self.timing.follows_glance);
+            tokio::time::sleep_until(at.into()).await;
+            self.follows.glance_at = None;
+            let due = self
+                .follows
+                .read_at
+                .is_none_or(|at| at.elapsed() >= FOLLOWS_REREAD)
+                || self.follow_stamp() != self.follows.stamp;
+            if due {
+                match self.read_follows().await {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(rule = %self.rule.id, error = %format!("{error:#}"), "cannot read the followed links");
+                        self.follows.read_at = Some(Instant::now());
+                    }
+                }
+            }
+        }
+    }
+
+    /// With nothing followed the rule asks the server nothing, and what it
+    /// follows next starts from then, not from an old cursor.
+    async fn rest_unfollowed(&mut self) {
+        self.board.update(&self.rule.id, |entry| {
+            entry.mode = "idle".into();
+            entry.reason = Some("no session follows a link".into());
+            entry.down_since_ms = None;
+        });
+        if !std::mem::replace(&mut self.follows.cursor_dropped, true) {
+            let rule = self.rule.id.clone();
+            let subscription = wt_automations::mcp_subscription(&self.rule);
+            let day = time::OffsetDateTime::now_utc().date().to_string();
+            let dropped = self
+                .ctx
+                .database
+                .call(move |store| {
+                    Ok(store.record_mcp_poll(
+                        &rule,
+                        &subscription,
+                        None,
+                        &[],
+                        &BTreeMap::new(),
+                        &day,
+                        now_ms(),
+                    )?)
+                })
+                .await;
+            if let Err(error) = dropped {
+                tracing::warn!(rule = %self.rule.id, error = %format!("{error:#}"), "cannot drop the cursor of a rule that follows nothing");
+                self.follows.cursor_dropped = false;
+            }
+        }
     }
 
     async fn run(mut self, token: tokio_util::sync::CancellationToken) {
@@ -316,6 +484,39 @@ impl Poller {
         loop {
             if token.is_cancelled() {
                 return;
+            }
+            if self.rule.follow.is_some() {
+                // Unread is not empty: only a list that was read may rest
+                // the rule and drop its cursor.
+                if self.follows.read_at.is_none()
+                    && let Err(error) = self.read_follows().await
+                {
+                    self.report(format!("{error:#}"));
+                    tokio::select! {
+                        _ = token.cancelled() => return,
+                        _ = tokio::time::sleep(self.timing.poll_retry) => {}
+                    }
+                    continue;
+                }
+                if self.follows.list.is_empty() {
+                    self.rest_unfollowed().await;
+                    tokio::select! {
+                        _ = token.cancelled() => return,
+                        _ = self.follows_changed() => {}
+                    }
+                    continue;
+                }
+                self.follows.cursor_dropped = false;
+                let reason = match &plan {
+                    Some(Plan::Poll(reason)) => reason.clone(),
+                    _ => "opening the stream".into(),
+                };
+                self.board.update(&self.rule.id, |entry| {
+                    if entry.mode == "idle" {
+                        entry.mode = "poll".into();
+                        entry.reason = Some(reason);
+                    }
+                });
             }
             if let Some(wait) = self.credential_held() {
                 self.board.update(&self.rule.id, |entry| {
@@ -395,6 +596,7 @@ impl Poller {
             tokio::select! {
                 _ = token.cancelled() => return,
                 _ = tokio::time::sleep(wait) => {}
+                _ = self.follows_changed() => {}
             }
         }
     }
@@ -470,6 +672,10 @@ impl Poller {
         let now = Instant::now();
         match end {
             StreamEnd::Cancelled => None,
+            StreamEnd::Changed => {
+                self.stream.next_at = None;
+                None
+            }
             // The server's own close is routine (Acme ends every stream
             // after 15 minutes): no notice, and back at once.
             StreamEnd::Closed { healthy: true } => {
@@ -611,7 +817,7 @@ impl Poller {
             _ = token.cancelled() => return StreamEnd::Cancelled,
             opened = tokio::time::timeout(
                 self.timing.open_timeout,
-                self.client.open_stream(&self.ctx, &self.rule, cursor.clone(), token),
+                self.client.open_stream(&self.ctx, &self.wire, cursor.clone(), token),
             ) => opened,
         };
         let (mut reader, id) = match opened {
@@ -644,6 +850,7 @@ impl Poller {
             let next = tokio::select! {
                 _ = token.cancelled() => return StreamEnd::Cancelled,
                 next = tokio::time::timeout(silence, reader.next()) => next,
+                _ = self.follows_changed() => return StreamEnd::Changed,
             };
             if !healthy && active_at.is_some_and(|at| at.elapsed() >= self.timing.healthy_after) {
                 healthy = true;
@@ -806,7 +1013,7 @@ impl Poller {
             let first_sight = cursor.is_none();
             let result = self
                 .client
-                .poll(&self.ctx, &self.rule, cursor.clone(), token)
+                .poll(&self.ctx, &self.wire, cursor.clone(), token)
                 .await?;
             let poll = PollResult::parse(&result)?;
             if poll.malformed > 0 {
@@ -844,19 +1051,57 @@ impl Poller {
 
     /// Store a new cursor and the events that came with it, in one write:
     /// the one path a poll result and a streamed event both take.
-    async fn record(&self, subscription: &str, cursor: &str, events: Vec<Value>) -> Result<()> {
+    async fn record(&mut self, subscription: &str, cursor: &str, events: Vec<Value>) -> Result<()> {
         let received = now_ms();
         let arrived = !events.is_empty();
         let mut filtered = std::collections::BTreeMap::<String, u64>::new();
-        let events = events
-            .into_iter()
-            .filter(|event| {
-                let why = wt_automations::mcp_filtered(&self.rule.filter, &event["data"]);
-                if let Some(why) = &why {
-                    *filtered.entry(why.clone()).or_default() += 1;
+        // What each followed thing was just named, by its key.
+        let mut touched = BTreeMap::<String, Option<String>>::new();
+        let mut kept = Vec::new();
+        for event in events {
+            if let Some(why) = wt_automations::mcp_filtered(&self.rule.filter, &event["data"]) {
+                *filtered.entry(why).or_default() += 1;
+                continue;
+            }
+            let Some(shape) = &self.rule.follow else {
+                kept.push(event);
+                continue;
+            };
+            // One copy for each session that follows it, so each is
+            // delivered, kept and dropped on its own.
+            let before = kept.len();
+            for follow in &self.follows.list {
+                if !follow.matches(&event["data"]) {
+                    continue;
                 }
-                why.is_none()
-            })
+                let label = shape
+                    .label
+                    .as_deref()
+                    .and_then(|field| event["data"][field].as_str())
+                    .map(|label| {
+                        wt_core::sanitize_terminal_text(label)
+                            .chars()
+                            .take(80)
+                            .collect::<String>()
+                    })
+                    .filter(|label| !label.trim().is_empty());
+                touched.insert(follow.key.clone(), label);
+                let mut copy = event.clone();
+                copy["eventId"] = json!(format!(
+                    "{}@{}",
+                    event["eventId"].as_str().unwrap_or_default(),
+                    follow.owner
+                ));
+                copy["follower"] = json!(follow.owner);
+                copy["followed"] = json!(follow.key);
+                kept.push(copy);
+            }
+            if kept.len() == before {
+                *filtered.entry(NOT_FOLLOWED.to_owned()).or_default() += 1;
+            }
+        }
+        let events = kept
+            .into_iter()
             .map(|event| {
                 let mut event = bounded(event);
                 event["receivedAtMs"] = json!(received);
@@ -885,6 +1130,22 @@ impl Poller {
             .context("record MCP events")?;
         if discarded > 0 {
             dropped(&self.rule, discarded, McpDropped::Undeliverable);
+        }
+        if !touched.is_empty() {
+            for follow in &mut self.follows.list {
+                if let Some(label) = touched.get(&follow.key) {
+                    follow.active_at_ms = received;
+                    if label.is_some() {
+                        follow.label.clone_from(label);
+                    }
+                }
+            }
+            let rule = self.rule.id.clone();
+            self.ctx
+                .database
+                .call(move |store| Ok(store.touch_mcp_follows(&rule, &touched, received)?))
+                .await
+                .context("mark the followed links active")?;
         }
         self.board.update(&self.rule.id, |entry| {
             entry.last_ok_ms = Some(received);
@@ -1992,6 +2253,7 @@ mod tests {
         open_timeout: Duration::from_secs(2),
         heartbeat: Duration::from_secs(1),
         stream_soon: Duration::from_millis(100),
+        follows_glance: Duration::from_millis(20),
     };
 
     fn new_poller(
@@ -2020,6 +2282,8 @@ mod tests {
         /// Hold the connection open, sending nothing, until the client
         /// leaves; `closed` then counts it.
         Hang,
+        /// A heartbeat every few milliseconds, until the client leaves.
+        Chatter,
     }
 
     enum Reply {
@@ -2152,6 +2416,20 @@ mod tests {
                                 "data: {}\n\n",
                                 json!({"jsonrpc": "2.0", "id": id, "result": {"resultType": "complete", "_meta": meta}})
                             ),
+                            Frame::Chatter => {
+                                let beat = format!(
+                                    "data: {}\n\n",
+                                    json!({"jsonrpc": "2.0", "method": "notifications/events/heartbeat",
+                                        "params": {"cursor": null, "_meta": meta}})
+                                );
+                                while socket.write_all(beat.as_bytes()).await.is_ok()
+                                    && socket.flush().await.is_ok()
+                                {
+                                    tokio::time::sleep(Duration::from_millis(4)).await;
+                                }
+                                closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                return;
+                            }
                             Frame::Hang => {
                                 // Only a read sees the client leave without writing.
                                 let mut byte = [0; 1];
@@ -2300,6 +2578,244 @@ mod tests {
         let board = poller.board.clone();
         let task = tokio::spawn(poller.run(token.clone()));
         (token, board, task)
+    }
+
+    #[tokio::test]
+    async fn a_rule_that_follows_links_asks_only_for_what_is_followed_and_keeps_its_cursor() {
+        let threaded = |id: &'static str, thread: &'static str, cursor: &'static str| {
+            Frame::Note(
+                "notifications/events/event",
+                json!({"eventId": id, "name": "chat.activity", "timestamp": "2026-12-09T00:00:00Z", "cursor": cursor,
+                    "data": {"kind": "thread_reply", "messageId": id, "parentMessageId": thread, "chatName": "QA\u{1b}[31m"}}),
+            )
+        };
+        let server = scripted_server(Arc::new(move |request, nth| {
+            common(request, true).unwrap_or_else(|| match nth {
+                1 => Reply::Stream(vec![
+                    active("c1", 1000),
+                    threaded("e1", "t1", "c2"),
+                    threaded("e2", "elsewhere", "c3"),
+                    Frame::Hang,
+                ]),
+                _ => Reply::Stream(vec![
+                    active("c3", 1000),
+                    threaded("e3", "t1", "c4"),
+                    Frame::Hang,
+                ]),
+            })
+        }))
+        .await;
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let mut config = (*fixture.ctx.config).clone();
+        let acme = McpServerConfig {
+            url: server.url.clone(),
+            delivery: McpDelivery::Stream,
+            ..McpServerConfig::default()
+        };
+        config.mcp_servers.insert("acme".into(), acme.clone());
+        let rule = AutomationDef {
+            id: "threads".into(),
+            on: AutomationTrigger::McpEvent,
+            run: "builtin:notify".into(),
+            server: Some("acme".into()),
+            event: Some("chat.activity".into()),
+            arguments: BTreeMap::from([("kinds".into(), json!(["thread_reply"]))]),
+            follow: Some(wt_config::McpFollow {
+                link: "https://app.example.com/chats".into(),
+                keys: BTreeMap::from([(
+                    "thread".to_owned(),
+                    vec!["thread".to_owned(), "message".to_owned()],
+                )]),
+                arguments: BTreeMap::from([(
+                    "channel_ids".to_owned(),
+                    vec!["{{channel}}".to_owned()],
+                )]),
+                require: BTreeMap::from([("parentMessageId".to_owned(), "{{thread}}".to_owned())]),
+                label: Some("chatName".into()),
+                ..Default::default()
+            }),
+            ..AutomationDef::default()
+        };
+        config.automations = vec![rule.clone()];
+        fixture.ctx.config = Arc::new(config);
+        let poller = new_poller(&fixture, rule, acme, FAST);
+        let (token, board, task) = running(poller);
+        let follow = |owner: &'static str, link: &'static str| {
+            let ctx = fixture.ctx.clone();
+            async move {
+                wt_app_core::follows::follow_links(
+                    &ctx.config,
+                    &ctx.database,
+                    owner,
+                    link,
+                    now_ms(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        // Nothing followed: the server is asked nothing.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(server.requests("events/stream").is_empty());
+        assert!(server.requests("events/poll").is_empty());
+        assert_eq!(board.get("threads").unwrap().mode, "idle");
+
+        follow("one", "https://app.example.com/chats?channel=c1&message=t1").await;
+        assert_eq!(
+            settles_for(&fixture, "threads", ("c3", &["e1@one"])).await,
+            (Some("c3".into()), vec!["e1@one".into()])
+        );
+        let first = &server.requests("events/stream")[0]["params"];
+        assert_eq!(first["cursor"], Value::Null);
+        assert_eq!(
+            first["arguments"],
+            json!({"kinds": ["thread_reply"], "channel_ids": ["c1"]})
+        );
+
+        // The manager follows the same thread: nothing the server is asked
+        // changes, so the stream stays. Another channel's thread opens it
+        // again, from the cursor it had.
+        follow(
+            wt_core::follow::MANAGER_OWNER,
+            "https://app.example.com/chats?channel=c1&thread=t1",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(server.requests("events/stream").len(), 1);
+        follow("one", "https://app.example.com/chats?channel=c2&thread=t2").await;
+        let want = ["e1@one", "e3@one", "e3@_fleet"];
+        assert_eq!(
+            settles_for(&fixture, "threads", ("c4", &want)).await.1,
+            want
+        );
+        let second = &server.requests("events/stream")[1]["params"];
+        assert_eq!(second["cursor"], json!("c3"));
+        assert_eq!(second["arguments"]["channel_ids"], json!(["c1", "c2"]));
+        assert_eq!(server.closed.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let state = fixture
+            .ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        // The one event nobody follows was counted, never kept; the thread
+        // has its name, with nothing a terminal would act on.
+        let filtered = state["mcpEvents"]["threads"]["filtered"]
+            .as_object()
+            .unwrap();
+        assert_eq!(
+            filtered.values().next().unwrap(),
+            &json!({"nobody follows it": 1})
+        );
+        let follows = wt_core::follow::stored_follows(&state, "threads");
+        assert_eq!(follows[0].label.as_deref(), Some("QA"));
+        assert_eq!(follows[2].label, None);
+
+        // The last follow ending closes the stream and drops the cursor, so
+        // the next one starts from then.
+        fixture
+            .ctx
+            .database
+            .call(|store| Ok(store.remove_mcp_follows("threads", |_| true)?))
+            .await
+            .unwrap();
+        wt_app_core::follows::nudge(&fixture.ctx.config);
+        for _ in 0..200 {
+            if board.get("threads").unwrap().mode == "idle" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(board.get("threads").unwrap().mode, "idle");
+        assert_eq!(pending_for(&fixture, "threads").await.0, None);
+        assert_eq!(server.requests("events/stream").len(), 2);
+        token.cancel();
+        task.await.unwrap();
+        fixture.close().await.unwrap();
+    }
+
+    /// The wait for a changed follow starts over with every message, so
+    /// its clock has to outlive the wait: a stream that is never quiet for
+    /// one glance would otherwise never learn of a new follow.
+    #[tokio::test]
+    async fn a_stream_that_is_never_quiet_still_learns_of_a_new_follow() {
+        let server = scripted_server(Arc::new(|request, _| {
+            common(request, true)
+                .unwrap_or_else(|| Reply::Stream(vec![active("c1", 1000), Frame::Chatter]))
+        }))
+        .await;
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let mut config = (*fixture.ctx.config).clone();
+        let acme = McpServerConfig {
+            url: server.url.clone(),
+            delivery: McpDelivery::Stream,
+            ..McpServerConfig::default()
+        };
+        config.mcp_servers.insert("acme".into(), acme.clone());
+        let rule = AutomationDef {
+            id: "threads".into(),
+            on: AutomationTrigger::McpEvent,
+            run: "builtin:notify".into(),
+            server: Some("acme".into()),
+            event: Some("chat.activity".into()),
+            follow: Some(wt_config::McpFollow {
+                link: "https://app.example.com/chats".into(),
+                arguments: BTreeMap::from([(
+                    "channel_ids".to_owned(),
+                    vec!["{{channel}}".to_owned()],
+                )]),
+                require: BTreeMap::from([("parentMessageId".to_owned(), "{{thread}}".to_owned())]),
+                ..Default::default()
+            }),
+            ..AutomationDef::default()
+        };
+        config.automations = vec![rule.clone()];
+        fixture.ctx.config = Arc::new(config);
+        let follow = |link: &'static str| {
+            let ctx = fixture.ctx.clone();
+            async move {
+                wt_app_core::follows::follow_links(
+                    &ctx.config,
+                    &ctx.database,
+                    "one",
+                    link,
+                    now_ms(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        follow("https://app.example.com/chats?channel=c1&thread=t1").await;
+        let poller = new_poller(&fixture, rule, acme, FAST);
+        let (token, _board, task) = running(poller);
+        let opened = |count: usize| {
+            let server = &server;
+            async move {
+                for _ in 0..200 {
+                    if server.requests("events/stream").len() >= count {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                false
+            }
+        };
+        assert!(opened(1).await);
+        follow("https://app.example.com/chats?channel=c2&thread=t2").await;
+        assert!(opened(2).await, "the stream was never opened again");
+        assert_eq!(
+            server.requests("events/stream")[1]["params"]["arguments"]["channel_ids"],
+            json!(["c1", "c2"])
+        );
+        token.cancel();
+        task.await.unwrap();
+        fixture.close().await.unwrap();
     }
 
     #[tokio::test]

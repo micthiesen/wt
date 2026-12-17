@@ -364,6 +364,20 @@ Examples:
   wt edge                          list edges
   wt edge rm B4 NH")]
     Edge(commands::edge::EdgeArgs),
+    /// Follow a link for a session: what happens there (a new reply in a
+    /// chat thread, say) arrives in the session as a message, until the
+    /// link has been quiet for the rule's `quiet_days`. A rule with an
+    /// `[automations.follow]` table says which links can be followed. A
+    /// link a person pastes into a worktree's or the manager's Claude Code
+    /// session is followed without this command.
+    #[command(after_help = "Examples:
+  wt follow https://chat.example.com/chats?channel=c1&thread=t1
+  wt follow                        what this session follows
+  wt follow --all                  what every session follows
+  wt follow --rm <link>            stop following it
+  wt follow --rm                   stop following everything
+  wt follow --manager <link>       the manager follows it")]
+    Follow(commands::follow::FollowArgs),
     /// Show or record the worktree's change guide (`[guides] enabled`).
     Guide(commands::guide::GuideArgs),
     /// Record that this worktree's agent holds the merge of its branch
@@ -1013,6 +1027,7 @@ async fn dispatch_command(
         Command::Base(args) => commands::base::run(context, args).await,
         Command::Section(args) => commands::section::run(context, args).await,
         Command::Edge(args) => commands::edge::run(context, args).await,
+        Command::Follow(args) => commands::follow::run(context, args).await,
         Command::Guide(args) => commands::guide::run(context, args).await,
         Command::Babysit(args) => commands::babysit::run(context, args).await,
         Command::History(args) => commands::history::run(context, args).await,

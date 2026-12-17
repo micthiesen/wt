@@ -177,6 +177,11 @@ impl ClaudeMessenger {
                 maybe_submitted: false,
             });
         }
+        // So the hook command knows this prompt is wt's, not a person's.
+        super::hooks::mark_sent(
+            &super::hooks::sent_dir(&self.sessions.paths().cache_dir),
+            text,
+        );
         let tmux_name = self.sessions.tmux_name(target);
         let Some(_gate) =
             crate::locks::CheckoutGate::enter(&self.sessions.paths().lock_dir, &target.slug)?

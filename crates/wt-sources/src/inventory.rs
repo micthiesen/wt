@@ -106,6 +106,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
                         url: guide.url,
                     }
                 }),
+            follows: wt_app_core::follows::display_lines(config, state, target.slug()),
             // The work overlay owns the status contribution: only it knows
             // whether a landed row's owed check is due or still waiting.
             needs_attention: false,

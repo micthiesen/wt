@@ -430,6 +430,7 @@ impl Store {
                 return Ok((sessions, sessions));
             }
             release_followers(state, slug);
+            forget_mcp_follows(state, slug);
             object_mut(state, "slugs").remove(slug);
             Ok((true, true))
         })
@@ -1941,6 +1942,114 @@ impl Store {
         })
     }
 
+    /// Drop `rule`'s pending copies made for a follow that has since
+    /// ended, so nothing arrives about what a session stopped following.
+    pub fn drop_unfollowed_mcp_events(
+        &mut self,
+        rule: &str,
+        follows: &[wt_core::follow::Follow],
+    ) -> Result<(), StoreError> {
+        self.mutate_wt_state(|state| {
+            let Some(pending) = state
+                .get_mut("mcpEvents")
+                .and_then(|rules| rules.get_mut(rule))
+                .and_then(|entry| entry.get_mut("pending"))
+                .and_then(Value::as_array_mut)
+            else {
+                return Ok(((), false));
+            };
+            let before = pending.len();
+            pending.retain(|event| {
+                let Some(owner) = event.get("follower").and_then(Value::as_str) else {
+                    return true;
+                };
+                let key = event.get("followed").and_then(Value::as_str);
+                follows
+                    .iter()
+                    .any(|follow| follow.owner == owner && key.is_none_or(|key| key == follow.key))
+            });
+            Ok(((), pending.len() != before))
+        })
+    }
+
+    /// Record that `follow.owner` follows `follow.key` under `rule`.
+    /// Following it again refreshes when it was last active, its link and
+    /// what it adds to the subscription. Returns whether it is new.
+    pub fn add_mcp_follow(
+        &mut self,
+        rule: &str,
+        follow: &wt_core::follow::Follow,
+    ) -> Result<bool, StoreError> {
+        self.mutate_wt_state(|state| {
+            let mut follows = wt_core::follow::stored_follows(state, rule);
+            let known = follows
+                .iter_mut()
+                .find(|known| known.key == follow.key && known.owner == follow.owner);
+            let new = known.is_none();
+            match known {
+                Some(known) => {
+                    known.active_at_ms = known.active_at_ms.max(follow.active_at_ms);
+                    known.url.clone_from(&follow.url);
+                    known.arguments.clone_from(&follow.arguments);
+                }
+                None => follows.push(follow.clone()),
+            }
+            object_mut(state, "mcpFollows").insert(rule.to_owned(), json!(follows));
+            Ok((new, true))
+        })
+    }
+
+    /// End the follows of `rule` that `gone` names, and return them.
+    pub fn remove_mcp_follows(
+        &mut self,
+        rule: &str,
+        gone: impl Fn(&wt_core::follow::Follow) -> bool,
+    ) -> Result<Vec<wt_core::follow::Follow>, StoreError> {
+        self.mutate_wt_state(|state| {
+            let (removed, kept): (Vec<_>, Vec<_>) = wt_core::follow::stored_follows(state, rule)
+                .into_iter()
+                .partition(|follow| gone(follow));
+            if removed.is_empty() {
+                return Ok((removed, false));
+            }
+            let rules = object_mut(state, "mcpFollows");
+            if kept.is_empty() {
+                rules.remove(rule);
+            } else {
+                rules.insert(rule.to_owned(), json!(kept));
+            }
+            Ok((removed, true))
+        })
+    }
+
+    /// An event arrived for what `keys` name under `rule`: every follow of
+    /// one is active as of `now_ms`, under the name the event gave it.
+    pub fn touch_mcp_follows(
+        &mut self,
+        rule: &str,
+        keys: &std::collections::BTreeMap<String, Option<String>>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.mutate_wt_state(|state| {
+            let mut follows = wt_core::follow::stored_follows(state, rule);
+            let mut changed = false;
+            for follow in &mut follows {
+                let Some(label) = keys.get(&follow.key) else {
+                    continue;
+                };
+                changed = true;
+                follow.active_at_ms = follow.active_at_ms.max(now_ms);
+                if label.is_some() {
+                    follow.label.clone_from(label);
+                }
+            }
+            if changed {
+                object_mut(state, "mcpFollows").insert(rule.to_owned(), json!(follows));
+            }
+            Ok(((), changed))
+        })
+    }
+
     pub fn set_merge_edge(&mut self, edge: &MergeEdge) -> Result<(), StoreError> {
         let mut edge = serde_json::to_value(edge)?;
         self.mutate_wt_state(|state| {
@@ -2767,6 +2876,34 @@ const MCP_PENDING_MAX: usize = 200;
 /// Days of filtered-event counts an `mcp.event` rule keeps.
 const MCP_FILTERED_DAYS: usize = 7;
 const MCP_PENDING_MAX_AGE_MS: i64 = 7 * 24 * 3_600_000;
+
+/// A worktree that is gone follows nothing.
+fn forget_mcp_follows(state: &mut Value, owner: &str) {
+    if let Some(rules) = state.get_mut("mcpFollows").and_then(Value::as_object_mut) {
+        for follows in rules.values_mut() {
+            if let Some(follows) = follows.as_array_mut() {
+                follows.retain(|follow| follow["owner"].as_str() != Some(owner));
+            }
+        }
+        rules.retain(|_, follows| {
+            follows
+                .as_array()
+                .is_some_and(|follows| !follows.is_empty())
+        });
+    }
+    // Nor is it owed what was waiting for it: a later worktree of the same
+    // name must not be handed another's thread.
+    for entry in state
+        .get_mut("mcpEvents")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|rules| rules.values_mut())
+    {
+        if let Some(pending) = entry.get_mut("pending").and_then(Value::as_array_mut) {
+            pending.retain(|event| event["follower"].as_str() != Some(owner));
+        }
+    }
+}
 
 pub(crate) fn object_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
     if !state.get(key).is_some_and(Value::is_object) {

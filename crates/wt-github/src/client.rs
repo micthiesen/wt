@@ -2203,6 +2203,7 @@ pub const ROLES: &[&str] = &[
     "edge",
     "events",
     "fleet",
+    "follow",
     "guide",
     "help",
     "history",

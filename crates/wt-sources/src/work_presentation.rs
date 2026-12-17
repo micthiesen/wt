@@ -240,9 +240,21 @@ fn detail_groups(row: &BoardRow, config: &Config) -> Vec<PreparedDetailGroup> {
     if config.guides.enabled && !ids.contains(&"guide") && !ids.contains(&"pr") {
         ids.push("guide");
     }
-    ids.into_iter()
+    let mut groups = ids
+        .into_iter()
         .filter_map(|id| detail_group(row, id, config))
-        .collect()
+        .collect::<Vec<_>>();
+    // Shown whenever there is something: a row follows a link for a few
+    // days, and nobody lists a row for that in `[ui].rows`.
+    if !row.follows.is_empty() {
+        groups.push(PreparedDetailGroup {
+            id: "follows".into(),
+            label: "Follows".into(),
+            lines: row.follows.clone(),
+            error: None,
+        });
+    }
+    groups
 }
 
 /// Groups are prepared for every configured id that applies to this
@@ -595,6 +607,16 @@ mod tests {
         row.base_branch = Some("parent".into());
         let groups = detail_groups(&row, &config);
         assert_eq!(groups[0].lines, ["feature-1", "parent", "forked"]);
+        // What the session follows has a row while it follows something,
+        // listed in `[ui].rows` or not.
+        row.follows = vec!["QA · t1".into()];
+        let groups = detail_groups(&row, &config);
+        let follows = groups.last().unwrap();
+        assert_eq!(
+            (follows.id.as_str(), follows.label.as_str()),
+            ("follows", "Follows")
+        );
+        assert_eq!(follows.lines, ["QA · t1"]);
     }
 
     #[test]

@@ -149,6 +149,9 @@ pub struct McpEvent {
     pub name: String,
     pub timestamp: String,
     pub data: serde_json::Value,
+    /// The owner of the follow this copy of the event is for
+    /// (`wt_core::follow`): a worktree's slug or the manager.
+    pub follower: Option<String>,
 }
 
 /// A worktree's recorded change guide, for routing events about it.

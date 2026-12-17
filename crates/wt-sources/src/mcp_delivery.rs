@@ -20,7 +20,8 @@ pub struct RuleDelivery {
     pub event: String,
     /// The server's `delivery` setting.
     pub configured: String,
-    /// `stream`, `poll` or `reconnecting`.
+    /// `stream`, `poll`, `reconnecting`, or `idle` for a rule that follows
+    /// links while no session follows one.
     pub mode: String,
     /// Why it polls, or what the stream waits for.
     pub reason: Option<String>,
@@ -159,6 +160,10 @@ pub fn doctor_lines(
             let mut line = format!("{label} rule {} ", rule.id);
             match entry.mode.as_str() {
                 "stream" => line.push_str("stream"),
+                "idle" => line.push_str(&format!(
+                    "idle ({})",
+                    reason.unwrap_or("no session follows a link")
+                )),
                 "reconnecting" => {
                     line.push_str("stream down");
                     if let Some(down) = ago(entry.down_since_ms) {
@@ -207,7 +212,14 @@ pub fn filter_lines(
         .iter()
         .filter(|rule| rule.on == wt_config::AutomationTrigger::McpEvent)
         .filter_map(|rule| {
-            let summary = wt_automations::mcp_filter_summary(&rule.filter)?;
+            let follows = rule
+                .follow
+                .as_ref()
+                .map(|_| "only what a session follows".to_owned());
+            let summary = match (wt_automations::mcp_filter_summary(&rule.filter), follows) {
+                (Some(filter), Some(follows)) => format!("{filter}; {follows}"),
+                (filter, follows) => filter.or(follows)?,
+            };
             let days = state["mcpEvents"][&rule.id]["filtered"].as_object();
             let total = |day: &serde_json::Value| {
                 day.as_object()

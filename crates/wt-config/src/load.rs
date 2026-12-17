@@ -1741,6 +1741,24 @@ fn parse_automations(
                 continue;
             }
         };
+        if !mcp && input.follow.is_some() {
+            errors.push(format!(
+                "{named}: follow only applies to on = \"mcp.event\" (got \"{}\")",
+                trigger_name(on)
+            ));
+            continue;
+        }
+        let follow = match input
+            .follow
+            .map(|table| parse_mcp_follow(&named, table, &arguments))
+            .transpose()
+        {
+            Ok(follow) => follow,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
         result.push(AutomationDef {
             id: input.id,
             on,
@@ -1757,9 +1775,113 @@ fn parse_automations(
             event: input.event.map(|event| event.trim().to_owned()),
             arguments,
             filter,
+            follow,
         });
     }
     result
+}
+
+/// An `mcp.event` rule's `[automations.follow]` table.
+fn parse_mcp_follow(
+    named: &str,
+    table: toml::Value,
+    rule_arguments: &BTreeMap<String, serde_json::Value>,
+) -> Result<McpFollow, String> {
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Raw {
+        link: String,
+        keys: BTreeMap<String, toml::Value>,
+        arguments: BTreeMap<String, toml::Value>,
+        #[serde(rename = "where")]
+        require: BTreeMap<String, toml::Value>,
+        quiet_days: Option<f64>,
+        note: Option<String>,
+        label: Option<String>,
+    }
+    let raw: Raw = table
+        .try_into()
+        .map_err(|error: toml::de::Error| format!("{named}.follow: {}", error.message()))?;
+    let link = raw.link.trim().to_owned();
+    if !(link.starts_with("https://") || link.starts_with("http://"))
+        || link.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "{named}.follow.link must be the http(s) address the followed links start with"
+        ));
+    }
+    // One string, or a list of them.
+    let strings = |key: &str, name: &str, value: toml::Value| -> Result<Vec<String>, String> {
+        let items = match value {
+            toml::Value::String(one) => vec![one],
+            toml::Value::Array(items) => items
+                .into_iter()
+                .map(|item| match item {
+                    toml::Value::String(item) => Some(item),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if items.is_empty() || items.iter().any(|item| item.trim().is_empty()) {
+            return Err(format!(
+                "{named}.follow.{key}.{name} must be a string or a list of strings"
+            ));
+        }
+        Ok(items)
+    };
+    let mut keys = BTreeMap::new();
+    for (name, value) in raw.keys {
+        keys.insert(name.clone(), strings("keys", &name, value)?);
+    }
+    let mut arguments = BTreeMap::new();
+    for (name, value) in raw.arguments {
+        if rule_arguments.get(&name).is_some_and(|own| !own.is_array()) {
+            return Err(format!(
+                "{named}.follow.arguments.{name} adds to a list, but the rule's arguments.{name} is not one"
+            ));
+        }
+        arguments.insert(name.clone(), strings("arguments", &name, value)?);
+    }
+    let mut require = BTreeMap::new();
+    for (field, value) in raw.require {
+        let toml::Value::String(template) = value else {
+            return Err(format!("{named}.follow.where.{field} must be a string"));
+        };
+        if wt_core::follow::template_names(&template).is_empty() {
+            return Err(format!(
+                "{named}.follow.where.{field} must name a part of the link, as in \"{{{{thread}}}}\""
+            ));
+        }
+        require.insert(field, template);
+    }
+    if require.is_empty() {
+        return Err(format!(
+            "{named}.follow.where is required: the field of an event's data that says which followed link it is about"
+        ));
+    }
+    let quiet_days = raw.quiet_days.unwrap_or(McpFollow::QUIET_DAYS);
+    if !(quiet_days.is_finite() && quiet_days > 0.0 && quiet_days <= 365.0) {
+        return Err(format!(
+            "{named}.follow.quiet_days must be more than 0 and at most 365"
+        ));
+    }
+    Ok(McpFollow {
+        link,
+        keys,
+        arguments,
+        require,
+        quiet_days,
+        note: raw
+            .note
+            .map(|note| note.trim().to_owned())
+            .filter(|note| !note.is_empty()),
+        label: raw
+            .label
+            .map(|label| label.trim().to_owned())
+            .filter(|label| !label.is_empty()),
+    })
 }
 
 /// An `mcp.event` rule's `where` and `exclude` tables. Floats, dates and
@@ -2146,6 +2268,7 @@ struct RawAutomation {
     #[serde(rename = "where")]
     require: Option<toml::Value>,
     exclude: Option<toml::Value>,
+    follow: Option<toml::Value>,
 }
 
 #[path = "known_keys.rs"]

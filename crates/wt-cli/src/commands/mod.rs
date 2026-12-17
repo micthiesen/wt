@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod edge;
 pub mod events;
 pub mod fleet;
+pub mod follow;
 pub mod guide;
 pub mod history;
 pub mod init;
