@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.84"
+date = "2026-12-17"
+title = "w sets aside another repository's row; renames keep sessions working"
+highlights = [
+  "w sets aside a worktree of any repository on the board",
+  "Renaming a repository no longer breaks the sessions already running",
+]
+
+[[release]]
 version = "0.2.83"
 date = "2026-12-17"
 title = "A plugin's MCP server no longer keeps a session from closing"
