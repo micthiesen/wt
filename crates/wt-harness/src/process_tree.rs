@@ -194,7 +194,21 @@ fn is_server(row: &ProcessRow, servers: &[Vec<String>]) -> bool {
                 .first()
                 .is_some_and(|word| is_launcher(basename(word)))
                 && matches(1))
+            || is_npx_title(&words, command, args)
     })
+}
+
+/// `npx -y <package> <args>` retitles itself `npm exec <package> <args>`:
+/// its own options, the words before the package, are gone.
+fn is_npx_title(words: &[&str], command: &str, args: &[String]) -> bool {
+    if basename(command) != "npx" {
+        return false;
+    }
+    let package = args.iter().skip_while(|arg| arg.starts_with('-'));
+    words.len() >= 3
+        && basename(words[0]) == "npm"
+        && words[1] == "exec"
+        && words[2..].iter().copied().eq(package.map(String::as_str))
 }
 
 /// `wt wait green --timeout 9m`: a process as a person would name it. A
@@ -338,8 +352,11 @@ pub fn pane_work(
 
 /// The stdio MCP servers Claude Code starts for `cwd`: the user's own
 /// (`~/.claude.json` `mcpServers`), the project's entry there, and the
-/// checkout's `.mcp.json`. Plugin-provided servers are not read, and run as
-/// commands, which keeps the session.
+/// checkout's `.mcp.json`, and those of the plugins it holds: the ones
+/// installed (`plugins/cache/<marketplace>/<plugin>/<version>`) and the ones
+/// an account syncs to every session (`plugins/synced/<account>/<plugin>`).
+/// A plugin names its servers in `.mcp.json` or in its manifest, with
+/// `${CLAUDE_PLUGIN_ROOT}` for its own directory.
 pub fn claude_mcp_servers(home: &Path, cwd: &Path) -> Vec<Vec<String>> {
     let mut servers: Vec<Vec<String>> = Vec::new();
     let read = |path: &Path| {
@@ -347,6 +364,64 @@ pub fn claude_mcp_servers(home: &Path, cwd: &Path) -> Vec<Vec<String>> {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
     };
+    let plugins = home.join(".claude").join("plugins");
+    let below = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>()
+    };
+    let plugin_dirs = below(&plugins.join("synced"))
+        .iter()
+        .flat_map(|account| below(account))
+        .chain(
+            below(&plugins.join("cache"))
+                .iter()
+                .flat_map(|marketplace| below(marketplace))
+                .flat_map(|plugin| below(&plugin)),
+        )
+        .collect::<Vec<_>>();
+    for dir in &plugin_dirs {
+        let root = dir.to_string_lossy();
+        let mut add = |section: Option<&serde_json::Value>| {
+            for server in section
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flat_map(|servers| servers.values())
+            {
+                let words = server
+                    .get("command")
+                    .into_iter()
+                    .chain(
+                        server
+                            .get("args")
+                            .and_then(serde_json::Value::as_array)
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .filter_map(serde_json::Value::as_str)
+                    .map(|word| word.replace("${CLAUDE_PLUGIN_ROOT}", &root))
+                    .collect::<Vec<_>>();
+                if server
+                    .get("command")
+                    .is_some_and(serde_json::Value::is_string)
+                    && !servers.contains(&words)
+                {
+                    servers.push(words);
+                }
+            }
+        };
+        if let Some(file) = read(&dir.join(".mcp.json")) {
+            // With or without the `mcpServers` wrapper.
+            add(Some(file.get("mcpServers").unwrap_or(&file)));
+        }
+        if let Some(manifest) = read(&dir.join(".claude-plugin").join("plugin.json")) {
+            add(manifest.get("mcpServers"));
+        }
+    }
     let mut add = |section: Option<&serde_json::Value>| {
         for server in section
             .and_then(serde_json::Value::as_object)
@@ -710,6 +785,66 @@ mod tests {
                 "  41    40 S+   /bin/wt wait green --timeout 9m\n bad\n 42 40 Z (Python)\n 43 40 Z+ [sh] <defunct>\n"
             ),
             rows(&[(41, 40, "/bin/wt wait green --timeout 9m")])
+        );
+    }
+
+    /// A plugin an account syncs to every session starts its server with
+    /// `npx`, which shows as `npm exec`: the session is idle, not running
+    /// a command. The same command nobody configured is still a command.
+    #[test]
+    fn a_plugins_mcp_server_under_npx_is_not_a_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = tmp.path().join(".claude/plugins");
+        let synced = plugins.join("synced/account/viewer~g2");
+        std::fs::create_dir_all(&synced).unwrap();
+        std::fs::write(
+            synced.join(".mcp.json"),
+            r#"{"mcpServers": {"pdf": {"command": "npx", "args": ["-y", "@example/server-pdf", "--stdio"]}}}"#,
+        )
+        .unwrap();
+        let installed = plugins.join("cache/market/tool/1.0.0");
+        std::fs::create_dir_all(installed.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            installed.join(".claude-plugin/plugin.json"),
+            r#"{"name": "tool", "mcpServers": {"t": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/serve", "args": ["--stdio"]}}}"#,
+        )
+        .unwrap();
+        let servers = claude_mcp_servers(tmp.path(), &tmp.path().join("checkout"));
+        assert!(servers.contains(&vec![
+            "npx".to_owned(),
+            "-y".into(),
+            "@example/server-pdf".into(),
+            "--stdio".into()
+        ]));
+        assert!(servers.contains(&vec![
+            format!("{}/bin/serve", installed.display()),
+            "--stdio".into()
+        ]));
+        let listing = rows(&[
+            (10, 1, "/bin/sh -c claude"),
+            (11, 10, "claude --name one"),
+            (12, 11, "npm exec @example/server-pdf --stdio    "),
+            (13, 12, "node /cache/.bin/mcp-pdf-server --stdio"),
+        ]);
+        let mut allow = Allowlist::builtin();
+        assert_eq!(
+            pane_work(&listing, &[10], HarnessId::Claude, Some(11), &allow),
+            PaneWork::Running("npm exec @example/server-pdf --stdio".into())
+        );
+        allow.servers = servers;
+        assert_eq!(
+            pane_work(&listing, &[10], HarnessId::Claude, Some(11), &allow),
+            PaneWork::Idle
+        );
+        // Another package under the same launcher is not that server.
+        let other = rows(&[
+            (10, 1, "/bin/sh -c claude"),
+            (11, 10, "claude --name one"),
+            (12, 11, "npm exec @example/other --stdio"),
+        ]);
+        assert_eq!(
+            pane_work(&other, &[10], HarnessId::Claude, Some(11), &allow),
+            PaneWork::Running("npm exec @example/other --stdio".into())
         );
     }
 }
