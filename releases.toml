@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.76"
+date = "2026-12-16"
+title = "Sessions can follow a chat thread and hear what happens there"
+highlights = [
+  "A link you paste into a session is followed; new replies arrive as messages",
+  "Every followed thread shares one event stream; wt follow lists and ends them",
+]
+
+[[release]]
 version = "0.2.75"
 date = "2026-12-16"
 title = "Compactions wt asks for leave today's date out of the summary"
