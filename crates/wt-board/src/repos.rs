@@ -91,6 +91,7 @@ fn add(board: &mut Board, host: &str, theirs: &Board, error: Option<&str>) {
         }
         row.key = qualified(host, &row.key);
         row.host = Some(host.to_owned());
+        row.other_repository = true;
         // IDs are issued per repository: on a board of several, another
         // repository's ID is written with its repository.
         row.hosted_id = row

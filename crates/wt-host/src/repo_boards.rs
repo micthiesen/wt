@@ -765,6 +765,13 @@ fn shares(
                 .map(|units| UiAction::RestackIdle { units })
                 .collect(),
         ),
+        // Each repository keeps what is set aside of its own rows.
+        UiAction::SetLater { keys, later } => each(
+            grouped(keys, |key| Some(key.as_str()))
+                .into_values()
+                .map(|keys| UiAction::SetLater { keys, later })
+                .collect(),
+        ),
         UiAction::FoldSection { ref key, .. } => Ok(repeated(&key.clone(), &action)),
         UiAction::RenameSection { ref old, .. } => Ok(repeated(&old.clone(), &action)),
         UiAction::PrepareDeleteSection { ref section } => {
@@ -1062,6 +1069,37 @@ mod tests {
         assert_eq!(
             (shares[1].owner.as_deref(), keys(&shares[1])),
             (Some("relay"), vec!["a".to_owned(), "c".to_owned()])
+        );
+    }
+
+    /// `w` on a folded section holding rows of two repositories: each
+    /// repository sets its own rows aside, under its own keys.
+    #[test]
+    fn rows_set_aside_go_to_the_repositories_that_own_them() {
+        let shares = shares(
+            UiAction::SetLater {
+                keys: vec![relay("a"), "b".into(), relay("c")],
+                later: true,
+            },
+            &none,
+        )
+        .unwrap();
+        let asked = shares
+            .iter()
+            .map(|share| match &share.action {
+                UiAction::SetLater { keys, later: true } => (share.owner.clone(), keys.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            asked,
+            [
+                (None, vec!["b".to_owned()]),
+                (
+                    Some("relay".to_owned()),
+                    vec!["a".to_owned(), "c".to_owned()]
+                ),
+            ]
         );
     }
 

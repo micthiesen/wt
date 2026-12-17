@@ -218,6 +218,13 @@ fn visit_keys(
             }
             ActionSurface::Slot { .. } => {}
         },
+        // The board offers it for this machine's rows and for the rows of
+        // the other repositories it shows.
+        UiAction::SetLater { keys, .. } => {
+            for key in keys {
+                visit(key)?;
+            }
+        }
         UiAction::OnHost { .. } => bail!("unresolved host routing"),
         UiAction::PrepareHardRefresh
         | UiAction::HardRefresh
@@ -228,8 +235,6 @@ fn visit_keys(
         | UiAction::OpenSlotEditor { .. }
         | UiAction::PerfInvestigate { .. }
         | UiAction::FoldSection { .. }
-        // Only this machine's rows are set aside (the board refuses others).
-        | UiAction::SetLater { .. }
         | UiAction::RenameSection { .. }
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::DeleteSection { .. }

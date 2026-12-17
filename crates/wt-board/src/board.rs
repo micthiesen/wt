@@ -1432,6 +1432,10 @@ pub struct BoardRow {
     /// text but never resolves as one of this host's IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_id: Option<wt_core::HostedWorktreeId>,
+    /// `host` names another repository of this board, whose own service
+    /// keeps the row's layout, and not another machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_repository: bool,
     /// The title exactly as named. Issue identity, removal progress and
     /// other status belong to the marker, badges and details, never the title.
     pub title: String,

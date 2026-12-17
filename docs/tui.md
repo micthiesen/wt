@@ -1005,8 +1005,9 @@ it was, and `wt ls`, statuses, automations and agents see no difference. A
 row filed in the same section afterwards has no mark, so it is on the board.
 A row whose work lands is drawn in the Landed block whatever its mark, and a
 restored worktree comes back without one. The later view lists and brings
-back: filing, folding, reordering and creating stay on the board, and a
-remote row cannot be set aside. `v` on a row moves the rows stacked on it
+back: filing, folding, reordering and creating stay on the board. A row of
+another repository on the board is set aside by that repository; another
+machine's row cannot be set aside. `v` on a row moves the rows stacked on it
 that are set aside with it; `J`/`K` moves only what is on screen.
 
 ### Notes for the agent

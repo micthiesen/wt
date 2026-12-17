@@ -101,10 +101,9 @@ impl Model {
                 if row.pending_creation {
                     return self.notify("worktree is still being created");
                 }
-                if row.host.is_some() {
-                    return self.notify(
-                        "another repository's worktree cannot be set aside from this board",
-                    );
+                if row.host.is_some() && !row.other_repository {
+                    return self
+                        .notify("another machine's worktree cannot be set aside from this board");
                 }
                 // A parent is drawn before what is stacked on it.
                 let mut unit = vec![row.key.clone()];
@@ -121,7 +120,7 @@ impl Model {
                 unit
             }
             _ => rows()
-                .filter(|row| !row.pending_creation && row.host.is_none())
+                .filter(|row| !row.pending_creation && (row.host.is_none() || row.other_repository))
                 .map(|row| row.key.clone())
                 .collect(),
         };
@@ -344,8 +343,11 @@ mod tests {
         ch(&mut model, 'w');
         assert_eq!(
             toast(&model),
-            "another repository's worktree cannot be set aside from this board"
+            "another machine's worktree cannot be set aside from this board"
         );
+        // A row of another repository on this board is set aside there.
+        std::sync::Arc::make_mut(&mut model.board).rows[0].other_repository = true;
+        assert_eq!(ch(&mut model, 'w'), set_later(&["one", "two"], true));
         ch(&mut model, 'j');
         ch(&mut model, 'j');
         ch(&mut model, 'w');
