@@ -180,7 +180,14 @@ fn add(board: &mut Board, host: &str, theirs: &Board, error: Option<&str>) {
     // repository is listed under its name qualified the same way.
     let rekey = |key: &str| qualified(host, key);
     for (key, entries) in &theirs.session_menus {
-        board.session_menus.insert(rekey(key), entries.clone());
+        // Each entry is what a session key commits: it names its row too.
+        let mut entries = entries.clone();
+        for entry in &mut entries {
+            if let Some(key) = &mut entry.selection.key {
+                *key = rekey(key);
+            }
+        }
+        board.session_menus.insert(rekey(key), entries);
     }
     for (key, harness) in &theirs.session_harness {
         board.session_harness.insert(rekey(key), *harness);
@@ -285,6 +292,31 @@ mod tests {
                 section(LANDED_SECTION, &[2]),
             ],
             row_history: [("one".to_owned(), Vec::new())].into(),
+            session_menus: [(
+                "one".to_owned(),
+                vec![crate::SessionMenuEntry {
+                    selection: crate::SessionSelection {
+                        key: Some("one".into()),
+                        target: crate::SessionTarget::Harness,
+                        harness: wt_core::HarnessId::Claude,
+                        session_id: None,
+                        live_slot: None,
+                        managed_name: None,
+                        mode: crate::SessionMode::Resume,
+                        live: true,
+                        seen_live: None,
+                    },
+                    display_name: "one".into(),
+                    state: None,
+                    is_live: true,
+                    last_active_ms: None,
+                    attached: false,
+                    live_status: false,
+                    session_state: None,
+                    slot: true,
+                }],
+            )]
+            .into(),
             ..Default::default()
         };
         (ours, theirs)
@@ -335,6 +367,15 @@ mod tests {
         assert_eq!(child.hosted_id.as_ref().unwrap().to_string(), "C7@relay");
         assert_eq!(child.stack_parent.as_deref(), Some("@remote/relay/one"));
         assert!(merged.row_history.contains_key("@remote/relay/one"));
+        // Closing a session commits its entry, which must name the row as
+        // this board does, or the primary is asked to close it.
+        assert_eq!(
+            merged.session_menus["@remote/relay/one"][0]
+                .selection
+                .key
+                .as_deref(),
+            Some("@remote/relay/one")
+        );
         assert_eq!(
             merged
                 .hosts
