@@ -11,6 +11,7 @@ use crate::{ConfigError, LoadOptions, REPO_ENV, RepoEntry};
 
 const TABLE: &str = "repos";
 const PRIMARY: &str = "primary";
+const INHERIT: &str = "inherit";
 
 /// The repository a process loads, and every repository listed.
 pub(crate) struct Listed {
@@ -37,8 +38,17 @@ impl Listed {
             .and_then(|table| table.remove(TABLE))
             .and_then(|mut repos| repos.as_table_mut()?.remove(&self.name));
         if let Some(mut own) = own {
-            if let Some(table) = own.as_table_mut() {
+            let inherit = own.as_table_mut().and_then(|table| {
                 table.remove(PRIMARY);
+                table.remove(INHERIT)
+            });
+            // A repository that names what it takes gets nothing else of
+            // the shared settings: another repository's review bot, dev
+            // server or webhook port is not a default worth inheriting.
+            if let Some(names) = inherit.as_ref().and_then(toml::Value::as_array)
+                && let Some(table) = merged.as_table_mut()
+            {
+                table.retain(|key, _| names.iter().any(|name| name.as_str() == Some(key)));
             }
             merge(&mut merged, &own);
         }
@@ -59,6 +69,7 @@ pub(crate) fn select(
     };
     let mut errors = Vec::new();
     let repos = entries(value, options, &mut errors);
+    inherit_errors(raw, value, &mut errors);
     let named = env(&options.env, REPO_ENV)
         .map(str::trim)
         .filter(|name| !name.is_empty());
@@ -79,6 +90,35 @@ pub(crate) fn select(
         return Err(ConfigError::invalid(source.to_path_buf(), errors));
     }
     Ok(name.map(|name| Listed { name, repos }))
+}
+
+/// `inherit` is a list of the shared tables a repository takes. A name the
+/// shared settings do not have is refused: dropped silently, a typo would
+/// lose that table for the repository.
+fn inherit_errors(raw: &toml::Value, repos: &toml::Value, errors: &mut Vec<String>) {
+    let Some(repos) = repos.as_table() else {
+        return;
+    };
+    for (name, entry) in repos {
+        let Some(inherit) = entry.get(INHERIT) else {
+            continue;
+        };
+        let Some(list) = inherit.as_array() else {
+            errors.push(format!(
+                "repos.{name}.inherit must be a list of shared tables, such as [\"harness\", \"ui\"]"
+            ));
+            continue;
+        };
+        for item in list {
+            match item.as_str() {
+                Some(table) if table != TABLE && raw.get(table).is_some() => {}
+                Some(table) => errors.push(format!(
+                    "repos.{name}.inherit names \"{table}\", which the shared settings do not have"
+                )),
+                None => errors.push(format!("repos.{name}.inherit must list table names")),
+            }
+        }
+    }
 }
 
 fn names(repos: &[RepoEntry]) -> String {

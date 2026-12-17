@@ -1797,6 +1797,58 @@ fn listed_repositories_never_share_where_they_keep_their_files() {
 }
 
 #[test]
+fn a_repository_that_names_what_it_inherits_takes_nothing_else_shared() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, text) = listed_repos(&root);
+    let write = |inherit: &str| {
+        let text = text.replace(
+            "[repos.two.paths]",
+            &format!("[repos.two]\ninherit = {inherit}\n[repos.two.paths]"),
+        );
+        fs::write(home.join(".config/wt/config.toml"), text).unwrap();
+    };
+    let ids = |config: &Config| {
+        config
+            .actions
+            .iter()
+            .map(|action| action.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let everything = Config::load(&options(&root.join("two"), &home, &[])).unwrap();
+    assert_eq!(ids(&everything), ["shared"]);
+    write("['branch']");
+    let two = Config::load(&options(&root.join("two"), &home, &[])).unwrap();
+    assert_eq!(two.branch.prefix, "me");
+    assert!(!ids(&two).contains(&"shared".to_owned()), "{:?}", ids(&two));
+    // The others are as they were.
+    let one = Config::load(&options(&root.join("one"), &home, &[])).unwrap();
+    assert_eq!(ids(&one), ["only-one"]);
+    // Nothing shared at all.
+    write("[]");
+    let alone = Config::load(&options(&root.join("two"), &home, &[])).unwrap_err();
+    assert!(
+        format!("{alone:?}").contains("branch.prefix is required"),
+        "{alone:?}"
+    );
+    // A table the shared settings do not have is a typo, not a wish.
+    for (inherit, said) in [
+        (
+            "['branhc']",
+            "inherit names \"branhc\", which the shared settings do not have",
+        ),
+        (
+            "'branch'",
+            "repos.two.inherit must be a list of shared tables",
+        ),
+    ] {
+        write(inherit);
+        let error = Config::load(&options(&root.join("one"), &home, &[])).unwrap_err();
+        assert!(error.to_string().contains(said), "{error}");
+    }
+}
+
+#[test]
 fn a_listing_that_cannot_name_one_repository_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();

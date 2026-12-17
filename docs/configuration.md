@@ -81,6 +81,12 @@ worktree_root = "~/Code/relay-wt"
 - A name is lowercase letters, digits, `-` and `_`. Each repository sets its own
   `paths.main_clone` and `paths.worktree_root` (a shared `[paths]` cannot stand
   in for them), and no two repositories may share either path.
+- A repository that should not take everything shared lists the shared tables
+  it does take: `inherit = ["harness", "ui", "tmux"]` in its table gives it
+  those and nothing else, so one repository's review bot, dev server, webhook
+  listener and automations can stay at the top level (where builds from
+  before `[repos]` read them) without reaching the others. `inherit = []`
+  takes nothing; a name the shared settings do not have is an error.
 - Exactly one repository sets `primary = true`: the one a board opens on, and
   the one commands run for from a directory outside every listed repository. A
   lone repository is the primary without saying so.
