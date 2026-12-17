@@ -165,18 +165,22 @@ impl ClaudeHarness {
         );
         let transcript = session_jsonl_path(&self.paths.home, &request.worktree_path, &session_id);
         let mut args = vec!["--name".to_owned(), display_name];
-        // A conversation Claude Code already has is resumed: it refuses
-        // `--session-id` for one ("Session ID ... is already in use").
-        if transcript.is_file()
-            || super::identity::locate_transcript(
+        let transcript = transcript.is_file().then_some(transcript).or_else(|| {
+            super::identity::locate_transcript(
                 &self.paths.config_dir,
                 &request.worktree_path,
                 &session_id,
             )
             .path()
-            .is_some()
-        {
-            args.extend(["--resume".to_owned(), session_id]);
+            .map(Path::to_owned)
+        });
+        // A conversation Claude Code already has is resumed: it refuses
+        // `--session-id` for one ("Session ID ... is already in use"). One
+        // that was copied to another account is resumed as its copy, under
+        // the slot's name again.
+        if let Some(transcript) = transcript {
+            let resumed = super::identity::account_copy(&transcript).unwrap_or(session_id);
+            args.extend(["--resume".to_owned(), resumed]);
         } else {
             args.extend(["--session-id".to_owned(), session_id]);
         }
@@ -240,8 +244,15 @@ impl ClaudeHarness {
                         request.claude_generation(name.as_deref()),
                     );
                     let tmux_name = claude_tmux_name(&request.slug, name.as_deref());
-                    let found = live_entry_for(&entries, &cwd, &id, &tmux_name, name.is_none())
-                        .map(|entry| entry.cloned());
+                    let found = live_entry_for(
+                        &entries,
+                        &self.paths.config_dir,
+                        &cwd,
+                        &id,
+                        &tmux_name,
+                        name.is_none(),
+                    )
+                    .map(|entry| entry.cloned());
                     (name.clone(), found)
                 })
                 .collect();
@@ -465,7 +476,14 @@ impl ClaudeHarness {
         let dead = super::registry::read_dead_registry(&self.paths.sessions_dir());
         let cwd = super::lifecycle::canonical(&request.worktree_path);
         let tmux_name = claude_tmux_name(&request.slug, name.as_deref());
-        match live_entry_for(&dead, &cwd, launched, &tmux_name, name.is_none()) {
+        match live_entry_for(
+            &dead,
+            &self.paths.config_dir,
+            &cwd,
+            launched,
+            &tmux_name,
+            name.is_none(),
+        ) {
             Ok(Some(entry)) => return Some(turn_open(&entry.session_id)),
             Err(()) => return Some(false),
             Ok(None) => {}
@@ -883,6 +901,72 @@ mod tests {
         assert!(primary.extras.live_status);
         let state = primary.extras.session_state.as_ref().unwrap();
         assert!(state.busy() && !state.closable());
+    }
+
+    /// Resumed under another account, Claude Code copies the conversation:
+    /// the live process holds a new id under a new name. It is still the
+    /// slot's process, and the slot's next start resumes the copy.
+    #[test]
+    fn a_conversation_copied_to_another_account_is_still_the_slots() {
+        let tmp = tempdir().unwrap();
+        let paths = ClaudePaths::new(tmp.path().join("home"), tmp.path().join("cache"));
+        let harness = ClaudeHarness::new(paths.clone());
+        let worktree = tmp.path().join("repo-a");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(paths.sessions_dir()).unwrap();
+        let cwd = fs::canonicalize(&worktree).unwrap();
+        let own = crate::claude_session_id(&cwd, Some("review"));
+        let old = session_jsonl_path(&paths.home, &cwd, &own);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(
+            &old,
+            "{\"type\":\"session-owner\",\"accountUuid\":\"work\"}\n{\"type\":\"assistant\",\"message\":{\"stop_reason\":\"end_turn\"}}\n",
+        )
+        .unwrap();
+        fs::write(
+            old.with_file_name("copy.jsonl"),
+            format!(
+                "{{\"type\":\"session-owner\",\"accountUuid\":\"home\"}}\n{{\"type\":\"assistant\",\"forkedFrom\":{{\"sessionId\":\"{own}\",\"messageUuid\":\"m\"}},\"message\":{{\"stop_reason\":\"end_turn\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            paths.sessions_dir().join("me.json"),
+            serde_json::json!({"pid": std::process::id(), "sessionId": "copy",
+                "cwd": cwd, "name": "first prompt (Branch)", "status": "busy",
+                "startedAt": 1, "updatedAt": 2})
+            .to_string(),
+        )
+        .unwrap();
+        let request = DiscoveryRequest {
+            claude_generations: Default::default(),
+            slug: "repo-a".into(),
+            worktree_path: cwd.clone(),
+            live_session_id: None,
+        };
+        let found = harness
+            .discover(&request, &["repo-a~review".into()])
+            .unwrap();
+        let slot = found
+            .iter()
+            .find(|s| s.extras.managed_name.as_deref() == Some("review"))
+            .unwrap();
+        assert!(slot.extras.live_status, "{slot:?}");
+        assert_eq!(
+            slot.extras.derived_state,
+            Some(crate::DerivedState::Working)
+        );
+        let spawn = harness.build_spawn_command(&HarnessSpawnRequest {
+            slug: "repo-a".into(),
+            worktree_path: cwd,
+            managed_name: Some("review".into()),
+            resume_session_id: None,
+            display_label: None,
+            generation: 0,
+            full_permissions: false,
+        });
+        assert_eq!(spawn.args[..2], ["--name", "repo-a~review"]);
+        assert_eq!(spawn.args[2..], ["--resume", "copy"]);
     }
 
     /// Without hooks nothing links a process's conversations across a

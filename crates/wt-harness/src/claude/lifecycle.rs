@@ -244,6 +244,17 @@ impl ClaudeSessionManager {
         sessions
     }
 
+    /// The conversation the slot's next start resumes: its own, or the
+    /// copy another account made of it (`identity::account_copy`).
+    fn resumed_conversation(&self, target: &ClaudeSessionTarget) -> String {
+        let cwd = canonical(&target.cwd);
+        let own = target.conversation_id(&cwd);
+        super::identity::locate_transcript(&self.paths.config_dir, &cwd, &own)
+            .path()
+            .and_then(super::identity::account_copy)
+            .unwrap_or(own)
+    }
+
     pub fn find(
         &self,
         target: &ClaudeSessionTarget,
@@ -283,16 +294,41 @@ impl ClaudeSessionManager {
                             && (s.name.is_none() || s.name.as_deref() == Some("primary"))))
             })
             .collect();
-        if candidates.len() > 1 {
-            return Err(operation(
+        let several = || {
+            operation(
                 "find",
                 format!(
                     "multiple live Claude processes are associated with {}",
                     cwd.display()
                 ),
-            ));
+            )
+        };
+        if candidates.len() > 1 {
+            return Err(several());
         }
-        Ok(candidates.into_iter().next())
+        if let Some(found) = candidates.into_iter().next() {
+            return Ok(Some(found));
+        }
+        // Resumed under another account, Claude Code copies the conversation
+        // and gives the copy a new id and name: the process holding a copy
+        // of the slot's conversation is the slot's.
+        let copies: Vec<_> = self
+            .list()
+            .into_iter()
+            .filter(|s| {
+                s.cwd == cwd
+                    && super::registry::holds_account_copy(
+                        &self.paths.config_dir,
+                        &s.cwd,
+                        &s.session_id,
+                        &session_id,
+                    )
+            })
+            .collect();
+        if copies.len() > 1 {
+            return Err(several());
+        }
+        Ok(copies.into_iter().next())
     }
 
     pub async fn ensure(
@@ -1209,7 +1245,7 @@ impl ClaudeSessionManager {
             Ok(entry) => entry,
             Err(why) => return Ok(Outcome::Kept(why)),
         };
-        let launched = target.conversation_id(&canonical(&target.cwd));
+        let launched = self.resumed_conversation(target);
         if entry.session_id != launched {
             return settled(
                 "it holds a conversation started in it with /clear or /resume".to_owned(),
@@ -1318,7 +1354,7 @@ impl ClaudeSessionManager {
         if let Err(error) = self.ensure_slot_locked(target, carried, cancel).await {
             return failed(format!("it was ended but did not start again: {error}"));
         }
-        let launched = target.conversation_id(&canonical(&target.cwd));
+        let launched = self.resumed_conversation(target);
         let end = tokio::time::Instant::now() + self.start_timeout;
         let mut seen = format!(
             "it did not register within {}s",

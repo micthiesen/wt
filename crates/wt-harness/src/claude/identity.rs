@@ -156,6 +156,126 @@ fn search_projects(projects: &Path, file: &str) -> TranscriptLookup {
     TranscriptLookup::Missing
 }
 
+/// How much of a transcript's start is read for where it came from.
+const ORIGIN_HEAD_BYTES: u64 = 512 * 1024;
+/// How much of its end is read for an owner its start does not name.
+const OWNER_TAIL_BYTES: u64 = 1024 * 1024;
+/// The most copies of copies followed.
+const COPY_HOPS: usize = 8;
+
+fn owner_in(line: &str) -> Option<String> {
+    if !line.contains("\"type\":\"session-owner\"") {
+        return None;
+    }
+    let record = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    record
+        .get("accountUuid")?
+        .as_str()
+        .map(str::to_owned)
+        .filter(|account| !account.is_empty())
+}
+
+fn forked_from_in(line: &str) -> Option<String> {
+    const KEY: &str = "\"forkedFrom\":{\"sessionId\":\"";
+    let rest = &line[line.find(KEY)? + KEY.len()..];
+    let id = &rest[..rest.find('"')?];
+    (!id.is_empty() && !id.contains(['/', '\\']) && !id.starts_with('.')).then(|| id.to_owned())
+}
+
+/// The account a transcript's start says owns it and the conversation its
+/// first copied message came from.
+fn origin(transcript: &Path) -> (Option<String>, Option<String>) {
+    use std::io::{BufRead, Read};
+    let Ok(file) = std::fs::File::open(transcript) else {
+        return (None, None);
+    };
+    let (mut owner, mut parent) = (None, None);
+    for line in std::io::BufReader::new(file.take(ORIGIN_HEAD_BYTES))
+        .split(b'\n')
+        .map_while(Result::ok)
+    {
+        let line = String::from_utf8_lossy(&line);
+        owner = owner.or_else(|| owner_in(&line));
+        parent = parent.or_else(|| forked_from_in(&line));
+        if owner.is_some() && parent.is_some() {
+            break;
+        }
+    }
+    (owner, parent)
+}
+
+/// The account that owns a transcript: named at its start, or for one
+/// begun before Claude Code recorded owners, by its last owner record.
+fn owner(transcript: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if let (Some(owner), _) = origin(transcript) {
+        return Some(owner);
+    }
+    let mut file = std::fs::File::open(transcript).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(OWNER_TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    String::from_utf8_lossy(&tail)
+        .lines()
+        .rev()
+        .find_map(owner_in)
+}
+
+/// The conversation `transcript` is another account's copy of. Resuming a
+/// conversation a different account owns makes Claude Code ask to copy it;
+/// the copy has a new id and name, each copied message names the original
+/// in `forkedFrom`, and the two transcripts name different owners. A fork
+/// the same account made (`/branch`, `--fork-session`) is not one.
+fn copied_from(transcript: &Path) -> Option<String> {
+    let (copy_owner, parent) = origin(transcript);
+    let (copy_owner, parent) = (copy_owner?, parent?);
+    let original = transcript.with_file_name(format!("{parent}.jsonl"));
+    (owner(&original)? != copy_owner).then_some(parent)
+}
+
+/// Whether `transcript` is an account copy of conversation `session_id`,
+/// or a copy of such a copy.
+pub fn is_account_copy_of(transcript: &Path, session_id: &str) -> bool {
+    let mut at = transcript.to_owned();
+    for _ in 0..COPY_HOPS {
+        match copied_from(&at) {
+            Some(parent) if parent == session_id => return true,
+            Some(parent) => at = at.with_file_name(format!("{parent}.jsonl")),
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The conversation that continues the one in `transcript` after the
+/// account changed: its newest account copy, if any. Resuming the original
+/// again would ask to copy it again and drop what the copy has since.
+pub fn account_copy(transcript: &Path) -> Option<String> {
+    let session_id = transcript.file_stem()?.to_str()?;
+    let mut newest: Option<(std::time::SystemTime, String)> = None;
+    for entry in std::fs::read_dir(transcript.parent()?).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|x| x != "jsonl") || path == transcript {
+            continue;
+        }
+        let (Some(id), Ok(modified)) = (
+            path.file_stem().and_then(|stem| stem.to_str()),
+            entry.metadata().and_then(|meta| meta.modified()),
+        ) else {
+            continue;
+        };
+        if newest.as_ref().is_some_and(|(at, _)| *at >= modified) {
+            continue;
+        }
+        if is_account_copy_of(&path, session_id) {
+            newest = Some((modified, id.to_owned()));
+        }
+    }
+    newest.map(|(_, id)| id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +363,57 @@ mod tests {
             project_dir(Path::new("/home/u"), Path::new("/a_b/c.d")),
             PathBuf::from("/home/u/.claude/projects/-a-b-c-d")
         );
+    }
+
+    /// Resuming a conversation another account owns makes Claude Code copy
+    /// it under a new id. The copy continues the slot's conversation; a
+    /// fork the same account made does not.
+    #[test]
+    fn an_account_copy_continues_the_conversation_and_a_fork_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = |account: &str, id: &str| {
+            format!(
+                "{{\"type\":\"session-owner\",\"accountUuid\":\"{account}\",\"sessionId\":\"{id}\"}}\n"
+            )
+        };
+        let copied = |from: &str| {
+            format!(
+                "{{\"type\":\"user\",\"forkedFrom\":{{\"sessionId\":\"{from}\",\"messageUuid\":\"m\"}}}}\n"
+            )
+        };
+        let write = |id: &str, text: String| {
+            let path = tmp.path().join(format!("{id}.jsonl"));
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        // The slot's own conversation names its owner only after other
+        // records, as one resumed across Claude Code versions does.
+        let slot = write(
+            "slot",
+            format!("{{\"type\":\"mode\"}}\n{}", owner("work", "slot")),
+        );
+        assert_eq!(account_copy(&slot), None);
+        let fork = write("fork", owner("work", "fork") + &copied("slot"));
+        assert!(!is_account_copy_of(&fork, "slot"));
+        assert_eq!(account_copy(&slot), None);
+        let first = write("first", owner("home", "first") + &copied("slot"));
+        assert!(is_account_copy_of(&first, "slot"));
+        assert_eq!(account_copy(&slot).as_deref(), Some("first"));
+        // Back on the first account, the copy is copied again.
+        let second = write("second", owner("work", "second") + &copied("first"));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&second)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(is_account_copy_of(&second, "slot"));
+        assert_eq!(account_copy(&slot).as_deref(), Some("second"));
+        // An unrelated conversation, and one with no owner, are neither.
+        let other = write("other", owner("home", "other"));
+        assert!(!is_account_copy_of(&other, "slot"));
+        let unowned = write("unowned", copied("slot"));
+        assert!(!is_account_copy_of(&unowned, "slot"));
     }
 }

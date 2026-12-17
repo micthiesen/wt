@@ -280,10 +280,13 @@ fn process_start_epoch(_pid: u32) -> Option<i64> {
 /// The live registry entry of a wt slot: the one for its own conversation,
 /// else, after `/clear` or `/resume` rewrote `sessionId` in place, the one
 /// that still carries the slot's launch name in its directory. A primary
-/// may also adopt a process with no name. More than one candidate is
-/// ambiguous: `Err`.
+/// may also adopt a process with no name. Failing both, the one whose
+/// conversation is another account's copy of the slot's: Claude Code gives
+/// the copy a new id and a new name. More than one candidate is ambiguous:
+/// `Err`.
 pub fn live_entry_for<'a>(
     entries: &'a [RegistrySession],
+    config_dir: &Path,
     cwd: &Path,
     session_id: &str,
     tmux_name: &str,
@@ -310,10 +313,40 @@ pub fn live_entry_for<'a>(
         })
         .collect::<Vec<_>>();
     match named.as_slice() {
+        [] => {}
+        [one] => return Ok(Some(one)),
+        _ => return Err(()),
+    }
+    let copies = entries
+        .iter()
+        .filter(same_dir)
+        .filter(|entry| {
+            holds_account_copy(
+                config_dir,
+                Path::new(&entry.cwd),
+                &entry.session_id,
+                session_id,
+            )
+        })
+        .collect::<Vec<_>>();
+    match copies.as_slice() {
         [] => Ok(None),
         [one] => Ok(Some(one)),
         _ => Err(()),
     }
+}
+
+/// Whether the process in `cwd` holding conversation `held` holds an
+/// account copy of the slot conversation `session_id`.
+pub(super) fn holds_account_copy(
+    config_dir: &Path,
+    cwd: &Path,
+    held: &str,
+    session_id: &str,
+) -> bool {
+    super::identity::locate_transcript(config_dir, cwd, held)
+        .path()
+        .is_some_and(|transcript| super::identity::is_account_copy_of(transcript, session_id))
 }
 
 pub(super) fn pid_alive(pid: u32) -> bool {
