@@ -2111,7 +2111,7 @@ const PR_FRAGMENT: &str = r#"fragment PrFields on PullRequest {
 id number url title headRefName headRefOid baseRefName mergeCommit { oid } isDraft state mergeable mergeStateStatus mergedAt closedAt reviewDecision
 reviewRequests(first:20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Team { combinedSlug } } } }
 autoMergeRequest { enabledAt mergeMethod }
-commits(last:1) { nodes { commit { committedDate statusCheckRollup { contexts(first:50) { nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { databaseId workflow { databaseId } } } } ... on StatusContext { context state createdAt } } } } } } }
+commits(last:1) { nodes { commit { committedDate checkSuites(first:30) { nodes { status workflowRun { databaseId } } } statusCheckRollup { contexts(first:50) { nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { databaseId workflow { databaseId } } } } ... on StatusContext { context state createdAt } } } } } } }
 reviewThreads(first:50) { pageInfo { hasNextPage endCursor } nodes { id isResolved } }
 comments(last:COMMENT_FETCH_LIMIT) { nodes { author { login __typename } body createdAt updatedAt } }
 reviews(last:10) { nodes { author { login __typename } body state createdAt } }
@@ -2678,8 +2678,14 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let suites = pr
+        .pointer("/commits/nodes/0/commit/checkSuites/nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let (mut checks, mut failed_checks) = rollup_pr_checks(
         &contexts,
+        &suites,
         &options.ignored_checks,
         &options.review_bot_contexts,
         pr.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
@@ -3764,14 +3770,14 @@ mod transport_tests {
         // GitHub charges one point per hundred requests, and counts one
         // request per connection per parent node. Per branch: the PR
         // connection, then for each of its two PRs the review requests, the
-        // commit, its check contexts, the threads, the comments, the
+        // commit, its check suites and check contexts, the threads, the comments, the
         // reviews and the latest merge-queue removal. A chunk of eight, with
         // the merge queue, rounds to a point.
         let fragment = &PR_FRAGMENT[PR_FRAGMENT.find('{').unwrap()..];
         let connections = fragment.matches("(first:").count() + fragment.matches("(last:").count();
-        assert_eq!(connections, 7);
+        assert_eq!(connections, 8);
         let requests = CHUNK_SIZE * (1 + 2 * connections) + 1;
-        assert_eq!(requests, 121);
+        assert_eq!(requests, 137);
         assert_eq!((requests as f64 / 100.0).round() as u64, 1);
         // The author read asks one thread per alias, by ID.
         let authors = thread_authors_query(&["PRRT_a".into(), "PRRT_b".into()]);

@@ -268,16 +268,52 @@ pub fn rollup_checks(
 /// instead of waiting forever.
 pub(crate) fn rollup_pr_checks(
     raw: &[Value],
+    suites: &[Value],
     ignored_patterns: &[String],
     bot_contexts: &[String],
     draft: bool,
 ) -> (PrChecks, Vec<String>) {
     let (state, failed, only_skipped) = rollup(raw, ignored_patterns, bot_contexts);
-    if draft && only_skipped {
-        (PrChecks::Pass, failed)
+    let state = if draft && only_skipped {
+        PrChecks::Pass
     } else {
-        (state, failed)
+        state
+    };
+    if state != PrChecks::Fail && workflow_running(raw, suites, ignored_patterns, bot_contexts) {
+        return (PrChecks::Pending, failed);
     }
+    (state, failed)
+}
+
+/// Whether a workflow run on the head has jobs still to come. A run exists
+/// for a minute or more before its first job is registered as a check, and
+/// between its stages every job it has registered is finished: the checks
+/// alone then read as done. Other apps leave a suite queued for good, so
+/// only a suite with a workflow run counts, and not one whose jobs are all
+/// ignored checks.
+fn workflow_running(
+    raw: &[Value],
+    suites: &[Value],
+    ignored_patterns: &[String],
+    bot_contexts: &[String],
+) -> bool {
+    suites.iter().any(|suite| {
+        let Some(run) = suite
+            .pointer("/workflowRun/databaseId")
+            .and_then(Value::as_u64)
+        else {
+            return false;
+        };
+        if suite.get("status").and_then(Value::as_str) == Some("COMPLETED") {
+            return false;
+        }
+        let mut jobs = raw
+            .iter()
+            .filter(|check| workflow_run(check).is_some_and(|(id, _)| id == run))
+            .peekable();
+        jobs.peek().is_none()
+            || jobs.any(|check| !ignored(check_name(check), ignored_patterns, bot_contexts))
+    })
 }
 
 /// The state, the failed checks, and whether at least one check counted and
@@ -467,24 +503,66 @@ mod tests {
         );
         // While it is still a draft nothing more will start: that is its pass.
         assert_eq!(
-            rollup_pr_checks(&draft, &[], &[], true),
+            rollup_pr_checks(&draft, &[], &[], &[], true),
             (PrChecks::Pass, Vec::new())
         );
         assert_eq!(
-            rollup_pr_checks(&draft, &[], &[], false),
+            rollup_pr_checks(&draft, &[], &[], &[], false),
             (PrChecks::None, Vec::new())
         );
         // A draft with no check at all, or one still running, has not had its run.
-        assert_eq!(rollup_pr_checks(&[], &[], &[], true).0, PrChecks::None);
+        assert_eq!(rollup_pr_checks(&[], &[], &[], &[], true).0, PrChecks::None);
         let mut running = draft.clone();
         running.push(json!({"__typename":"CheckRun","name":"Tests","status":"IN_PROGRESS","startedAt":"2026-01-01T00:01:00Z"}));
         assert_eq!(
-            rollup_pr_checks(&running, &[], &[], true).0,
+            rollup_pr_checks(&running, &[], &[], &[], true).0,
             PrChecks::Pending
         );
         let mut ran = draft.clone();
         ran.push(json!({"__typename":"CheckRun","name":"Tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:01:00Z"}));
         assert_eq!(rollup_checks(&ran, &[], &[]), (PrChecks::Pass, Vec::new()));
+    }
+
+    #[test]
+    fn a_workflow_run_with_jobs_still_to_come_is_pending() {
+        let job = |name: &str, run: u64| json!({"__typename":"CheckRun","name":name,"status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:00:00Z","checkSuite":{"workflowRun":{"databaseId":run,"workflow":{"databaseId":run}}}});
+        let suite = |status: &str, run: Option<u64>| json!({"status":status,"workflowRun":run.map(|id| json!({"databaseId":id}))});
+        let checks = vec![job("Migrations", 1), job("Detect", 2)];
+        let rolled = |suites: &[Value], ignored: &[String]| {
+            rollup_pr_checks(&checks, suites, ignored, &[], false).0
+        };
+        let done = suite("COMPLETED", Some(1));
+        assert_eq!(rolled(std::slice::from_ref(&done), &[]), PrChecks::Pass);
+        // A run that has registered no job yet, and one between its stages.
+        assert_eq!(
+            rolled(&[done.clone(), suite("QUEUED", Some(3))], &[]),
+            PrChecks::Pending
+        );
+        assert_eq!(
+            rolled(&[done.clone(), suite("IN_PROGRESS", Some(2))], &[]),
+            PrChecks::Pending
+        );
+        // Another app's suite stays queued for good; an ignored check's run
+        // does not hold the rest.
+        assert_eq!(
+            rolled(&[done.clone(), suite("QUEUED", None)], &[]),
+            PrChecks::Pass
+        );
+        assert_eq!(
+            rolled(
+                &[done, suite("IN_PROGRESS", Some(2))],
+                &["detect".to_owned()]
+            ),
+            PrChecks::Pass
+        );
+        // A failure is known at once.
+        let failed = vec![
+            json!({"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-01-01T00:00:00Z"}),
+        ];
+        assert_eq!(
+            rollup_pr_checks(&failed, &[suite("QUEUED", Some(3))], &[], &[], false).0,
+            PrChecks::Fail
+        );
     }
 
     #[test]
