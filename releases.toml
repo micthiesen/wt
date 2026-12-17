@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.86"
+date = "2026-12-17"
+title = "wt wait settled holds while a workflow run has jobs still to come"
+highlights = [
+  "wait settled and green no longer answer before a workflow's jobs are registered",
+]
+
+[[release]]
 version = "0.2.85"
 date = "2026-12-17"
 title = "wt wait green no longer holds on a draft's skipped checks"
