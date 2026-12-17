@@ -333,7 +333,7 @@ mod tests {
         let error = target(&fixture.ctx, Some("B4@cachy")).await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "B4@cachy is a worktree on cachy; run the command on cachy: `wt <command> B4`"
+            "B4@cachy is a worktree of cachy; run the command for it: `wt --repo cachy <command> B4`"
         );
         fixture.close().await.unwrap();
     }

@@ -44,8 +44,9 @@ repositories can issue the same two characters, with `B4 ▣ slug` in its
 details border and `B4@relay <slug>` in text, a form no ID of this
 repository takes; and left out on every
 row, the marker keeping two blanks, when the pane is narrower than 36 cells,
-where, if any row is remote, the ID's cells stay for its server glyph and
-stand blank on local rows, so titles still start in one column),
+where, if any row is another repository's, the ID's cells stay to hold a
+server glyph on those rows and stand blank on the rest, so titles still
+start in one column),
 the title exactly as named (issue
 identity appears in details, never as a title prefix), a dim `→ Section` when a stack member sits apart
 from its parent's section, and a right-aligned glyph cluster. The cluster's

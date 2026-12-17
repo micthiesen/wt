@@ -393,7 +393,7 @@ fn member_line(
     let gap = if right_cells > 0 { MEMBER_GAP } else { 0 };
     // The title takes everything the status columns, flush right as in the
     // list, leave.
-    let ids = row.id.is_some() && super::list::shows_ids(width);
+    let ids = (row.id.is_some() || row.hosted_id.is_some()) && super::list::shows_ids(width);
     let room = width.saturating_sub(badges::prefix_cells(ids) + gap + right_cells);
     let label = truncate_end(label, room);
     let pad = room.saturating_sub(label.width()) + gap;
@@ -402,17 +402,31 @@ fn member_line(
     } else {
         theme::fg(theme::FG)
     };
-    let mut spans = badges::prefix(
-        marker.glyph,
-        theme::fg(marker.color),
-        row.id,
-        ids,
-        if super::list::being_removed(row) {
-            theme::dim()
-        } else {
-            theme::id(ratatui::style::Style::new())
-        },
-    )
+    // As the list draws it: another repository's ID in the remote colour.
+    let mut spans = match &row.hosted_id {
+        Some(hosted) => badges::hosted_prefix(
+            marker.glyph,
+            theme::fg(marker.color),
+            Some(hosted),
+            ids,
+            if super::list::being_removed(row) {
+                theme::dim()
+            } else {
+                theme::fg(badges::REMOTE_HOST.color)
+            },
+        ),
+        None => badges::prefix(
+            marker.glyph,
+            theme::fg(marker.color),
+            row.id,
+            ids,
+            if super::list::being_removed(row) {
+                theme::dim()
+            } else {
+                theme::id(ratatui::style::Style::new())
+            },
+        ),
+    }
     .to_vec();
     spans.extend([Span::styled(label, title), Span::raw(" ".repeat(pad))]);
     spans.extend(right);

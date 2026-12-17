@@ -898,7 +898,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "B4@cachy is a worktree on cachy; run the command on cachy: `wt <command> B4`"
+            "B4@cachy is a worktree of cachy; run the command for it: `wt --repo cachy <command> B4`"
         );
         assert_eq!(
             numbered_target(&fixture.ctx, "some-slug", &[])

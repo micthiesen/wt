@@ -301,15 +301,15 @@ pub fn resolve_from_inventory(
     Ok(record.clone())
 }
 
-/// Refuses another host's ID (`B4@cachy`), naming the command that acts
-/// on it there. A caller that reads an unresolved name some other way (a
+/// Refuses another repository's ID (`B4@relay`), naming the command that
+/// acts on it there. A caller that reads an unresolved name some other way (a
 /// removed slug, an agent target) asks first, so the hint is not lost.
 pub fn refuse_hosted_id(input: &str) -> Result<()> {
     match wt_core::HostedWorktreeId::parse(input) {
         Some(hosted) => {
             let host = hosted.host();
             Err(anyhow!(
-                "{hosted} is a worktree on {host}; run the command on {host}: `wt <command> {}`",
+                "{hosted} is a worktree of {host}; run the command for it: `wt --repo {host} <command> {}`",
                 hosted.on_host()
             ))
         }
@@ -576,7 +576,7 @@ mod tests {
                 refused
             );
         }
-        let routed = "B4@cachy is a worktree on cachy; run the command on cachy: `wt <command> B4`";
+        let routed = "B4@cachy is a worktree of cachy; run the command for it: `wt --repo cachy <command> B4`";
         for input in ["B4@cachy", "b4@cachy"] {
             assert_eq!(
                 resolve_from_inventory(&records, &ids, input, true)
