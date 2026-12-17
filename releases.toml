@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.82"
+date = "2026-12-17"
+title = "A conversation copied to another account stays the slot's"
+highlights = [
+  "After switching Claude accounts, wt follows the copied conversation",
+]
+
+[[release]]
 version = "0.2.81"
 date = "2026-12-17"
 title = "wt service install reaches every listed repository"
