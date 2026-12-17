@@ -254,6 +254,20 @@ fn header(frame: &mut Frame<'_>, model: &Model, area: Rect) {
             base.fg(theme::FG_DIM),
         ));
     }
+    // A listed repository whose service does not answer: its rows, if it
+    // has any, are last known state, and the reason is in their details
+    // and in the answer to any key that needs it.
+    for host in board
+        .host_errors
+        .iter()
+        .filter(|(_, error)| error.as_str() != wt_board::repos::STARTING)
+        .map(|(host, _)| host)
+    {
+        right.push(Span::styled(
+            format!("{} unavailable  ", wt_core::sanitize_terminal_text(host)),
+            base.fg(theme::WARN),
+        ));
+    }
     if let Some(notice) = &board.update_notice {
         // Low priority by design: dim, no color, refreshed every few hours.
         right.push(Span::styled(

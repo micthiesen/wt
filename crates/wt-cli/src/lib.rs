@@ -623,7 +623,7 @@ fn run(mut cli: Cli) -> Result<i32> {
         }
     };
     let result = runtime.block_on(async move {
-        let scope = TaskScope::new();
+        let scope = Arc::new(TaskScope::new());
         let mut scope_drained = false;
         let token = scope.token();
         if let Err(error) = signals::start(&scope, token.clone()) {
@@ -783,7 +783,7 @@ async fn run_application(
     options: LoadOptions,
     config: Arc<Config>,
     every_repository: bool,
-    scope: &TaskScope,
+    scope: &Arc<TaskScope>,
     token: tokio_util::sync::CancellationToken,
     scope_drained: &mut bool,
 ) -> Result<i32> {
@@ -1025,8 +1025,9 @@ async fn join_repositories(
     primary: wt_host::terminal_client::Connected,
     options: &LoadOptions,
     config: &Config,
-    scope: &TaskScope,
+    scope: &Arc<TaskScope>,
 ) -> wt_host::terminal_client::Connected {
+    use wt_host::repo_boards::{Attempt, Peer};
     let Some(name) = config.repo_name.clone() else {
         return primary;
     };
@@ -1037,35 +1038,32 @@ async fn join_repositories(
             .insert(wt_config::REPO_ENV.into(), repo.name.clone());
         options.cwd = repo.main_clone.clone();
         let name = repo.name.clone();
-        async move {
-            let load = options.clone();
-            let started = async {
+        let scope = scope.clone();
+        // The configuration is read again at each try: the reason may be
+        // a mistake in it that the person has since fixed.
+        let start = move || -> Attempt {
+            let (options, scope) = (options.clone(), scope.clone());
+            Box::pin(async move {
+                let load = options.clone();
                 let config = tokio::task::spawn_blocking(move || Config::load(&load)).await??;
                 if !config.service.enabled {
                     anyhow::bail!("its wt service is switched off");
                 }
-                match commands::service::start_board(&options, &config, scope).await? {
-                    commands::service::BoardStart::Connected(connected) => Ok(connected),
-                    commands::service::BoardStart::InProcess(_)
-                    | commands::service::BoardStart::Exit(_) => {
-                        anyhow::bail!("its wt service did not start")
-                    }
-                }
-            }
-            .await;
-            (name, started)
-        }
+                commands::service::join_board(&options, &config, &scope).await
+            })
+        };
+        async move { (name, start().await, start) }
     });
     let mut others = Vec::new();
-    let mut absent = Vec::new();
-    for (name, started) in futures_util::future::join_all(starts).await {
-        match started {
-            Ok(connected) => others.push(wt_host::repo_boards::Repository { name, connected }),
+    for (name, started, start) in futures_util::future::join_all(starts).await {
+        others.push(match started {
+            Ok(connected) => Peer::connected(name, connected),
             Err(error) => {
-                tracing::warn!(repository = %name, error = %format!("{error:#}"), "a listed repository is not on the board");
-                absent.push((name, format!("{error:#}")));
+                let why = format!("{error:#}");
+                tracing::warn!(repository = %name, error = %why, "a listed repository is not on the board yet");
+                Peer::late(scope, name, why, start)
             }
-        }
+        });
     }
     wt_host::repo_boards::join(
         scope,
@@ -1074,7 +1072,6 @@ async fn join_repositories(
             connected: primary,
         },
         others,
-        absent,
     )
 }
 

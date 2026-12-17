@@ -616,6 +616,18 @@ async fn print_banners(ctx: &AppContext) -> Result<()> {
         "{}",
         super::service::doctor_line(&options, &ctx.config).await
     );
+    let (unit_options, unit_config) = (options.clone(), ctx.config.clone());
+    let without = tokio::task::spawn_blocking(move || {
+        super::service::repositories_without_unit(&unit_options, &unit_config)
+    })
+    .await
+    .unwrap_or_default();
+    if !without.is_empty() {
+        println!(
+            "warn service: no login unit for {}; its engine runs only while a board is open. `wt service install` adds one for every listed repository",
+            without.join(", ")
+        );
+    }
     let delivery = tokio::fs::read_to_string(wt_sources::mcp_delivery::report_path(&ctx.config))
         .await
         .ok();

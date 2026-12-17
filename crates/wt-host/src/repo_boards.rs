@@ -8,7 +8,10 @@
 
 use std::{
     collections::BTreeMap,
+    future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::{Result, bail};
@@ -30,17 +33,170 @@ pub struct Repository {
     pub connected: Connected,
 }
 
+/// Another listed repository: its board and where its requests go, whether
+/// its service answers yet ([`Peer::late`]) or not.
+pub struct Peer {
+    pub name: String,
+    pub board: SourceHandle<Board>,
+    pub actions: UiActions,
+}
+
+/// One try at reaching a repository's service.
+pub type Attempt = Pin<Box<dyn Future<Output = Result<Connected>> + Send>>;
+
+/// The first wait before trying a repository's service again, doubled
+/// after each failure up to [`RETRY_MOST`].
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MOST: Duration = Duration::from_secs(60);
+
+const LATE_REASON: &str = "a relay of another repository's board; that repository's service restores and persists what may be cached";
+
+impl Peer {
+    pub fn connected(name: String, connected: Connected) -> Self {
+        Self {
+            name,
+            board: connected.board,
+            actions: connected.actions,
+        }
+    }
+
+    /// A repository whose service did not answer when the board opened.
+    /// The board names it with `why` and refuses what is asked of it, while
+    /// `retry` is tried again until it connects; from then on it is a
+    /// repository like the others.
+    pub fn late(
+        scope: &TaskScope,
+        name: String,
+        why: String,
+        retry: impl Fn() -> Attempt + Send + 'static,
+    ) -> Self {
+        let (board, mut publisher) =
+            wt_runtime::relay_channel(scope, "repository-board", LATE_REASON);
+        let (actions, controller) = wt_board::action_channel();
+        let stop = scope.token();
+        let repository = name.clone();
+        scope.spawn(async move {
+            let snapshots = publisher.snapshots();
+            let ActionController {
+                mut requests,
+                mut background,
+                mut views,
+                replies,
+                mut events,
+            } = controller;
+            let refuse = |request: UiRequest, why: &str| UiReply {
+                operation_id: Some(request.id),
+                ui_generation: Some(request.generation),
+                ..UiReply::failure(format!("{why}; wt keeps trying"))
+            };
+            let mut why = why;
+            snapshots.fail(why.clone());
+            let mut wait = RETRY_FIRST;
+            let mut attempt: Option<Attempt> = None;
+            let mut sleep = Box::pin(tokio::time::sleep(wait));
+            let connected = loop {
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    _ = &mut sleep, if attempt.is_none() => attempt = Some(retry()),
+                    result = running(&mut attempt) => {
+                        attempt = None;
+                        match result {
+                            Ok(connected) => break connected,
+                            Err(error) => {
+                                why = format!("{error:#}");
+                                snapshots.fail(why.clone());
+                                wait = (wait * 2).min(RETRY_MOST);
+                                sleep = Box::pin(tokio::time::sleep(wait));
+                            }
+                        }
+                    }
+                    request = requests.recv() => match request {
+                        Some(request) => { let _ = replies.send(refuse(request, &why)).await; }
+                        None => return,
+                    },
+                    request = background.recv() => match request {
+                        Some(request) => { let _ = replies.send(refuse(request, &why)).await; }
+                        None => return,
+                    },
+                    asked = publisher.requested() => {
+                        if asked.is_none() { return; }
+                        publisher.take_demand();
+                    }
+                    event = events.recv() => if event.is_none() { return },
+                }
+            };
+            tracing::info!(%repository, "a listed repository joined the board");
+            let UiActions {
+                requests: to_requests,
+                background: to_background,
+                views: to_views,
+                replies: mut from_replies,
+                events: to_events,
+                clock: _,
+            } = connected.actions;
+            let theirs = connected.board;
+            let mut updates = theirs.subscribe();
+            updates.mark_changed();
+            to_views.send_replace(views.borrow_and_update().clone());
+            loop {
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    changed = updates.changed() => {
+                        if changed.is_err() { return; }
+                        let snapshot = updates.borrow_and_update().clone();
+                        snapshots.publish(
+                            snapshot.data().cloned(),
+                            snapshot.state().clone(),
+                            snapshot.domains().clone(),
+                        );
+                    }
+                    asked = publisher.requested() => {
+                        if asked.is_none() { return; }
+                        theirs.forward(&publisher.take_demand());
+                    }
+                    request = requests.recv() => match request {
+                        Some(request) => { let _ = to_requests.send(request).await; }
+                        None => return,
+                    },
+                    request = background.recv() => match request {
+                        Some(request) => { let _ = to_background.send(request).await; }
+                        None => return,
+                    },
+                    changed = views.changed() => {
+                        if changed.is_err() { return; }
+                        to_views.send_replace(views.borrow_and_update().clone());
+                    }
+                    event = events.recv() => match event {
+                        Some(event) => { let _ = to_events.send(event); }
+                        None => return,
+                    },
+                    reply = from_replies.recv() => match reply {
+                        Some(reply) => { let _ = replies.send(reply).await; }
+                        None => return,
+                    },
+                }
+            }
+        });
+        Self {
+            name,
+            board,
+            actions,
+        }
+    }
+}
+
+/// The attempt under way, or never when there is none.
+async fn running(attempt: &mut Option<Attempt>) -> Result<Connected> {
+    match attempt {
+        Some(attempt) => attempt.await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The primary repository's connection, showing `others` on the same board.
 /// The service lifecycle a board follows (relaunch, loss) is the primary's.
-/// `absent` names the repositories whose service could not be reached, and
-/// why: the board says so instead of leaving them out without a word.
-pub fn join(
-    scope: &TaskScope,
-    primary: Repository,
-    others: Vec<Repository>,
-    absent: Vec<(String, String)>,
-) -> Connected {
-    if others.is_empty() && absent.is_empty() {
+pub fn join(scope: &TaskScope, primary: Repository, others: Vec<Peer>) -> Connected {
+    if others.is_empty() {
         return primary.connected;
     }
     let Connected {
@@ -58,16 +214,12 @@ pub fn join(
     inboxes.push(replies);
     let mut boards = Vec::new();
     for other in others {
-        boards.push((other.name.clone(), other.connected.board.clone()));
-        let (link, replies) = Link::of(
-            Some(other.name),
-            other.connected.board,
-            other.connected.actions,
-        );
+        boards.push((other.name.clone(), other.board.clone()));
+        let (link, replies) = Link::of(Some(other.name), other.board, other.actions);
         links.push(link);
         inboxes.push(replies);
     }
-    let merged = merged_board(scope, primary.name, board, boards, absent);
+    let merged = merged_board(scope, primary.name, board, boards);
     let (mut actions, controller) = wt_board::action_channel();
     // Accept stamps of the primary's own writes are on its service's clock;
     // another repository's are told apart by not being on it.
@@ -132,7 +284,6 @@ fn merged_board(
     primary_name: String,
     primary: SourceHandle<Board>,
     others: Vec<(String, SourceHandle<Board>)>,
-    absent: Vec<(String, String)>,
 ) -> SourceHandle<Board> {
     let (output, mut publisher) = derived_channel(scope, "repositories");
     let (changed, mut changes) = mpsc::channel(1);
@@ -201,12 +352,6 @@ fn merged_board(
                     domains: Some(snapshot.domains()),
                     error: error.as_deref(),
                 })
-                .chain(absent.iter().map(|(name, error)| RepoBoard {
-                    name: name.as_str(),
-                    board: None,
-                    domains: None,
-                    error: Some(error.as_str()),
-                }))
                 .collect();
             let merged = repos::merge(&data, &primary_name, &others);
             publisher.publish(base.with_data(Some(Arc::new(merged))));
@@ -729,6 +874,114 @@ mod tests {
 
     fn relay(key: &str) -> String {
         remote_worktree_ledger_key("relay", key)
+    }
+
+    fn service(
+        scope: &TaskScope,
+    ) -> (
+        Connected,
+        wt_runtime::RelayPublisher<Board>,
+        ActionController,
+    ) {
+        let (board, publisher) = wt_runtime::relay_channel(scope, "test-board", "a test");
+        let (actions, controller) = wt_board::action_channel();
+        let connected = Connected {
+            hello: wt_app_core::terminal_protocol::ServiceHello {
+                protocol: 0,
+                build: "b".into(),
+                pid: 1,
+                config: String::new(),
+                clock_epoch: 0,
+                keep_running: false,
+                manager: wt_app_core::terminal_protocol::ServiceManager::None,
+                started_at_ms: 0,
+            },
+            board,
+            actions,
+            lost: Default::default(),
+            relaunch: Default::default(),
+        };
+        (connected, publisher, controller)
+    }
+
+    /// A repository whose service did not answer when the board opened is
+    /// named with the reason and refuses requests; it joins when a later
+    /// try connects, and is served like any other from then on.
+    #[tokio::test(start_paused = true)]
+    async fn a_repository_that_was_down_joins_the_board_when_its_service_answers() {
+        let scope = TaskScope::new();
+        let (connected, theirs, mut their_controller) = service(&scope);
+        let tries = Arc::new(Mutex::new((0, Some(connected))));
+        let retry = {
+            let tries = tries.clone();
+            move || -> Attempt {
+                let tries = tries.clone();
+                Box::pin(async move {
+                    let mut tries = tries.lock().unwrap();
+                    tries.0 += 1;
+                    if tries.0 == 1 {
+                        bail!("still down");
+                    }
+                    Ok(tries.1.take().unwrap())
+                })
+            }
+        };
+        let mut peer = Peer::late(&scope, "relay".into(), "could not start".into(), retry);
+        let mut updates = peer.board.subscribe();
+        updates.changed().await.unwrap();
+        assert!(
+            matches!(updates.borrow_and_update().state(), SourceState::Failed(why) if &**why == "could not start")
+        );
+        peer.actions
+            .requests
+            .send(UiRequest {
+                id: 7,
+                generation: 1,
+                action: UiAction::HardRefresh,
+                cancellation: Default::default(),
+            })
+            .await
+            .unwrap();
+        let refused = peer.actions.replies.recv().await.unwrap();
+        assert_eq!(refused.operation_id, Some(7));
+        assert!(
+            refused.message.contains("could not start; wt keeps trying"),
+            "{}",
+            refused.message
+        );
+
+        // The first try fails and its reason replaces the old one.
+        tokio::time::sleep(RETRY_FIRST + Duration::from_millis(10)).await;
+        updates.changed().await.unwrap();
+        assert!(
+            matches!(updates.borrow_and_update().state(), SourceState::Failed(why) if &**why == "still down")
+        );
+        // The second, twice as long after, connects.
+        tokio::time::sleep(RETRY_FIRST * 2 + Duration::from_millis(10)).await;
+        theirs.snapshots().publish(
+            Some(Arc::new(Board::default())),
+            SourceState::Ready,
+            Default::default(),
+        );
+        loop {
+            updates.changed().await.unwrap();
+            if updates.borrow_and_update().data().is_some() {
+                break;
+            }
+        }
+        peer.actions
+            .requests
+            .send(UiRequest {
+                id: 8,
+                generation: 1,
+                action: UiAction::HardRefresh,
+                cancellation: Default::default(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(their_controller.requests.recv().await.unwrap().id, 8);
+        assert_eq!(tries.lock().unwrap().0, 2);
+        scope.shutdown(Duration::from_secs(1)).await.unwrap();
     }
 
     #[test]

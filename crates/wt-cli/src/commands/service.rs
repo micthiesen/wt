@@ -51,14 +51,17 @@ pub enum ServiceCommand {
     /// a login unit installed its manager restarts it, and it reads the
     /// login shell's environment again.
     Restart,
-    /// Start this repository's service at login and restart it after a
-    /// crash: a launchd agent running the stable launcher. Stops a service a board started, so one runs.
+    /// Start the service at login and restart it after a crash: a launchd
+    /// agent running the stable launcher. Stops a service a board started,
+    /// so one runs. With several repositories in the user config it
+    /// installs one for each, unless `--repo` names one.
     Install {
         /// Unload and reload the unit even when it is already current.
         #[arg(long)]
         force: bool,
     },
-    /// Remove the login unit and stop the service it runs.
+    /// Remove the login unit and stop the service it runs: every listed
+    /// repository's, unless `--repo` names one.
     Uninstall,
     /// Print the end of the service's own output (service.log).
     Logs {
@@ -1180,6 +1183,31 @@ pub(crate) async fn start_board(
     config: &Config,
     scope: &TaskScope,
 ) -> Result<BoardStart> {
+    start_board_as(options, config, scope, false).await
+}
+
+/// Connect a board that is already another repository's to this one's
+/// service, starting it like [`start_board`]. Such a board never runs this
+/// repository's engine itself, never becomes another build for it, and
+/// may already be drawing: nothing is printed, and what would end a
+/// starting board is the error.
+pub(crate) async fn join_board(
+    options: &LoadOptions,
+    config: &Config,
+    scope: &TaskScope,
+) -> Result<terminal_client::Connected> {
+    match start_board_as(options, config, scope, true).await? {
+        BoardStart::Connected(connected) => Ok(connected),
+        BoardStart::InProcess(_) | BoardStart::Exit(_) => bail!("its wt service did not start"),
+    }
+}
+
+async fn start_board_as(
+    options: &LoadOptions,
+    config: &Config,
+    scope: &TaskScope,
+    peer: bool,
+) -> Result<BoardStart> {
     let paths = ServicePaths::of(options, config);
     let spawner = Spawner::new(options, config);
     let unit = unit_for(options, config);
@@ -1233,7 +1261,9 @@ pub(crate) async fn start_board(
             && began.elapsed() >= STARTING_NOTICE_AFTER
         {
             starting_said = true;
-            eprintln!("wt: starting the wt service");
+            if !peer {
+                eprintln!("wt: starting the wt service");
+            }
         }
         let attempt = Link::open(
             &paths.socket,
@@ -1272,7 +1302,9 @@ pub(crate) async fn start_board(
                 (Skew::Restart(reason), attempt) if restarts < 2 => {
                     drop(attempt);
                     restarts += 1;
-                    eprintln!("wt: restarting the wt service ({})", reason.describe());
+                    if !peer {
+                        eprintln!("wt: restarting the wt service ({})", reason.describe());
+                    }
                     // In place keeps the service's environment and privacy
                     // context and needs no spawn. It cannot help a
                     // development board on another build (the service would
@@ -1339,6 +1371,9 @@ pub(crate) async fn start_board(
                     "the wt service runs build {service_build} under {}; this development build ({build}) will not replace it. Run this board in-process with WT_SERVICE=off",
                     manager_name(service.manager)
                 ),
+                (Skew::Reexec { target_build }, _) if peer => bail!(
+                    "its wt service runs the installed build {target_build}, which this board is not"
+                ),
                 (Skew::Reexec { target_build }, _) => {
                     if let Some(launcher) = launcher() {
                         let error = relaunch_board(&launcher, None);
@@ -1390,6 +1425,7 @@ pub(crate) async fn start_board(
                             "the wt service exited as it started (see {})",
                             paths.log.display()
                         ),
+                        peer,
                     )
                     .await;
                 }
@@ -1404,6 +1440,7 @@ pub(crate) async fn start_board(
                             &paths,
                             &mut spawned,
                             &format!("could not start the wt service: {error:#}"),
+                            peer,
                         )
                         .await;
                     }
@@ -1418,10 +1455,12 @@ pub(crate) async fn start_board(
                 Ok(ControlReply::Status(status)) if status.stopping.is_some() => {
                     if draining_said != Some(status.in_flight) {
                         draining_said = Some(status.in_flight);
-                        eprintln!(
-                            "wt: the wt service is stopping; waiting for {} accepted action(s) to finish",
-                            status.in_flight
-                        );
+                        if !peer {
+                            eprintln!(
+                                "wt: the wt service is stopping; waiting for {} accepted action(s) to finish",
+                                status.in_flight
+                            );
+                        }
                     }
                     deadline = Instant::now() + Duration::from_secs(1);
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1468,6 +1507,7 @@ pub(crate) async fn start_board(
                     start_wait().as_secs(),
                     paths.log.display()
                 ),
+                peer,
             )
             .await;
         }
@@ -1507,9 +1547,13 @@ async fn fall_back(
     paths: &ServicePaths,
     spawned: &mut Option<Spawned>,
     why: &str,
+    peer: bool,
 ) -> Result<BoardStart> {
     if let Some(spawned) = spawned.take() {
         spawned.stop().await;
+    }
+    if peer {
+        bail!("{why}");
     }
     let lock = match private_dir(&paths.dir) {
         Ok(()) => {
@@ -2017,8 +2061,15 @@ pub(crate) async fn command(
     let paths = ServicePaths::of(options, config);
     match command {
         ServiceCommand::Run { .. } => unreachable!("run composes the engine"),
-        ServiceCommand::Install { force } => install(options, config, &paths, *force).await,
-        ServiceCommand::Uninstall => uninstall(options, config, &paths).await,
+        ServiceCommand::Install { force } => {
+            let code = install(options, config, &paths, *force).await?;
+            let force = force.then_some("--force");
+            Ok(code.max(each_other_repository(options, config, "install", force).await))
+        }
+        ServiceCommand::Uninstall => {
+            let code = uninstall(options, config, &paths).await?;
+            Ok(code.max(each_other_repository(options, config, "uninstall", None).await))
+        }
         ServiceCommand::Reconcile => unreachable!("reconcile runs before configuration loads"),
         ServiceCommand::Status { json } => {
             let view = status_view(options, config).await;
@@ -2402,6 +2453,73 @@ fn require_owned(unit: &Unit, ownership: Ownership) -> Result<()> {
             unit.path.display()
         ),
     }
+}
+
+/// Run `wt --repo <name> service <verb>` for every other listed
+/// repository, unless this command was aimed at one with `--repo`: the
+/// login units are one decision for the whole user config. Each repository
+/// is its own process because a process loads one configuration. Returns
+/// the worst exit code.
+async fn each_other_repository(
+    options: &LoadOptions,
+    config: &Config,
+    verb: &str,
+    flag: Option<&str>,
+) -> i32 {
+    let aimed = options
+        .env
+        .get(wt_config::REPO_ENV)
+        .is_some_and(|name| !name.trim().is_empty());
+    if aimed {
+        return 0;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return 0;
+    };
+    let mut worst = 0;
+    for repo in config.other_repos() {
+        let status = tokio::process::Command::new(&exe)
+            .args(["--repo", &repo.name, "service", verb])
+            .args(flag)
+            .current_dir(&options.home)
+            .status()
+            .await;
+        match status {
+            Ok(status) => worst = worst.max(status.code().unwrap_or(1)),
+            Err(error) => {
+                eprintln!("wt: could not run wt for {}: {error}", repo.name);
+                worst = worst.max(1);
+            }
+        }
+    }
+    worst
+}
+
+/// The other listed repositories that have no login unit while some
+/// listed repository has one: after a login their engines would not run
+/// until a board opened.
+pub(crate) fn repositories_without_unit(options: &LoadOptions, config: &Config) -> Vec<String> {
+    let mut any = installed_unit(options, config).is_some();
+    let mut without = Vec::new();
+    if !any && config.repo_name.is_some() {
+        without.extend(config.repo_name.clone());
+    }
+    for repo in config.other_repos() {
+        let mut options = options.clone();
+        options
+            .env
+            .insert(wt_config::REPO_ENV.into(), repo.name.clone());
+        options.cwd = repo.main_clone.clone();
+        let Ok(config) = Config::load(&options) else {
+            continue;
+        };
+        if installed_unit(&options, &config).is_some() {
+            any = true;
+        } else {
+            without.push(repo.name.clone());
+        }
+    }
+    if any { without } else { Vec::new() }
 }
 
 /// `wt service install`.

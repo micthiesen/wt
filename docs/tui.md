@@ -950,8 +950,9 @@ of this guide calls such a row a remote row and its repository its host.
 - A repository whose service stops while the board is open keeps its last
   rows, marked unavailable in their details, and its keys answer with the
   reason; it returns by itself when the service does. One that could not be
-  started when the board opened is not shown: the log says why, and it joins
-  the next time the board starts.
+  started when the board opened is named in the header (`relay unavailable`)
+  and tried again, 5 seconds later and then at most a minute apart; a key
+  that needs it answers with the reason, and its rows join when it answers.
 - `wt --repo <name>` opens one repository's board alone.
 
 ### Worktrees and organization

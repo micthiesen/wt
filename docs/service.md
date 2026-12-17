@@ -107,7 +107,11 @@ exactly its own build.
 starts the service at login with no board, restarts it after a crash (not
 after a clean stop), and runs the install's stable launcher, so it follows
 updates; it never runs a development binary, and it refuses when no install
-exists. While the unit is installed nothing
+exists. With several repositories in the user config it installs one for
+each, and `uninstall` removes each, unless `--repo` (or a wt session's own
+`WT_REPO`) names one; `wt doctor` warns when some listed repository has a
+unit and another has none, since that one's engine then runs only while a
+board is open. While the unit is installed nothing
 spawns the service: boards, `wt service start` and `restart` ask the
 manager. A service the manager starts has the manager's minimal environment,
 so before it starts it reads your login shell's environment once (5-second

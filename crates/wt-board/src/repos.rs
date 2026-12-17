@@ -11,6 +11,10 @@ use wt_core::remote_worktree_ledger_key as qualified;
 
 use crate::{Board, BoardSection, HostChoice, RecentSection};
 
+/// Why a repository that has connected has no rows yet. It passes within
+/// a moment, so the header does not announce it.
+pub const STARTING: &str = "its wt service is still starting";
+
 /// Another repository's latest board, as the terminal holds it.
 pub struct RepoBoard<'a> {
     /// The repository's name in the configuration: the host of its rows.
@@ -48,9 +52,7 @@ pub fn merge(primary: &Board, primary_name: &str, others: &[RepoBoard<'_>]) -> B
                 board.host_errors.insert(host.to_owned(), error.to_owned());
             }
             (None, None) => {
-                board
-                    .host_errors
-                    .insert(host.to_owned(), "its wt service is still starting".into());
+                board.host_errors.insert(host.to_owned(), STARTING.into());
             }
             (None, Some(_)) => {}
         }
