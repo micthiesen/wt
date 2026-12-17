@@ -1027,7 +1027,7 @@ fn failed_remote_create_keeps_host_name_and_retry_input() {
     let Interaction::Text(prompt) = &model.interaction else {
         panic!("retry input");
     };
-    assert_eq!(prompt.prompt, "New worktree on MaxBook: ");
+    assert_eq!(prompt.prompt, "New worktree in MaxBook: ");
     assert_eq!(prompt.editor.text(), "remote-task");
     model.expire_toast();
     assert!(

@@ -537,6 +537,48 @@ fn a_remote_rows_layout_is_confirmed_by_the_controller_from_the_first_press() {
     assert_nothing_went_wrong(&model);
 }
 
+/// A row of another listed repository is stored by that repository's
+/// service, whose accept stamp is on its own clock: only its read of the
+/// layout confirms the move, and the board's own reads never do.
+#[test]
+fn another_repositorys_row_is_confirmed_by_that_repositorys_read() {
+    let (far, near) = ("@remote/box/far", "@remote/box/near");
+    let at = |order: &[&str]| {
+        let mut board = board(&[("One", order)]);
+        for row in &mut board.rows {
+            row.host = Some("box".into());
+        }
+        board
+    };
+    let theirs = wt_runtime::Stamp::process_epoch() ^ 2;
+    let mut model = Model::default();
+    model.apply(read(at(&[far, near])));
+    model.select(model.row_position(far).unwrap());
+    press(&mut model, 'J', 1);
+    assert_eq!(drawn(&model, "One"), [near, far]);
+    model.reply(UiReply {
+        operation_id: Some(1),
+        outcome: Some(ReplyOutcome::Accepted(Stamp::on_clock_for_test(theirs, 10))),
+        ..Default::default()
+    });
+    model.apply(read(at(&[near, far])));
+    assert_eq!(model.pending.len(), 1, "this board's read proves nothing");
+    let mut seen = at(&[near, far]);
+    let read_there =
+        wt_runtime::KeyedStamps::new(Stamp::on_clock_for_test(theirs, 50), Default::default());
+    seen.host_domains.insert(
+        "box".into(),
+        SourceSnapshot::test_live(Some(()), SourceState::Ready, wt_core::Domain::Metadata)
+            .test_keyed(wt_core::Domain::Metadata, read_there)
+            .domains()
+            .clone(),
+    );
+    model.apply(read(seen));
+    assert!(model.pending.is_empty(), "its own read settled it");
+    assert_eq!(drawn(&model, "One"), [near, far]);
+    assert_nothing_went_wrong(&model);
+}
+
 #[test]
 fn a_refused_crossing_leaves_the_cursor_on_the_row_that_did_not_move() {
     let stored = board(&[("One", &["a", "b"]), ("Two", &["c", "d"])]);

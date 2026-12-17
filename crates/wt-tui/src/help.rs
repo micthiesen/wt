@@ -96,7 +96,7 @@ pub(crate) const LINES: &[&str] = &[
     "  M N R D X P        Manager session: fresh, back, close, kill, permissions; Tab switches harness",
     "",
     "Global",
-    "  n / N              New worktree in the Inbox / new worktree based on the selected branch // create add branch",
+    "  n / N              New worktree in the Inbox / at the selected row, in a repository you choose when the board shows several // create add branch repo repository",
     "  c                  Clean landed worktrees // cleanup remove delete prune sweep merged",
     "  T                  Removed-worktree history (H there: a removed row's timeline) // restore undo deleted archive",
     "  r / Ctrl+R         Refresh / clear derived caches (confirmation) // reload update fetch",

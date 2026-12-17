@@ -495,7 +495,21 @@ impl RowContext<'_> {
             spans.push(Span::styled(rail, style(theme::FG_DIM)));
         }
         let marker = badges::marker(row, policy);
-        if remote {
+        if remote && self.ids && row.hosted_id.is_some() {
+            // Another repository's row: the ID that repository gave it, in
+            // the colour that says it is not one of this board's own.
+            spans.extend(badges::hosted_prefix(
+                marker.glyph,
+                style(marker.color),
+                row.hosted_id.as_ref(),
+                true,
+                style(if being_removed(row) {
+                    theme::FG_DIM
+                } else {
+                    badges::REMOTE_HOST.color
+                }),
+            ));
+        } else if remote {
             // A remote row has no ID: its host glyph takes the ID's cells
             // (kept for it without IDs too, see `host_column`), so its
             // title starts where every other title does.

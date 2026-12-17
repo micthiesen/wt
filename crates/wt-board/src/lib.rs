@@ -10,6 +10,7 @@ pub mod glyphs;
 pub mod menus;
 pub mod mutations;
 mod os_text;
+pub mod repos;
 pub mod session_state;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]

@@ -38,9 +38,11 @@ Each section starts with a dim rule naming it, separated from the previous
 section by a blank line. A row shows, left to right: the stack rail (dim, two cells a level, drawn only on a row stacked under another row of its section: [the rail](stacked-prs.md#the-rail)), the work-status marker, one blank, the worktree's two-character ID,
 dim, and one space before the title (`◆ B4 Title`), so outside a stack every
 title starts in the same column, and a stacked row's starts one level right of its parent's ([Worktree IDs](fleet.md#worktree-ids); the ID
-blank for a row being created; a remote host's row wears the server glyph in
-its place, and its host's own ID shows in its details border, `B4 ▣ slug`,
-and in text as `B4@cachy <slug>`, a form no local ID takes; and left out on every
+blank for a row being created; a row of another listed repository shows the
+ID that repository gave it, in the remote colour instead of dim, since two
+repositories can issue the same two characters, with `B4 ▣ slug` in its
+details border and `B4@relay <slug>` in text, a form no ID of this
+repository takes; and left out on every
 row, the marker keeping two blanks, when the pane is narrower than 36 cells,
 where, if any row is remote, the ID's cells stay for its server glyph and
 stand blank on local rows, so titles still start in one column),
@@ -350,8 +352,9 @@ shows a scrollbar when it overflows.
 `n` puts the new row at the top of the Inbox, wherever the cursor
 is. Move it with `v` once you know where it belongs, or have the manager file
 it ([`[manager] organize_new`](manager.md#filing-new-worktrees-opt-in)). `N`
-builds on the selected row, so its new row appears below that row or stack, in
-its section. A folded section, the Inbox included, opens and receives the new
+creates at the selected row, so its new row appears below that row or stack, in
+its section; it forks from the trunk like any other, and `--base <branch>` in
+the prompt stacks it. A folded section, the Inbox included, opens and receives the new
 row at the top. This position is stored on the controller,
 including for a remote checkout. An unstarted row keeps this position across
 restarts. Its work status takes precedence once assigned. Until then the
@@ -922,12 +925,42 @@ the pane, for a removed row that has recorded events.
 
 ## Actions
 
+### Several repositories
+
+When the user config lists several repositories
+([configuration.md](configuration.md#several-repositories-in-one-user-config)),
+a bare `wt` shows them all on one board: the primary repository's rows and
+sections, with every other repository's rows filed among them by their own
+section names. Each repository keeps its own engine; the board is a client of
+each and sends every request to the repository that owns the row. The rest
+of this guide calls such a row a remote row and its repository its host.
+
+- A row's details name its repository, and the attention feed prefixes the
+  lines of another repository with its name.
+- A section is one name across repositories: folding, renaming or dissolving
+  it applies in every repository that has it. `J`/`K` moves a row among rows
+  of its own repository, since each repository stores its own order.
+- `c`, `C` and `S` act on the rows of every repository shown, each handled
+  by its own.
+- The manager (`m`, `M`), the `,` and `.` sessions, automations (`Q`, `A`)
+  and `:` on a section header belong to the primary repository. `M` asks
+  about the selected row only when it is one of the primary's, and `w` sets
+  aside only the primary's rows.
+- A repository whose service stops while the board is open keeps its last
+  rows, marked unavailable in their details, and its keys answer with the
+  reason; it returns by itself when the service does. One that could not be
+  started when the board opened is not shown: the log says why, and it joins
+  the next time the board starts.
+- `wt --repo <name>` opens one repository's board alone.
+
 ### Worktrees and organization
 
 The create prompt shows `New worktree name: ` before an empty editable field.
 The name takes `wt new`'s flags: `--base <ref>`, `--attach` and `--any`.
-A stacked create (`N`) on a remote row opens on that row's host and shows
-`New worktree on <host>: ` instead.
+`n` creates in the board's own repository and files the row in the Inbox;
+`N` files it at the selected row. When the board shows several repositories
+(below), `N` first asks which one, with a digit to pick each, and the prompt
+then reads `New worktree in <repository>: `.
 A failed create keeps the name and its host editable, with the error shown
 in red above the prompt.
 Submitting selects a pending row immediately. Inventory and metadata replace

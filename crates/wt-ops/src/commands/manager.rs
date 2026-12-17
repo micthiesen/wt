@@ -25,7 +25,9 @@ pub struct ManagerArgs {
 pub enum ManagerCommand {
     /// Send the manager session a cross-owner fact or question.
     #[command(
-        after_help = "Starts the session if it is not running. Nothing comes back.
+        after_help = "Starts the session if it is not running. Nothing comes back. With several
+repositories in the user config, the manager is the primary repository's and
+a message from another one says where it is from.
 
 Example:
   wt manager send \"B4 and NH both rewrite the schema; which merges first?\""
@@ -96,6 +98,90 @@ pub struct ManagerReport {
 pub struct ManagerReportsBatch {
     pub reports: Vec<ManagerReport>,
     pub next_offset: usize,
+}
+
+/// How a message for the manager fared when it was handed to the primary
+/// repository's wt.
+pub struct Forwarded {
+    pub code: i32,
+    /// What that wt printed, when it was captured instead of shown.
+    pub output: String,
+}
+
+/// Hand a message for the manager to the primary repository, which is where
+/// the one manager session lives when the user config lists several
+/// repositories. `None` when this repository is the manager's own. `about`
+/// is the worktree here the message is from or about; the primary's wt
+/// cannot name it, so the message says so itself.
+pub async fn forward_to_primary(
+    context: &AppContext,
+    lead: &str,
+    about: Option<&str>,
+    body: &str,
+    steer: bool,
+    capture: bool,
+) -> Option<Result<Forwarded>> {
+    if context.config.is_primary() {
+        return None;
+    }
+    let primary = context.config.primary_repo()?.clone();
+    let here = context.config.repo_name.clone().unwrap_or_default();
+    // As the board writes another repository's worktree: `B4@relay slug`.
+    let from = match about {
+        Some(slug) => {
+            match crate::commands::resolve::message_subject(context, slug)
+                .await
+                .id
+            {
+                Some(id) => format!("{id}@{here} {slug}"),
+                None => format!("{slug} in {here}"),
+            }
+        }
+        None => here,
+    };
+    let text = format!("[{lead}{from}] {body}");
+    Some(
+        async {
+            let mut command =
+                Command::new(std::env::current_exe().context("find the wt executable")?);
+            command
+                .args(["--repo", &primary.name, "manager", "send"])
+                .args(steer.then_some("--steer"))
+                .arg("--")
+                .arg(&text)
+                .current_dir(&primary.main_clone)
+                // The sender is a worktree of this repository; the primary
+                // would look its name up among its own.
+                .env_remove("WT_AGENT")
+                .env_remove("WT_ID")
+                .env_remove("WT_REPO_CONFIG")
+                .stdin(Stdio::null());
+            if capture {
+                let output = command
+                    .output()
+                    .await
+                    .context("run the primary repository's wt")?;
+                Ok(Forwarded {
+                    code: output.status.code().unwrap_or(1),
+                    output: format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    ),
+                })
+            } else {
+                let status = command
+                    .status()
+                    .await
+                    .context("run the primary repository's wt")?;
+                Ok(Forwarded {
+                    code: status.code().unwrap_or(1),
+                    output: String::new(),
+                })
+            }
+        }
+        .await,
+    )
 }
 
 pub async fn run(context: &AppContext, args: &ManagerArgs) -> Result<i32> {

@@ -87,8 +87,9 @@ worktree_root = "~/Code/relay-wt"
 - A process picks its repository once at startup: `--repo <name>` (or
   `$WT_REPO`), else the listed repository whose main clone, worktree root or
   linked worktree holds the current directory, else the primary. A bare `wt`
-  opens the board on the primary whatever directory it is started in;
-  `wt --repo <name>` opens another repository's board. `--repo` goes before
+  opens one board over every listed repository whatever directory it is
+  started in ([tui.md](tui.md#several-repositories)); `wt --repo <name>`
+  opens one repository's board alone. `--repo` goes before
   the command (`wt --repo relay ls`). An unknown name is an error that lists the
   names.
 - With `[repos]` present no `.wt.toml` is read and `$WT_REPO_CONFIG` is ignored,

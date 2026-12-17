@@ -19,6 +19,31 @@ pub(crate) struct CreationMove {
     key: Option<String>,
 }
 
+/// The repository whose service took `at`: the one whose reads are stamped
+/// on the same clock. A change that names no row (a fold, a rename, a
+/// cleanup) is known to be another repository's only by this.
+fn clock_host(
+    hosts: &std::collections::BTreeMap<String, wt_runtime::DomainMap>,
+    at: &wt_runtime::Stamp,
+) -> Option<String> {
+    hosts
+        .iter()
+        .find(|(_, domains)| {
+            domains
+                .values()
+                .any(|meta| meta.observed().epoch() == at.epoch())
+        })
+        .map(|(host, _)| host.clone())
+}
+
+/// The host a qualified row key names; `None` for one of this board's own.
+fn key_host(key: Option<&str>) -> Option<String> {
+    match wt_core::parse_worktree_ledger_key(key?)? {
+        wt_core::WorktreeRef::Remote { host, .. } => Some(host),
+        wt_core::WorktreeRef::Local { .. } => None,
+    }
+}
+
 impl Model {
     pub fn apply(&mut self, snapshot: SourceSnapshot<Board>) {
         let clock = self.controller_clock.epoch();
@@ -491,6 +516,7 @@ impl Model {
                 Some(crate::ReplyOutcome::NoChange | crate::ReplyOutcome::Deferred)
             );
         let controller = &self.controller_clock;
+        let hosts = &self.source_board.host_domains;
         self.pending.refine(op, |burst| {
             if dropped {
                 burst.drop_press(id);
@@ -504,6 +530,9 @@ impl Model {
                     // As for a claim of its own: see `finish_pending`.
                     if controller.owns(&at) {
                         press.target.host = None;
+                    } else if press.target.host.is_none() {
+                        press.target.host = clock_host(hosts, &at)
+                            .or_else(|| key_host(press.target.key.as_deref()));
                     }
                     crate::mutations::PressReply::Accepted(at)
                 }
@@ -558,6 +587,13 @@ impl Model {
                             // process's.
                             if self.controller_clock.owns(&at) && !is_create {
                                 mutation.target.host = None;
+                            } else if mutation.target.host.is_none() {
+                                // A write for a row of another repository
+                                // that its own service ran (a move, a
+                                // filing): that service's reads confirm it.
+                                mutation.target.host =
+                                    clock_host(&self.source_board.host_domains, &at)
+                                        .or_else(|| key_host(mutation.target.key.as_deref()));
                             }
                             mutation.on_accepted(reply);
                             mutation.record_reply(crate::mutations::PressReply::Accepted(at));

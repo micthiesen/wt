@@ -668,6 +668,12 @@ fn run(mut cli: Cli) -> Result<i32> {
             }
             let board = cli.command.is_none();
             let mut options = options;
+            // A board nobody aimed at one repository shows them all.
+            let every_repository = board
+                && options
+                    .env
+                    .get(wt_config::REPO_ENV)
+                    .is_none_or(|name| name.trim().is_empty());
             let config_options = options.clone();
             let config = Arc::new(
                 tokio::task::spawn_blocking(move || {
@@ -712,7 +718,16 @@ fn run(mut cli: Cli) -> Result<i32> {
                     return Ok(0);
                 }
             }
-            run_application(cli, options, config, &scope, token, &mut scope_drained).await
+            run_application(
+                cli,
+                options,
+                config,
+                every_repository,
+                &scope,
+                token,
+                &mut scope_drained,
+            )
+            .await
         }
         .await;
         let shutdown = if scope_drained {
@@ -767,6 +782,7 @@ async fn run_application(
     cli: Cli,
     options: LoadOptions,
     config: Arc<Config>,
+    every_repository: bool,
     scope: &TaskScope,
     token: tokio_util::sync::CancellationToken,
     scope_drained: &mut bool,
@@ -779,6 +795,11 @@ async fn run_application(
         skills_checked = true;
         match commands::service::start_board(&options, &config, scope).await? {
             commands::service::BoardStart::Connected(connected) => {
+                let connected = if every_repository {
+                    join_repositories(connected, &options, &config, scope).await
+                } else {
+                    connected
+                };
                 return run_service_board(connected, options, config, scope, token, scope_drained)
                     .await;
             }
@@ -997,6 +1018,66 @@ pub(crate) async fn drain_engine(
 /// controller or maintenance in this process. It keeps what belongs to the
 /// person's terminal: the skills prompt, local display times, the palette
 /// probe and the sessions it runs.
+/// Show the other listed repositories on the primary's board: connect to
+/// each one's service, starting it when it does not run. One that cannot be
+/// reached is named on the board with the reason.
+async fn join_repositories(
+    primary: wt_host::terminal_client::Connected,
+    options: &LoadOptions,
+    config: &Config,
+    scope: &TaskScope,
+) -> wt_host::terminal_client::Connected {
+    let Some(name) = config.repo_name.clone() else {
+        return primary;
+    };
+    let starts = config.other_repos().map(|repo| {
+        let mut options = options.clone();
+        options
+            .env
+            .insert(wt_config::REPO_ENV.into(), repo.name.clone());
+        options.cwd = repo.main_clone.clone();
+        let name = repo.name.clone();
+        async move {
+            let load = options.clone();
+            let started = async {
+                let config = tokio::task::spawn_blocking(move || Config::load(&load)).await??;
+                if !config.service.enabled {
+                    anyhow::bail!("its wt service is switched off");
+                }
+                match commands::service::start_board(&options, &config, scope).await? {
+                    commands::service::BoardStart::Connected(connected) => Ok(connected),
+                    commands::service::BoardStart::InProcess(_)
+                    | commands::service::BoardStart::Exit(_) => {
+                        anyhow::bail!("its wt service did not start")
+                    }
+                }
+            }
+            .await;
+            (name, started)
+        }
+    });
+    let mut others = Vec::new();
+    let mut absent = Vec::new();
+    for (name, started) in futures_util::future::join_all(starts).await {
+        match started {
+            Ok(connected) => others.push(wt_host::repo_boards::Repository { name, connected }),
+            Err(error) => {
+                tracing::warn!(repository = %name, error = %format!("{error:#}"), "a listed repository is not on the board");
+                absent.push((name, format!("{error:#}")));
+            }
+        }
+    }
+    wt_host::repo_boards::join(
+        scope,
+        wt_host::repo_boards::Repository {
+            name,
+            connected: primary,
+        },
+        others,
+        absent,
+    )
+}
+
 async fn run_service_board(
     connected: wt_host::terminal_client::Connected,
     options: LoadOptions,

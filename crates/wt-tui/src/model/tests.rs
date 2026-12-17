@@ -1153,7 +1153,7 @@ fn attention_scroll_and_seen_mark_preserve_the_feed_contract() {
 }
 
 #[test]
-fn create_prompt_preserves_raw_cli_text_and_shift_n_seeds_base() {
+fn create_prompt_preserves_raw_cli_text_and_shift_n_opens_it_empty() {
     let mut model = Model::default();
     model.apply(snapshot(&["first"]));
     model.board = Arc::new(Board {
@@ -1180,14 +1180,13 @@ fn create_prompt_preserves_raw_cli_text_and_shift_n_seeds_base() {
             input: "ENG-123 --attach --gh 12 --base origin/main".into()
         })
     );
+    // With one repository Shift+N is the same prompt, placed at the row.
     model.input(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::SHIFT), 20);
-    assert_eq!(
-        model.input(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 20),
-        InputResult::Action(UiAction::Create {
-            placement: None,
-            input: "--base feature/base".into()
-        })
-    );
+    let Interaction::Text(prompt) = &model.interaction else {
+        panic!("create prompt did not open");
+    };
+    assert_eq!(prompt.prompt, "New worktree name: ");
+    assert!(prompt.editor.text().is_empty());
 }
 
 #[test]

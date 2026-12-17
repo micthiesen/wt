@@ -38,7 +38,7 @@ pub(super) fn restore_removed(board: &Board, key: &str) -> LocalMenu {
     })
 }
 
-/// Choose a host when remote hosts are configured, then name the
+/// Choose a repository when the board shows several, then name the
 /// worktree. The host list is the board's own, so the choice is local, and
 /// the name prompt opens for the chosen host without asking it.
 pub(super) fn create(
@@ -53,10 +53,11 @@ pub(super) fn create(
     let options = board
         .hosts
         .iter()
-        .map(|choice| PickerOption {
+        .enumerate()
+        .map(|(index, choice)| PickerOption {
             value: choice.id.clone(),
             label: choice.label.clone(),
-            chord: None,
+            chord: char::from_digit(index as u32 + 1, 10),
             note: (!choice.sign_in_needed.is_empty())
                 .then(|| format!("sign-in needed: {}", choice.sign_in_needed.join(", "))),
             verify_after_merge: None,
@@ -72,7 +73,7 @@ pub(super) fn create(
                 initial: initial.to_owned(),
             }),
         },
-        title: "Choose host".into(),
+        title: "New worktree in".into(),
         options,
         selected: 0,
     }))
@@ -208,7 +209,7 @@ mod tests {
         else {
             panic!("expected a picker");
         };
-        assert_eq!(title, "Choose host");
+        assert_eq!(title, "New worktree in");
         assert_eq!(selected, 0);
         assert_eq!(options[0].note, None);
         assert_eq!(

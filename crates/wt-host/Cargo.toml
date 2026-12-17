@@ -26,6 +26,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 wt-config.workspace = true
 wt-actions.workspace = true
+wt-board.workspace = true
 wt-core.workspace = true
 wt-github.workspace = true
 wt-lifecycle.workspace = true

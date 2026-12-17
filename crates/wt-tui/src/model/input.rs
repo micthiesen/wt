@@ -524,9 +524,12 @@ impl Model {
             }
             KeyCode::Char('M') if !control => InputResult::Action(UiAction::PrepareActions {
                 surface: crate::ActionSurface::Manager {
+                    // The manager is the board's own repository's: it is
+                    // asked about that repository's rows only.
                     key: (!self.history.active)
                         .then(|| self.actionable_row())
                         .flatten()
+                        .filter(|row| row.host.is_none())
                         .map(|row| row.key.clone()),
                 },
             }),
@@ -668,28 +671,12 @@ impl Model {
                 if self.selected_row().is_some_and(|row| row.pending_creation) {
                     return self.notify("worktree is still being created");
                 }
-                let initial = self
-                    .actionable_row()
-                    .map(|row| format!("--base {}", row.branch))
-                    .unwrap_or_default();
-                if let Some(host) = self.actionable_row().and_then(|row| row.host.as_ref()) {
-                    return InputResult::Action(UiAction::OnHost {
-                        host: Some(host.clone()),
-                        action: Box::new(UiAction::PrepareCreate {
-                            initial,
-                            placement: self.creation_placement(),
-                        }),
-                    });
-                }
-                self.interaction = Interaction::Text(TextPrompt {
-                    action: TextAction::Create {
-                        placement: self.creation_placement(),
-                    },
-                    prompt: "New worktree name: ".into(),
-                    editor: LineEditor::new(&initial),
-                    allow_empty: false,
-                });
-                InputResult::Draw
+                // Built from the board: the repository chooser when it
+                // shows several, else the name prompt.
+                InputResult::Action(UiAction::PrepareCreate {
+                    initial: String::new(),
+                    placement: self.creation_placement(),
+                })
             }
             KeyCode::BackTab if !control => InputResult::Action(UiAction::CyclePrimary),
             KeyCode::Char('o') if !control => self.row_action(|key| UiAction::OpenEditor { key }),
@@ -985,8 +972,9 @@ impl Model {
             .iter()
             .find(|choice| choice.id.as_deref() == host)
             .map(|choice| choice.label.as_str())
-            .unwrap_or("This machine");
-        format!("New worktree on {label}: ")
+            .or_else(|| self.board.hosts.first().map(|choice| choice.label.as_str()))
+            .unwrap_or_default();
+        format!("New worktree in {label}: ")
     }
 
     /// User edits and focus changes outside keyboard dispatch invalidate only

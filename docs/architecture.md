@@ -1123,6 +1123,15 @@ once every terminal's channels are drained.
 
 ### Terminal service
 
+A board over several listed repositories is a client of each one's service.
+`wt_board::repos::merge` builds the one board (another repository's rows
+carry its name as their host and a host-qualified key) and
+`wt_host::repo_boards` routes each request to the service that owns what it
+names, splitting a request that names rows of several. It is presentation
+and routing only: every write, witness and lock stays with the owning
+service, and a pending change of another repository's row settles against
+that service's own reads (`Board::host_domains`), never the primary's.
+
 The engine (database, sources and host service, automations, controller and terminal hub, the daily maintenance pass,
 the GitHub events listener) runs in its own process per repository, the wt
 service (`wt service run`; [service.md](service.md) for users), and a board

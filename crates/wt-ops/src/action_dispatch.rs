@@ -287,6 +287,35 @@ async fn deliver_prompt(
     recorded: bool,
     attended: bool,
 ) -> PromptDelivery {
+    let message = message.into();
+    // The one manager lives in the primary repository; no other starts one.
+    if slug == "manager"
+        && managed.as_deref() == Some("manager")
+        && let Some(sent) = crate::commands::manager::forward_to_primary(
+            context,
+            "re: ",
+            message
+                .subject
+                .as_ref()
+                .map(|subject| subject.slug.as_str()),
+            &message.body,
+            false,
+            true,
+        )
+        .await
+    {
+        return match sent {
+            Ok(sent) if sent.code == 0 => PromptDelivery::Delivered,
+            // The primary's wt says when it knows nothing was submitted;
+            // anything else may have been, and is not sent again.
+            Ok(sent) if sent.output.contains("maybe_submitted=false") => {
+                PromptDelivery::Unreachable(sent.output.trim().to_owned())
+            }
+            Ok(sent) => PromptDelivery::Ambiguous(sent.output.trim().to_owned()),
+            // Its wt never ran.
+            Err(error) => PromptDelivery::Unreachable(format!("{error:#}")),
+        };
+    }
     let harness = AppHarness::new(context);
     let harness = if attended {
         harness.with_claude_turn_limits(ATTENDED_HUMAN_WAIT, ATTENDED_QUEUE_WAIT)

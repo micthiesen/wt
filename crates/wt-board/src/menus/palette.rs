@@ -295,7 +295,12 @@ impl<'a> Scope<'a> {
             None => None,
         };
         // A remote row's palette lists its own host's actions.
-        let (display, state) = match row.and_then(|row| row.host.as_ref()) {
+        // The manager's palette is always this board's own.
+        let host = match surface {
+            ActionSurface::Manager { .. } => None,
+            _ => row.and_then(|row| row.host.as_ref()),
+        };
+        let (display, state) = match host {
             Some(host) => (
                 board.host_display.get(host).unwrap_or(&EMPTY_DISPLAY),
                 board.host_actions.get(host).unwrap_or(&EMPTY_STATE),

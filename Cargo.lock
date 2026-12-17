@@ -3231,6 +3231,7 @@ dependencies = [
  "tracing-subscriber",
  "wt-actions",
  "wt-app-core",
+ "wt-board",
  "wt-config",
  "wt-core",
  "wt-github",

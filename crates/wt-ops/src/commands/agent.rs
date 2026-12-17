@@ -47,7 +47,8 @@ pub enum AgentCommand {
   wt agent send manager \"B4 and NH both rewrite the schema; which merges first?\"
   wt agent send feature/auth-ui < review.md")]
     Send {
-        /// A worktree (by slug, branch or ID), or `manager`, `wt`, `dotfiles`.
+        /// A worktree (by slug, branch or ID; `B4@name` in another listed
+        /// repository), or `manager`, `wt`, `dotfiles`.
         target: String,
         /// Attach this maintenance hold's ID, so the receiver can check it
         /// with `wt hold check`.
@@ -92,6 +93,11 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
             text,
         } => {
             let mut text = read_message(text, &context.cancellation).await?;
+            if let Some(code) =
+                sent_elsewhere(context, target, &text, hold.as_deref(), *steer).await?
+            {
+                return Ok(code);
+            }
             let target = &numbered_target(context, target, &routes).await?;
             let Some(route) = AppHarness::target_for(target, &routes) else {
                 if target == "wt"
@@ -187,6 +193,72 @@ pub fn claude_model_alias(name: &str) -> Result<String> {
     Ok(name)
 }
 
+/// A send another listed repository's wt makes: one to `B4@name`, and one to
+/// the manager from a repository that is not the primary. `None` when the
+/// target is this repository's own.
+async fn sent_elsewhere(
+    context: &AppContext,
+    requested: &str,
+    text: &str,
+    hold: Option<&str>,
+    steer: bool,
+) -> Result<Option<i32>> {
+    // `B4@relay`: a worktree of another listed repository, as the board
+    // writes it. That repository's wt delivers it.
+    if let Some(hosted) = wt_core::HostedWorktreeId::parse(requested)
+        && let Some(repo) = context
+            .config
+            .other_repos()
+            .find(|repo| repo.name == hosted.host())
+    {
+        if hold.is_some() {
+            bail!(
+                "a hold belongs to one repository; send it from a session in {}",
+                repo.name
+            );
+        }
+        let status = tokio::process::Command::new(
+            std::env::current_exe().context("find the wt executable")?,
+        )
+        .args(["--repo", &repo.name, "agent", "send"])
+        .args(steer.then_some("--steer"))
+        .arg(hosted.on_host())
+        .arg("--")
+        .arg(text)
+        .current_dir(&repo.main_clone)
+        .env_remove("WT_AGENT")
+        .env_remove("WT_ID")
+        .env_remove("WT_REPO_CONFIG")
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await
+        .with_context(|| format!("run wt for {}", repo.name))?;
+        return Ok(Some(status.code().unwrap_or(1)));
+    }
+    if requested == "manager" && !context.config.is_primary() {
+        let body = text.trim().to_owned();
+        if body.is_empty() && hold.is_none() {
+            bail!("message body is empty");
+        }
+        if hold.is_some() {
+            bail!(
+                "a hold belongs to one repository, and the manager is the primary's; send the message without --hold"
+            );
+        }
+        let sender = std::env::var("WT_AGENT")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(sent) =
+            super::manager::forward_to_primary(context, "", sender.as_deref(), &body, steer, false)
+                .await
+        {
+            return Ok(Some(sent?.code));
+        }
+    }
+    Ok(None)
+}
+
 pub async fn send_to(
     context: &AppContext,
     requested: &str,
@@ -194,6 +266,9 @@ pub async fn send_to(
     hold: Option<&str>,
     steer: bool,
 ) -> Result<i32> {
+    if let Some(code) = sent_elsewhere(context, requested, text, hold, steer).await? {
+        return Ok(code);
+    }
     let app = AppHarness::new(context);
     let routes = app.routes(context).await?;
     if routes

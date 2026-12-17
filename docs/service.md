@@ -18,6 +18,14 @@ Why:
 - **Several boards share one engine.** Boards in different terminals see the
   same data, one controller serializes their writes, and nothing is read or
   evaluated twice.
+- **One board, several engines.** With several repositories in the user
+  config, a bare `wt` connects to the primary's service and to every other
+  listed repository's, starting those that are not running, and merges what
+  they publish into one board ([tui.md](tui.md#several-repositories)). The
+  engines know nothing of each other: the board routes each request to the
+  service that owns the row, and a service that is down costs only its own
+  rows. A board that composes its own engine (`WT_SERVICE=off`) shows its
+  one repository.
 
 The board feels the same as before: what it shows and what each key does do
 not depend on where the engine runs.

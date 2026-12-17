@@ -130,8 +130,18 @@ impl Model {
             }
             let now = tokio::time::Instant::now();
             let id = self.next_op_id();
+            // A row of another repository was placed by that repository's
+            // service: its reads, on its clock, are what confirm it.
+            let host = match wt_core::parse_worktree_ledger_key(&accepted.key) {
+                Some(wt_core::WorktreeRef::Remote { host, .. })
+                    if !self.controller_clock.owns(&accepted.accepted_at) =>
+                {
+                    Some(host)
+                }
+                _ => None,
+            };
             let mutation = crate::UiMutation {
-                target: wt_runtime::Target::row(None, accepted.key),
+                target: wt_runtime::Target::row(host, accepted.key),
                 kind: crate::LayoutChange::Creation {
                     placement: accepted.placement,
                 }

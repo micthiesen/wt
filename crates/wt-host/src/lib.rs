@@ -13,6 +13,7 @@ pub mod fleet_cleanup;
 pub mod history_actions;
 pub mod host_dispatch;
 pub mod host_service;
+pub mod repo_boards;
 pub mod section_actions;
 pub mod session_ui;
 pub mod terminal_client;

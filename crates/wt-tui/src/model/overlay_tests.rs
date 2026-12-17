@@ -858,7 +858,7 @@ fn closing_the_overlay_shows_a_removal_review_that_waited_behind_it() {
 }
 
 #[test]
-fn a_new_worktree_on_a_remote_row_opens_its_prompt_without_asking_the_host() {
+fn shift_n_chooses_the_repository_then_names_the_worktree_without_asking_a_host() {
     let mut model = Model::default();
     let mut shown = sessions(Some("builder"));
     shown.test_data_mut().hosts = vec![
@@ -874,25 +874,28 @@ fn a_new_worktree_on_a_remote_row_opens_its_prompt_without_asking_the_host() {
         },
     ];
     model.apply(shown);
-    // Shift+N stacks on the selected row, on that row's host.
-    let stack = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
-    assert_eq!(model.input(stack, 20), InputResult::Draw);
+    // Shift+N opens the chooser from the board, in the same input call.
+    let create = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
+    assert_eq!(model.input(create, 20), InputResult::Draw);
+    assert!(
+        matches!(model.interaction, Interaction::Picker(_)),
+        "the repository chooser opens with the key"
+    );
+    // Its second entry, by its digit: the name prompt opens for it, empty.
+    ch(&mut model, '2');
     let Interaction::Text(prompt) = &model.interaction else {
-        panic!("the name prompt opens with the key")
+        panic!("the name prompt opens for the chosen repository")
     };
     assert!(matches!(prompt.action, TextAction::Create { .. }));
-    assert_eq!(prompt.editor.text(), "--base feature/one");
+    assert_eq!(prompt.editor.text(), "");
     assert!(prompt.prompt.contains("Builder"), "{}", prompt.prompt);
-    // Typing goes into the prompt, and the name is created on that host.
-    for letter in " x".chars() {
-        ch(&mut model, letter);
-    }
+    ch(&mut model, 'x');
     assert_eq!(
         model.input(key(KeyCode::Enter), 20),
         InputResult::Action(UiAction::OnHost {
             host: Some("builder".into()),
             action: Box::new(UiAction::Create {
-                input: "--base feature/one x".into(),
+                input: "x".into(),
                 placement: model.creation_placement(),
             }),
         })

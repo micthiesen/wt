@@ -26,6 +26,7 @@ wt new <ID> --slug <s> --brief <file> --section <name> -m <note> --start   # lau
 wt agent start <slug>                  # start a worktree's agent with the start skill
                                        # --model fable|opus (here or with wt new --start): only when the user names a model
 wt agent send <slug|wt|dotfiles> <text…> # the manager: `wt manager send`; --steer: into the running turn
+wt --repo <name> <command…>            # another repository of the user config; its worktree is `B4@name` to agent send
 wt section mv <slug>… <section>        # section is LAST; `-` is the inbox
 wt edge <from> before|enables|conflicts <to> [--blocks] [-m why]
 wt restack [<slug|branch>]

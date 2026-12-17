@@ -102,7 +102,9 @@ impl Model {
                     return self.notify("worktree is still being created");
                 }
                 if row.host.is_some() {
-                    return self.notify("only this machine's worktrees can be set aside");
+                    return self.notify(
+                        "another repository's worktree cannot be set aside from this board",
+                    );
                 }
                 // A parent is drawn before what is stacked on it.
                 let mut unit = vec![row.key.clone()];
@@ -342,7 +344,7 @@ mod tests {
         ch(&mut model, 'w');
         assert_eq!(
             toast(&model),
-            "only this machine's worktrees can be set aside"
+            "another repository's worktree cannot be set aside from this board"
         );
         ch(&mut model, 'j');
         ch(&mut model, 'j');
