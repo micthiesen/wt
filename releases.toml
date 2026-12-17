@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.79"
+date = "2026-12-17"
+title = "A listed repository can name the shared settings it inherits"
+highlights = [
+  "inherit = [...] in a [repos.<name>] table takes only those shared tables",
+]
+
+[[release]]
 version = "0.2.78"
 date = "2026-12-17"
 title = "One board shows every repository in the user config"
