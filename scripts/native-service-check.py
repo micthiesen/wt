@@ -812,7 +812,11 @@ def main():
 
             def managed_pid():
                 path = next(launchd.glob("*.pid"), None)
-                return int(path.read_text()) if path else None
+                try:
+                    return int(path.read_text()) if path else None
+                except (FileNotFoundError, ValueError):
+                    # Between a restart's removal of the file and its rewrite.
+                    return None
 
             def service_log():
                 return (service_dir() / "service.log").read_text(errors="replace")
