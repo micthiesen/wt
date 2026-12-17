@@ -1848,6 +1848,19 @@ fn a_repository_that_names_what_it_inherits_takes_nothing_else_shared() {
     }
 }
 
+/// A session started before a repository was renamed still carries the old
+/// name: inside a repository, the directory says which one it is.
+#[test]
+fn a_name_no_longer_listed_falls_back_to_the_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, text) = listed_repos(&root);
+    fs::write(home.join(".config/wt/config.toml"), text).unwrap();
+    let config =
+        Config::load(&options(&root.join("two"), &home, &[("WT_REPO", "before")])).unwrap();
+    assert_eq!(config.repo_name.as_deref(), Some("two"));
+}
+
 #[test]
 fn a_listing_that_cannot_name_one_repository_is_refused() {
     let root = tempfile::tempdir().unwrap();

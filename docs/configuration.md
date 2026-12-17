@@ -97,7 +97,9 @@ worktree_root = "~/Code/relay-wt"
   started in ([tui.md](tui.md#several-repositories)); `wt --repo <name>`
   opens one repository's board alone. `--repo` goes before
   the command (`wt --repo relay ls`). An unknown name is an error that lists the
-  names.
+  names. A `$WT_REPO` that names no listed repository is what a session started
+  before a rename still carries: inside a repository the directory decides, so
+  renaming one does not break the sessions already running.
 - With `[repos]` present no `.wt.toml` is read and `$WT_REPO_CONFIG` is ignored,
   so a repository's settings have one home. A shared `[paths]` table and a
   shared `[tmux] socket` are ignored too: where a repository keeps its files

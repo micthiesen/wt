@@ -700,6 +700,22 @@ fn run(mut cli: Cli) -> Result<i32> {
                 })
                 .await??,
             );
+            // A name inherited from a session may be one the repository had
+            // before it was renamed, which the load resolves by directory.
+            // A name given here must be one that is listed.
+            if let (Some(asked), Some(loaded)) = (&cli.repo, &config.repo_name)
+                && asked != loaded
+            {
+                anyhow::bail!(
+                    "--repo names \"{asked}\", which [repos] does not list ({})",
+                    config
+                        .repos
+                        .iter()
+                        .map(|repo| repo.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             // Everything this process starts is for the repository it loaded.
             if let Some(name) = &config.repo_name {
                 options.env.insert(wt_config::REPO_ENV.into(), name.clone());

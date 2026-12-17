@@ -58,7 +58,9 @@ impl Listed {
 
 /// `None` when the configuration lists no repositories. Otherwise the one
 /// `WT_REPO` names, else the one the working directory is in, else the
-/// primary.
+/// primary. A `WT_REPO` that names none is the name a repository had when
+/// a session still running was started: the working directory decides, and
+/// only outside every repository is it refused.
 pub(crate) fn select(
     raw: &toml::Value,
     options: &LoadOptions,
@@ -75,13 +77,16 @@ pub(crate) fn select(
         .filter(|name| !name.is_empty());
     let name = match named {
         Some(name) if repos.iter().any(|repo| repo.name == name) => Some(name.to_owned()),
-        Some(name) => {
-            errors.push(format!(
-                "{REPO_ENV} names \"{name}\", which [repos] does not list ({})",
-                names(&repos)
-            ));
-            None
-        }
+        Some(name) => match containing(&repos, &options.cwd) {
+            Some(repo) => Some(repo.name.clone()),
+            None => {
+                errors.push(format!(
+                    "{REPO_ENV} names \"{name}\", which [repos] does not list ({})",
+                    names(&repos)
+                ));
+                None
+            }
+        },
         None => containing(&repos, &options.cwd)
             .or_else(|| repos.iter().find(|repo| repo.primary))
             .map(|repo| repo.name.clone()),
