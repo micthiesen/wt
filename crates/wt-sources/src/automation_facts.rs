@@ -648,7 +648,8 @@ pub(crate) struct WatchRowInput<'a> {
     pub queue_complete: bool,
     pub merge_arm: Option<wt_core::MergeArm>,
     /// The read of `pr` is from before the branch's last push
-    /// ([`read_before_push`]).
+    /// ([`read_before_push`]), or, for a wait, of a draft from before the
+    /// wait began: either way it says nothing of the head's checks now.
     pub read_before_push: bool,
     pub now_ms: i64,
     /// `None` when no landing evidence was gathered for the row.

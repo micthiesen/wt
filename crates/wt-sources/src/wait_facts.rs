@@ -528,6 +528,8 @@ pub struct RowReader {
     /// `(slug, armed_at_ms)`: the engine records that on the arm itself,
     /// and none may be running.
     seen_armed: BTreeSet<(String, i64)>,
+    /// When the first pass began, on the process clock and in epoch ms.
+    began: Option<(tokio::time::Instant, u64)>,
 }
 
 /// One GitHub answer and, when it came from the shared read, when the
@@ -535,7 +537,15 @@ pub struct RowReader {
 struct GithubRead {
     data: GithubData,
     fetch_started_ms: Option<u64>,
+    /// From the daemon's snapshot: when its read began, and when its later
+    /// read of single branches did.
+    daemon: Option<DaemonTimes>,
 }
+
+type DaemonTimes = (
+    Option<tokio::time::Instant>,
+    BTreeMap<String, tokio::time::Instant>,
+);
 
 /// What the watches ask of each worktree they name.
 #[derive(Clone, Copy, Default)]
@@ -775,9 +785,21 @@ impl RowReader {
             .collect();
         self.github_seen = Some(self.github_concern(ctx, watches).await);
         let read_started_ms = now_ms();
+        let began = *self
+            .began
+            .get_or_insert_with(|| (tokio::time::Instant::now(), epoch_ms()));
         self.github_due_ms = None;
-        let github_read = self.github(ctx, &branches, queue).await;
+        let mut github_read = self.github(ctx, &branches, queue).await;
         let fetch_started_ms = github_read.as_ref().and_then(|read| read.fetch_started_ms);
+        let daemon = github_read.as_mut().and_then(|read| read.daemon.take());
+        // Whether GitHub was asked about the branch after this wait began.
+        let read_since_began = |branch: &str| match &daemon {
+            Some((started, scoped)) => scoped
+                .get(branch)
+                .or(started.as_ref())
+                .is_some_and(|at| *at >= began.0),
+            None => fetch_started_ms.is_some_and(|at| at >= began.1),
+        };
         let github = github_read.map(|read| read.data);
         let empty = GithubData::default();
         // Armings the fetch shows GitHub holding, and not holding.
@@ -904,6 +926,16 @@ impl RowReader {
                 read.removals.insert(slug.to_owned(), why);
             }
             let work = wt_core::parse_work_status(&stored["work"]);
+            let draft_unread = head_askers.contains(slug)
+                && pr.is_some_and(|pr| pr.state == "OPEN" && pr.is_draft)
+                && !read_since_began(branch);
+            if draft_unread {
+                // A snapshot that still shows the same draft prompts no
+                // pass, so ask for one when GitHub will have been read.
+                let floor = u64::try_from(PR_INTERVAL.as_millis()).unwrap_or(u64::MAX);
+                read.github_due_ms
+                    .get_or_insert(epoch_ms().saturating_add(floor));
+            }
             read.rows.insert(
                 slug.to_owned(),
                 watch_row(WatchRowInput {
@@ -913,8 +945,12 @@ impl RowReader {
                     pr_read: github.is_some() && data.covered_branches.contains(branch),
                     queue,
                     queue_complete: data.merge_queue_complete,
+                    // A draft's checks are the ones that skip drafts. The
+                    // usual call is to mark it ready and then wait: a read
+                    // from before the wait may be from before that too, and
+                    // would answer with the skipped run.
                     read_before_push: head_askers.contains(slug)
-                        && read_before_push(ctx, record, pr).await,
+                        && (draft_unread || read_before_push(ctx, record, pr).await),
                     merge_arm,
                     now_ms: read_started_ms,
                     lifecycle: lifecycle.get(slug).copied().map(|mut lifecycle| {
@@ -1006,6 +1042,7 @@ impl RowReader {
                 Held::Fresh => {
                     self.problem = None;
                     return Some(GithubRead {
+                        daemon: Some((shown.read.started, shown.read.scoped)),
                         data: shown.read.data,
                         fetch_started_ms: None,
                     });
@@ -1020,6 +1057,7 @@ impl RowReader {
                             .unwrap_or(0),
                     ));
                     return Some(GithubRead {
+                        daemon: Some((shown.read.started, shown.read.scoped)),
                         data: settled_only(shown.read.data),
                         fetch_started_ms: None,
                     });
@@ -1062,6 +1100,7 @@ impl RowReader {
                 return shared.data.map(|data| GithubRead {
                     data,
                     fetch_started_ms: Some(shared.fetch_started_ms),
+                    daemon: None,
                 });
             }
             // Waiting out the budget is not an answer: say so, and keep
@@ -1078,6 +1117,7 @@ impl RowReader {
                 return shared.data.map(|data| GithubRead {
                     data: settled_only(data),
                     fetch_started_ms: Some(shared.fetch_started_ms),
+                    daemon: None,
                 });
             }
             Plan::Fetch(all) => all,
@@ -1126,6 +1166,7 @@ impl RowReader {
         shared.data.map(|data| GithubRead {
             data,
             fetch_started_ms: Some(shared.fetch_started_ms),
+            daemon: None,
         })
     }
 }
@@ -1792,6 +1833,59 @@ mod tests {
         assert_eq!(answers().await, (Some(false), Some(false), Some(false)));
         record_read(ctx, &read_of(&second), now - 1_000).await;
         assert_eq!(answers().await, (Some(true), Some(true), Some(true)));
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_draft_read_before_the_wait_began_does_not_answer_for_its_checks() {
+        let fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let ctx = &fixture.ctx;
+        let head = ctx
+            .repository
+            .inventory(&ctx.cancellation)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|record| record.target.slug() == "one")
+            .and_then(|record| record.head_sha)
+            .unwrap();
+        let read_of = |draft: bool| {
+            let pr: wt_github::PullRequest = serde_json::from_value(serde_json::json!({
+                "number": 1, "url": "https://example.invalid/pull/1",
+                "headRefName": "feature/one", "headRefOid": head,
+                "baseRefName": "main", "mergeCommitOid": null,
+                "title": "T", "isDraft": draft, "state": "OPEN",
+                "checks": "pass", "failedChecks": [], "review": "none",
+                "reviewRequests": 0, "requestedReviewers": [],
+                "comments": [], "unresolvedThreads": 0, "unresolvedThreadsTotal": 0,
+                "reviewBot": {"state": "none", "unresolved": 0}
+            }))
+            .unwrap();
+            let mut data = GithubData::default();
+            data.prs.insert("feature/one".into(), pr);
+            data.covered_branches.insert("feature/one".into());
+            data
+        };
+        let watches = [watch("one", &["green", "settled"])];
+        // Read while a draft, whose checks all skipped: marked ready since,
+        // for all this wait knows.
+        record_read(ctx, &read_of(true), epoch_ms() - 2_000).await;
+        let mut reader = RowReader::default();
+        let read = reader.read(ctx, &watches).await.unwrap();
+        let row = read.rows["one"].clone();
+        assert_eq!((row.green, row.settled), (Some(false), Some(false)));
+        assert!(read.github_due_ms.is_some(), "the wait reads again");
+        // A draft read after the wait began is the draft's own answer.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        record_read(ctx, &read_of(true), epoch_ms()).await;
+        let row = reader.read(ctx, &watches).await.unwrap().rows["one"].clone();
+        assert_eq!((row.green, row.settled), (Some(true), Some(true)));
+        // A pull request that is not a draft is taken from any fresh read.
+        record_read(ctx, &read_of(false), epoch_ms()).await;
+        let row = RowReader::default().read(ctx, &watches).await.unwrap().rows["one"].clone();
+        assert_eq!((row.green, row.settled), (Some(true), Some(true)));
         fixture.close().await.unwrap();
     }
 
