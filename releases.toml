@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.78"
+date = "2026-12-17"
+title = "One board shows every repository in the user config"
+highlights = [
+  "A bare wt shows all listed repositories on one board; --repo opens one alone",
+  "Shift+N asks which repository to create in and no longer pre-fills --base",
+  "The manager stays the primary's; wt agent send B4@name reaches other repos",
+]
+
+[[release]]
 version = "0.2.77"
 date = "2026-12-17"
 title = "Several repositories can live in one user config"
