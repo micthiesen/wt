@@ -122,8 +122,8 @@ fn ownership_is_proven_by_arguments_log_and_selectors() {
         );
     }
     // The repository's settings moved from its own file into [repos]: the
-    // unit installed before that is still this repository's, and one that
-    // names another listed repository is not.
+    // unit installed before that is still this repository's, and so is one
+    // installed before the repository was renamed there.
     let mut listed = ours.clone();
     listed.environment.remove("WT_REPO_CONFIG");
     listed
@@ -137,10 +137,7 @@ fn ownership_is_proven_by_arguments_log_and_selectors() {
         Ownership::Owned
     );
     earlier["EnvironmentVariables"]["WT_REPO"] = "relay".into();
-    assert!(matches!(
-        plist_ownership(&earlier, &listed),
-        Ownership::Foreign(_)
-    ));
+    assert_eq!(plist_ownership(&earlier, &listed), Ownership::Owned);
     for unreadable in [
         serde_json::json!({}),
         serde_json::json!({"Label": ours.name}),
