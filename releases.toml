@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.77"
+date = "2026-12-17"
+title = "Several repositories can live in one user config"
+highlights = [
+  "List repositories under [repos.<name>] in the user config",
+  "wt --repo <name> runs a command for a listed repository",
+]
+
+[[release]]
 version = "0.2.76"
 date = "2026-12-16"
 title = "Sessions can follow a chat thread and hear what happens there"
