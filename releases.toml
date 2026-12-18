@@ -6,6 +6,15 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.87"
+date = "2026-12-18"
+title = "New bundled skills reach dotfiles that link each skill"
+highlights = [
+  "a newly installed skill joins its linked siblings' source directory",
+  "the wt skill's cheat sheet splits agent send and section mv again",
+]
+
+[[release]]
 version = "0.2.86"
 date = "2026-12-17"
 title = "wt wait settled holds while a workflow run has jobs still to come"
