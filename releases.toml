@@ -6,6 +6,16 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.88"
+date = "2026-12-18"
+title = "wt follow watches a whole chat channel, with a note saying why"
+highlights = [
+  "wt follow <channel link> follows everything there, no rule or restart",
+  "wt follow --note keeps the reason and delivers it with each event",
+  "A pasted channel link still follows nothing; only the command does",
+]
+
+[[release]]
 version = "0.2.87"
 date = "2026-12-18"
 title = "New bundled skills reach dotfiles that link each skill"
