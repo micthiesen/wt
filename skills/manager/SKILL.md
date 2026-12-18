@@ -258,6 +258,10 @@ collect, triage or relay theirs.
 - what every worktree still owes → `wt owed --all`
 - open PRs no row tracks → `wt orphans`, which prints the adopting command
 - why a row is in its state, removed rows included → `wt history <slug>`
+- watch a chat channel for a while (covering for someone, a launch) →
+  `wt follow --manager <channel link> --note "<why, and what needs the
+  person's OK>"`; `wt follow --rm <link>` ends it. Never add a config rule
+  for a temporary watch: it loads only on a service restart
 - a loop that keeps the fleet moving → the `shepherd` skill
 - how an operator runs a hosted operation → the `operate` skill
 - addressable targets and harnesses → `wt agent ls`

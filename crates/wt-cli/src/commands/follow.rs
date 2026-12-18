@@ -7,7 +7,9 @@ use wt_ops::commands::resolve::resolve_worktree;
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct FollowArgs {
-    /// Links to follow, or with --rm to stop following. None: list.
+    /// Links to follow, or with --rm to stop following. None: list. A link
+    /// to a place (a chat channel) and to nothing in it follows everything
+    /// that happens there.
     #[arg(value_name = "LINK")]
     pub links: Vec<String>,
     /// Stop following the links, or everything when none is given.
@@ -23,6 +25,10 @@ pub struct FollowArgs {
     /// List what every session follows.
     #[arg(long, conflicts_with_all = ["rm", "worktree", "manager"])]
     pub all: bool,
+    /// Why the session follows the links, in a sentence or two: delivered
+    /// to it with each event, so the reason outlives its context.
+    #[arg(long, value_name = "TEXT", conflicts_with_all = ["rm", "all"], requires = "links")]
+    pub note: Option<String>,
     /// Print machine-readable JSON.
     #[arg(long, conflicts_with = "rm")]
     pub json: bool,
@@ -73,7 +79,10 @@ pub async fn run(ctx: &AppContext, args: &FollowArgs) -> Result<i32> {
         for link in &args.links {
             let named = rules
                 .iter()
-                .filter_map(|(_, shape)| Follow::from_link(shape.shape(), link, &owner, now))
+                .filter_map(|(_, shape)| {
+                    Follow::from_link(shape.shape(), link, &owner, now)
+                        .or_else(|| Follow::place_from_link(shape.shape(), link, &owner, now))
+                })
                 .map(|follow| follow.key)
                 .collect::<Vec<_>>();
             if named.is_empty() {
@@ -114,11 +123,15 @@ pub async fn run(ctx: &AppContext, args: &FollowArgs) -> Result<i32> {
         let name = follows::owner_name(&owner);
         let mut code = 0;
         for link in &args.links {
+            let asked = follows::Asked {
+                places: true,
+                note: args.note.as_deref(),
+            };
             let followed =
-                follows::follow_links(&ctx.config, &ctx.database, &owner, link, now).await?;
+                follows::follow_links(&ctx.config, &ctx.database, &owner, link, now, asked).await?;
             if followed.is_empty() {
                 eprintln!(
-                    "no rule follows this link: {link} (followed links start with {})",
+                    "no rule follows this link: {link} (followed links start with {} and name a thread or a channel)",
                     rules
                         .iter()
                         .map(|(_, shape)| shape.link.as_str())
@@ -129,11 +142,16 @@ pub async fn run(ctx: &AppContext, args: &FollowArgs) -> Result<i32> {
             }
             for one in followed {
                 println!(
-                    "✓ {name} {} {} (rule {}): what happens there arrives in its session until it has been quiet for {}{}",
+                    "✓ {name} {} {}{} (rule {}): what happens there arrives in its session until it has been quiet for {}{}",
                     if one.new {
                         "follows"
                     } else {
                         "already follows"
+                    },
+                    if one.follow.is_place() {
+                        "everything at "
+                    } else {
+                        ""
                     },
                     one.follow.url,
                     one.rule,
@@ -168,6 +186,8 @@ pub async fn run(ctx: &AppContext, args: &FollowArgs) -> Result<i32> {
                     "owner": if follow.for_manager() { "manager" } else { follow.owner.as_str() },
                     "url": follow.url,
                     "label": follow.label,
+                    "place": follow.is_place(),
+                    "note": follow.note,
                     "createdAtMs": follow.created_at_ms,
                     "activeAtMs": follow.active_at_ms,
                     "endsAtMs": ends,
@@ -185,15 +205,20 @@ pub async fn run(ctx: &AppContext, args: &FollowArgs) -> Result<i32> {
     }
     for (rule, follow, ends) in listed {
         println!(
-            "{}  {rule}  {}{}  last active {} ago, ends in {} if quiet",
+            "{}  {rule}  {}{}{}  last active {} ago, ends in {} if quiet{}",
             follows::owner_name(&follow.owner),
             follow
                 .label
                 .as_ref()
                 .map_or_else(String::new, |label| format!("{label}  ")),
+            if follow.is_place() { "all of " } else { "" },
             follow.url,
             wt_core::age(now.saturating_sub(follow.active_at_ms)),
             wt_core::countdown(ends.saturating_sub(now)),
+            follow
+                .note
+                .as_ref()
+                .map_or_else(String::new, |note| format!("\n    note: {note}")),
         );
     }
     Ok(0)
@@ -216,6 +241,7 @@ mod tests {
             follow: Some(wt_config::McpFollow {
                 link: "https://app.example.com/chats".into(),
                 require: [("parentMessageId".to_owned(), "{{thread}}".to_owned())].into(),
+                arguments: [("channel_ids".to_owned(), vec!["{{channel}}".to_owned()])].into(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -263,6 +289,27 @@ mod tests {
         assert_eq!(run(ctx, &args(&[other], true)).await.unwrap(), 0);
         assert!(stored(ctx).await.is_empty());
         assert_eq!(run(ctx, &args(&[link], false)).await.unwrap(), 0);
+        // A link to the channel follows all of it, with the reason kept;
+        // ending the thread leaves the channel and the other way round.
+        let channel = "https://app.example.com/chats?channel=c";
+        let mut noted = args(&[channel], false);
+        noted.note = Some("cover QA until Friday".into());
+        assert_eq!(run(ctx, &noted).await.unwrap(), 0);
+        assert_eq!(run(ctx, &args(&[], false)).await.unwrap(), 0);
+        let follows = stored(ctx).await;
+        assert_eq!(follows.len(), 2);
+        assert!(follows[1].is_place());
+        assert_eq!(follows[1].note.as_deref(), Some("cover QA until Friday"));
+        assert_eq!(run(ctx, &args(&[link], true)).await.unwrap(), 0);
+        assert!(stored(ctx).await[0].is_place());
+        assert_eq!(run(ctx, &args(&[link], false)).await.unwrap(), 0);
+        assert_eq!(
+            run(ctx, &args(&[&format!("{channel}&brand=b")], true))
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(!stored(ctx).await[0].is_place());
         assert_eq!(run(ctx, &args(&[], true)).await.unwrap(), 0);
         assert!(stored(ctx).await.is_empty());
         fixture.close().await.unwrap();

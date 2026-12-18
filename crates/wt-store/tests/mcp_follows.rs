@@ -16,6 +16,7 @@ fn follow(thread: &str, owner: &str, at: i64) -> Follow {
         created_at_ms: at,
         active_at_ms: at,
         label: None,
+        note: None,
     }
 }
 
@@ -133,4 +134,45 @@ fn follows_are_kept_per_owner_refreshed_touched_and_ended() {
             .get("threads")
             .is_none()
     );
+}
+
+#[test]
+fn a_note_outlives_a_rewrite_by_a_build_that_does_not_know_it_and_goes_with_its_follow() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(
+        temp.path().join("wt.sqlite"),
+        RepositoryIdentity::new("repo", "/repo"),
+    )
+    .unwrap();
+    let mut noted = follow("t1", "one", 100);
+    noted.note = Some("cover QA".into());
+    assert!(store.add_mcp_follow("threads", &noted).unwrap());
+    let read = |store: &mut Store| stored_follows(&store.read_wt_state().unwrap(), "threads");
+    assert_eq!(read(&mut store)[0].note.as_deref(), Some("cover QA"));
+    // The follows themselves carry no note, so a build that rewrites them
+    // through its own `Follow` cannot drop it.
+    let state = store.read_wt_state().unwrap();
+    assert!(state["mcpFollows"]["threads"][0].get("note").is_none());
+    // Following again without a note keeps it; with one, replaces it.
+    assert!(
+        !store
+            .add_mcp_follow("threads", &follow("t1", "one", 200))
+            .unwrap()
+    );
+    assert_eq!(read(&mut store)[0].note.as_deref(), Some("cover QA"));
+    noted.note = Some("until Friday".into());
+    store.add_mcp_follow("threads", &noted).unwrap();
+    assert_eq!(read(&mut store)[0].note.as_deref(), Some("until Friday"));
+    // It ends with the follow, and a later follow of the same thing starts
+    // without it.
+    store.remove_mcp_follows("threads", |_| true).unwrap();
+    assert!(
+        store.read_wt_state().unwrap()["mcpFollowNotes"]
+            .get("threads")
+            .is_none()
+    );
+    store
+        .add_mcp_follow("threads", &follow("t1", "one", 300))
+        .unwrap();
+    assert_eq!(read(&mut store)[0].note, None);
 }

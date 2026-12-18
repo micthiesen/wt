@@ -387,14 +387,19 @@ Examples:
     /// link has been quiet for the rule's `quiet_days`. A rule with an
     /// `[automations.follow]` table says which links can be followed. A
     /// link a person pastes into a worktree's or the manager's Claude Code
-    /// session is followed without this command.
+    /// session is followed without this command. A link to a place (a chat
+    /// channel) and to nothing in it follows everything there, and only
+    /// this command starts that: use it for a temporary watch instead of a
+    /// new rule, which needs a service restart.
     #[command(after_help = "Examples:
   wt follow https://chat.example.com/chats?channel=c1&thread=t1
   wt follow                        what this session follows
   wt follow --all                  what every session follows
   wt follow --rm <link>            stop following it
   wt follow --rm                   stop following everything
-  wt follow --manager <link>       the manager follows it")]
+  wt follow --manager <link>       the manager follows it
+  wt follow https://chat.example.com/chats?channel=c1 --note \"cover QA until Sam is back; ask before filing\"
+                                   everything in the channel, with why")]
     Follow(commands::follow::FollowArgs),
     /// Show or record the worktree's change guide (`[guides] enabled`).
     Guide(commands::guide::GuideArgs),

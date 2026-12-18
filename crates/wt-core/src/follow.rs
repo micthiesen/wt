@@ -4,6 +4,11 @@
 //! an event's `data` must say to be about it, and what it adds to the
 //! rule's one subscription. Every follow of a rule shares that subscription,
 //! so a hundred followed threads cost one stream.
+//!
+//! A link that names the place (a channel) and no thing in it can be
+//! followed too, when asked for: every event whose own `url` is in that
+//! place is about it. That takes no configuration of its own, so a
+//! temporary watch on a channel is a command and not a rule.
 
 use std::collections::BTreeMap;
 
@@ -24,7 +29,11 @@ pub struct Follow {
     pub owner: String,
     pub url: String,
     /// A field of an event's `data` (dotted for a nested one) to the string
-    /// it must equal.
+    /// it must equal. A followed place has instead, for each part of its
+    /// link (`channel`, say), `url?<part>` to the value an event's `url`
+    /// must carry. It is kept here and not in a field of its own because
+    /// builds from before places rewrite every follow of a rule through
+    /// their own `Follow`: they keep this table, and match no event on it.
     #[serde(rename = "where")]
     pub require: BTreeMap<String, String>,
     /// What this follow adds to the subscription's list arguments.
@@ -37,7 +46,25 @@ pub struct Follow {
     /// A name for it, from the last event's `data`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Why the owner follows it, in its own words (`wt follow --note`):
+    /// delivered with each event, outside the untrusted fence. Stored
+    /// beside the follows (`mcpFollowNotes`), where an older build's
+    /// rewrite of them cannot drop it; [`stored_follows`] puts it back.
+    #[serde(skip)]
+    pub note: Option<String>,
 }
+
+/// What marks a `where` entry as a part of a followed place's link.
+const PLACE: &str = "url?";
+
+/// Where a follow's note is kept under its rule in `mcpFollowNotes`. A
+/// slug has no space, so an owner's notes are those that start with it.
+pub fn note_id(owner: &str, key: &str) -> String {
+    format!("{owner} {key}")
+}
+
+/// Longest note a follow keeps.
+pub const NOTE_CHARS: usize = 2_000;
 
 /// How a rule reads a link, from its configuration.
 #[derive(Clone, Copy, Debug)]
@@ -49,6 +76,24 @@ pub struct FollowShape<'a> {
     pub keys: &'a BTreeMap<String, Vec<String>>,
     pub arguments: &'a BTreeMap<String, Vec<String>>,
     pub require: &'a BTreeMap<String, String>,
+}
+
+impl FollowShape<'_> {
+    /// What following `url` adds to the subscription: each argument's
+    /// values the link has the parts for.
+    fn added(&self, url: &str) -> BTreeMap<String, Vec<String>> {
+        let value = |name: &str| link_value(self.keys, url, name).map(str::to_owned);
+        self.arguments
+            .iter()
+            .filter_map(|(name, templates)| {
+                let values = templates
+                    .iter()
+                    .filter_map(|template| render(template, value))
+                    .collect::<Vec<_>>();
+                (!values.is_empty()).then(|| (name.clone(), values))
+            })
+            .collect()
+    }
 }
 
 /// The `{{name}}`s a template uses, in order.
@@ -104,6 +149,21 @@ fn query_value<'u>(url: &'u str, name: &str) -> Option<&'u str> {
         })
 }
 
+/// What a link gives the template name `name`: the first present of the
+/// query parameters `keys` lists for it, or the parameter of that name.
+fn link_value<'u>(
+    keys: &BTreeMap<String, Vec<String>>,
+    url: &'u str,
+    name: &str,
+) -> Option<&'u str> {
+    match keys.get(name) {
+        Some(parameters) => parameters
+            .iter()
+            .find_map(|parameter| query_value(url, parameter)),
+        None => query_value(url, name),
+    }
+}
+
 /// Whether `url` is a link of this shape: `link` itself, or `link` and
 /// then a path, a query or a fragment.
 fn under(url: &str, link: &str) -> bool {
@@ -141,16 +201,7 @@ impl Follow {
         if !under(url, shape.link) {
             return None;
         }
-        let value = |name: &str| {
-            let own = [name.to_owned()];
-            shape
-                .keys
-                .get(name)
-                .map_or(own.as_slice(), Vec::as_slice)
-                .iter()
-                .find_map(|parameter| query_value(url, parameter))
-                .map(str::to_owned)
-        };
+        let value = |name: &str| link_value(shape.keys, url, name).map(str::to_owned);
         let require = shape
             .require
             .iter()
@@ -159,37 +210,86 @@ impl Follow {
         if require.is_empty() {
             return None;
         }
-        let arguments = shape
-            .arguments
-            .iter()
-            .filter_map(|(name, templates)| {
-                let values = templates
-                    .iter()
-                    .filter_map(|template| render(template, value))
-                    .collect::<Vec<_>>();
-                (!values.is_empty()).then(|| (name.clone(), values))
-            })
-            .collect();
         Some(Self {
             key: serde_json::to_string(&require).unwrap_or_default(),
             owner: owner.to_owned(),
             url: url.to_owned(),
             require,
-            arguments,
+            arguments: shape.added(url),
             created_at_ms: now_ms,
             active_at_ms: now_ms,
             label: None,
+            note: None,
         })
     }
 
-    /// Whether an event with this `data` is about what is followed.
-    pub fn matches(&self, data: &Value) -> bool {
-        self.require.iter().all(|(path, wanted)| {
-            path.split('.')
-                .try_fold(data, |value, segment| value.as_object()?.get(segment))
-                .and_then(Value::as_str)
-                == Some(wanted.as_str())
+    /// The follow of the place `url` names, for a link that names no thing
+    /// `where` needs: the parts of it the subscription is narrowed by
+    /// (the names in the shape's `arguments`), which an event's own `url`
+    /// must then carry. `None` for a link to a thing, another shape's link,
+    /// or one that names no such part. Only asked for by name
+    /// (`wt follow <link>`): a link in a prompt never follows a place.
+    pub fn place_from_link(
+        shape: FollowShape<'_>,
+        url: &str,
+        owner: &str,
+        now_ms: i64,
+    ) -> Option<Self> {
+        if !under(url, shape.link) || Self::from_link(shape, url, owner, now_ms).is_some() {
+            return None;
+        }
+        let require = shape
+            .arguments
+            .values()
+            .flatten()
+            .flat_map(|template| template_names(template))
+            .filter_map(|name| {
+                Some((
+                    format!("{PLACE}{name}"),
+                    link_value(shape.keys, url, name)?.to_owned(),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if require.is_empty() {
+            return None;
+        }
+        Some(Self {
+            key: serde_json::to_string(&require).unwrap_or_default(),
+            owner: owner.to_owned(),
+            url: url.to_owned(),
+            require,
+            arguments: shape.added(url),
+            created_at_ms: now_ms,
+            active_at_ms: now_ms,
+            label: None,
+            note: None,
         })
+    }
+
+    pub fn is_place(&self) -> bool {
+        !self.require.is_empty() && self.require.keys().all(|field| field.starts_with(PLACE))
+    }
+
+    /// Whether an event with this `data` is about what is followed. A
+    /// place is read from the event's `url` with the rule's `shape`.
+    pub fn matches(&self, shape: FollowShape<'_>, data: &Value) -> bool {
+        if self.is_place() {
+            return data.get("url").and_then(Value::as_str).is_some_and(|url| {
+                under(url, shape.link)
+                    && self.require.iter().all(|(field, wanted)| {
+                        link_value(shape.keys, url, field.trim_start_matches(PLACE))
+                            == Some(wanted.as_str())
+                    })
+            });
+        }
+        // A follow that names nothing is about nothing.
+        !self.require.is_empty()
+            && self.require.iter().all(|(path, wanted)| {
+                path.split('.')
+                    .try_fold(data, |value, segment| value.as_object()?.get(segment))
+                    .and_then(Value::as_str)
+                    == Some(wanted.as_str())
+            })
     }
 
     pub fn quiet_since(&self, now_ms: i64, quiet_ms: i64) -> bool {
@@ -241,7 +341,13 @@ pub fn stored_follows(state: &Value, rule: &str) -> Vec<Follow> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+        .filter_map(|entry| serde_json::from_value::<Follow>(entry.clone()).ok())
+        .map(|mut follow| {
+            follow.note = state["mcpFollowNotes"][rule][note_id(&follow.owner, &follow.key)]
+                .as_str()
+                .map(str::to_owned);
+            follow
+        })
         .collect()
 }
 
@@ -278,20 +384,87 @@ mod tests {
         ]
     }
 
-    fn follow(url: &str, owner: &str) -> Option<Follow> {
+    fn with_shape<T>(run: impl FnOnce(FollowShape<'_>) -> T) -> T {
         let [keys, arguments] = tables();
         let require = BTreeMap::from([("parentMessageId".to_owned(), "{{thread}}".to_owned())]);
-        Follow::from_link(
-            FollowShape {
-                link: LINK,
-                keys: &keys,
-                arguments: &arguments,
-                require: &require,
-            },
-            url,
-            owner,
-            1_000,
-        )
+        run(FollowShape {
+            link: LINK,
+            keys: &keys,
+            arguments: &arguments,
+            require: &require,
+        })
+    }
+
+    fn follow(url: &str, owner: &str) -> Option<Follow> {
+        with_shape(|shape| Follow::from_link(shape, url, owner, 1_000))
+    }
+
+    fn place(url: &str) -> Option<Follow> {
+        with_shape(|shape| Follow::place_from_link(shape, url, "one", 1_000))
+    }
+
+    fn about(follow: &Follow, data: Value) -> bool {
+        with_shape(|shape| follow.matches(shape, &data))
+    }
+
+    #[test]
+    fn a_link_to_a_place_follows_every_event_whose_url_is_in_it() {
+        let channel = place("https://app.example.com/chats?channel=c1&brand=b").unwrap();
+        assert!(channel.is_place());
+        assert_eq!(
+            channel.require,
+            BTreeMap::from([("url?channel".to_owned(), "c1".to_owned())])
+        );
+        assert_eq!(channel.arguments["channel_ids"], ["c1"]);
+        // A build from before places reads the table as fields of `data`,
+        // which no event has: it matches nothing instead of everything.
+        let old_data = json!({"url": "x", "channel": "c1"});
+        assert!(!channel.require.iter().all(|(path, wanted)| {
+            path.split('.')
+                .try_fold(&old_data, |value, segment| value.as_object()?.get(segment))
+                .and_then(Value::as_str)
+                == Some(wanted.as_str())
+        }));
+        // Whatever else the address carries, it is the same place.
+        assert_eq!(
+            channel.key,
+            place("https://app.example.com/chats?channel=c1")
+                .unwrap()
+                .key
+        );
+        let thread = follow("https://app.example.com/chats?channel=c1&thread=t1", "one").unwrap();
+        assert_ne!(channel.key, thread.key);
+
+        let url = |query: &str| json!({"parentMessageId": "t1", "url": format!("{LINK}?{query}")});
+        assert!(about(&channel, url("channel=c1&message=m1")));
+        assert!(about(&channel, url("message=m2&thread=t1&channel=c1")));
+        assert!(!about(&channel, url("channel=c2&message=m1")));
+        assert!(!about(&channel, url("conversation=d1&message=m1")));
+        assert!(!about(&channel, json!({"parentMessageId": "t1"})));
+        assert!(!about(
+            &channel,
+            json!({"url": "https://evil.example.com/chats?channel=c1"})
+        ));
+        let direct = place("https://app.example.com/chats?conversation=d1").unwrap();
+        assert!(about(&direct, url("conversation=d1&message=m1")));
+        assert!(!about(&direct, url("channel=c1&message=m1")));
+
+        // A link to a thing is not a place, nor is one that names no part
+        // the subscription is narrowed by, nor another shape's link.
+        for link in [
+            "https://app.example.com/chats?channel=c1&thread=t1",
+            "https://app.example.com/chats?channel=c1&message=m1",
+            "https://app.example.com/chats?brand=b",
+            "https://app.example.com/chats",
+            "https://app.example.com/chatsx?channel=c1",
+            "https://app.example.com/chats?channel=a%20b",
+        ] {
+            assert_eq!(place(link), None, "{link}");
+        }
+        // A stored follow that names nothing matches nothing.
+        let mut empty = thread;
+        empty.require.clear();
+        assert!(!about(&empty, url("channel=c1&thread=t1")));
     }
 
     #[test]
@@ -313,10 +486,13 @@ mod tests {
         assert_eq!(top.key, reply.key);
         assert_eq!(top.arguments["conversation_ids"], ["d1"]);
 
-        assert!(reply.matches(&json!({"parentMessageId": "t1", "kind": "thread_reply"})));
-        assert!(!reply.matches(&json!({"parentMessageId": "t2"})));
-        assert!(!reply.matches(&json!({"parentMessageId": null})));
-        assert!(!reply.matches(&json!({})));
+        assert!(about(
+            &reply,
+            json!({"parentMessageId": "t1", "kind": "thread_reply"})
+        ));
+        assert!(!about(&reply, json!({"parentMessageId": "t2"})));
+        assert!(!about(&reply, json!({"parentMessageId": null})));
+        assert!(!about(&reply, json!({})));
 
         // Not this shape's link, nothing to match on, or a value that is
         // no identifier.
@@ -364,10 +540,21 @@ mod tests {
     #[test]
     fn a_follow_round_trips_through_state_and_a_digest_ignores_rewrapping() {
         let one = follow("https://app.example.com/chats?channel=c&thread=t1", "one").unwrap();
-        let state = json!({"mcpFollows": {"threads": [one, {"broken": true}]}});
+        let mut state = json!({"mcpFollows": {"threads": [one, {"broken": true}]}});
         assert_eq!(
             stored_follows(&state, "threads"),
             std::slice::from_ref(&one)
+        );
+        // The note is kept beside the follows and read back with them.
+        state["mcpFollowNotes"]["threads"][note_id("one", &one.key)] = json!("why");
+        assert_eq!(
+            stored_follows(&state, "threads")[0].note.as_deref(),
+            Some("why")
+        );
+        assert!(
+            !json!(stored_follows(&state, "threads"))
+                .to_string()
+                .contains("why")
         );
         assert!(stored_follows(&state, "other").is_empty());
         assert!(one.quiet_since(1_000 + 60, 60));

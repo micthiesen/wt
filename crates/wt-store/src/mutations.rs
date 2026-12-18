@@ -1973,8 +1973,9 @@ impl Store {
     }
 
     /// Record that `follow.owner` follows `follow.key` under `rule`.
-    /// Following it again refreshes when it was last active, its link and
-    /// what it adds to the subscription. Returns whether it is new.
+    /// Following it again refreshes when it was last active, its link,
+    /// what it adds to the subscription and, when one is given, its note.
+    /// Returns whether it is new.
     pub fn add_mcp_follow(
         &mut self,
         rule: &str,
@@ -1995,6 +1996,20 @@ impl Store {
                 None => follows.push(follow.clone()),
             }
             object_mut(state, "mcpFollows").insert(rule.to_owned(), json!(follows));
+            let id = wt_core::follow::note_id(&follow.owner, &follow.key);
+            match &follow.note {
+                Some(note) => {
+                    let notes = object_mut(state, "mcpFollowNotes");
+                    if !notes.get(rule).is_some_and(Value::is_object) {
+                        notes.insert(rule.to_owned(), json!({}));
+                    }
+                    notes[rule][id] = json!(note);
+                }
+                // A build from before notes may have ended the follow this
+                // note was for: it does not come back with a new one.
+                None if new => forget_mcp_follow_notes(state, rule, |known| known == id),
+                None => {}
+            }
             Ok((new, true))
         })
     }
@@ -2018,6 +2033,11 @@ impl Store {
             } else {
                 rules.insert(rule.to_owned(), json!(kept));
             }
+            forget_mcp_follow_notes(state, rule, |id| {
+                removed
+                    .iter()
+                    .any(|follow| id == wt_core::follow::note_id(&follow.owner, &follow.key))
+            });
             Ok((removed, true))
         })
     }
@@ -2877,8 +2897,32 @@ const MCP_PENDING_MAX: usize = 200;
 const MCP_FILTERED_DAYS: usize = 7;
 const MCP_PENDING_MAX_AGE_MS: i64 = 7 * 24 * 3_600_000;
 
+/// Drop the notes of `rule`'s follows that `gone` names by their id.
+fn forget_mcp_follow_notes(state: &mut Value, rule: &str, gone: impl Fn(&str) -> bool) {
+    let Some(rules) = state
+        .get_mut("mcpFollowNotes")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    if let Some(notes) = rules.get_mut(rule).and_then(Value::as_object_mut) {
+        notes.retain(|id, _| !gone(id));
+        if notes.is_empty() {
+            rules.remove(rule);
+        }
+    }
+}
+
 /// A worktree that is gone follows nothing.
 fn forget_mcp_follows(state: &mut Value, owner: &str) {
+    let rules = state["mcpFollowNotes"]
+        .as_object()
+        .map(|rules| rules.keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mine = format!("{owner} ");
+    for rule in rules {
+        forget_mcp_follow_notes(state, &rule, |id| id.starts_with(&mine));
+    }
     if let Some(rules) = state.get_mut("mcpFollows").and_then(Value::as_object_mut) {
         for follows in rules.values_mut() {
             if let Some(follows) = follows.as_array_mut() {

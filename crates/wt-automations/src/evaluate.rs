@@ -1546,6 +1546,11 @@ pub fn pending_mcp_events(
                     .as_ref()
                     .and_then(|_| event["follower"].as_str())
                     .map(str::to_owned),
+                note: rule
+                    .follow
+                    .as_ref()
+                    .and_then(|_| event["followNote"].as_str())
+                    .map(str::to_owned),
             });
         }
     }

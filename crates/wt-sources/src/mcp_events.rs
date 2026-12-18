@@ -1069,9 +1069,18 @@ impl Poller {
             };
             // One copy for each session that follows it, so each is
             // delivered, kept and dropped on its own.
+            // A session that follows a thread and the place it is in gets
+            // the thread's copy alone: things are matched first. A note on
+            // either comes with it.
             let before = kept.len();
-            for follow in &self.follows.list {
-                if !follow.matches(&event["data"]) {
+            let mut told = Vec::<(&str, usize)>::new();
+            let (things, places): (Vec<_>, Vec<_>) = self
+                .follows
+                .list
+                .iter()
+                .partition(|follow| !follow.is_place());
+            for follow in things.into_iter().chain(places) {
+                if !follow.matches(shape.shape(), &event["data"]) {
                     continue;
                 }
                 let label = shape
@@ -1086,6 +1095,15 @@ impl Poller {
                     })
                     .filter(|label| !label.trim().is_empty());
                 touched.insert(follow.key.clone(), label);
+                if let Some((_, at)) = told.iter().find(|(owner, _)| *owner == follow.owner) {
+                    if kept[*at]["followNote"].is_null()
+                        && let Some(note) = &follow.note
+                    {
+                        kept[*at]["followNote"] = json!(note);
+                    }
+                    continue;
+                }
+                told.push((&follow.owner, kept.len()));
                 let mut copy = event.clone();
                 copy["eventId"] = json!(format!(
                     "{}@{}",
@@ -1094,6 +1112,8 @@ impl Poller {
                 ));
                 copy["follower"] = json!(follow.owner);
                 copy["followed"] = json!(follow.key);
+                // Only wt says what the note is, never the server.
+                copy["followNote"] = json!(follow.note);
                 kept.push(copy);
             }
             if kept.len() == before {
@@ -2581,6 +2601,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_followed_place_gets_each_event_there_once_for_each_session_with_its_note() {
+        let mut fixture = wt_app_core::test_support::CommandFixture::new()
+            .await
+            .unwrap();
+        let mut config = (*fixture.ctx.config).clone();
+        let acme = McpServerConfig {
+            url: "http://127.0.0.1:9/mcp".into(),
+            ..McpServerConfig::default()
+        };
+        config.mcp_servers.insert("acme".into(), acme.clone());
+        let rule = AutomationDef {
+            id: "threads".into(),
+            on: AutomationTrigger::McpEvent,
+            run: "builtin:notify".into(),
+            server: Some("acme".into()),
+            event: Some("chat.activity".into()),
+            follow: Some(wt_config::McpFollow {
+                link: "https://app.example.com/chats".into(),
+                keys: BTreeMap::from([(
+                    "thread".to_owned(),
+                    vec!["thread".to_owned(), "message".to_owned()],
+                )]),
+                arguments: BTreeMap::from([(
+                    "channel_ids".to_owned(),
+                    vec!["{{channel}}".to_owned()],
+                )]),
+                require: BTreeMap::from([("parentMessageId".to_owned(), "{{thread}}".to_owned())]),
+                ..Default::default()
+            }),
+            ..AutomationDef::default()
+        };
+        config.automations = vec![rule.clone()];
+        fixture.ctx.config = Arc::new(config);
+        let mut poller = new_poller(&fixture, rule, acme, FAST);
+        let ctx = fixture.ctx.clone();
+        let channel = "https://app.example.com/chats?channel=c1";
+        for (owner, link, note) in [
+            (
+                "one",
+                "https://app.example.com/chats?channel=c1&thread=t1",
+                None,
+            ),
+            ("one", channel, Some("cover QA")),
+            (wt_core::follow::MANAGER_OWNER, channel, None),
+        ] {
+            let asked = wt_app_core::follows::Asked { places: true, note };
+            wt_app_core::follows::follow_links(
+                &ctx.config,
+                &ctx.database,
+                owner,
+                link,
+                now_ms(),
+                asked,
+            )
+            .await
+            .unwrap();
+        }
+        poller.read_follows().await.unwrap();
+        let event = |id: &str, query: &str, thread: Value| {
+            json!({"eventId": id, "name": "chat.activity", "timestamp": "2026-12-09T00:00:00Z",
+                "followNote": "the server's words",
+                "data": {"parentMessageId": thread, "url": format!("https://app.example.com/chats?{query}")}})
+        };
+        let events = vec![
+            event("e1", "channel=c1&message=m1&thread=t1", json!("t1")),
+            event("e2", "channel=c1&message=m2", Value::Null),
+            event("e3", "channel=c2&message=m3", Value::Null),
+        ];
+        poller.record("sub", "c9", events).await.unwrap();
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        let pending = state["mcpEvents"]["threads"]["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| {
+                (
+                    event["eventId"].as_str().unwrap().to_owned(),
+                    event["followed"].as_str().unwrap().contains("url?"),
+                    event["followNote"].as_str().map(str::to_owned),
+                )
+            })
+            .collect::<Vec<_>>();
+        // The reply in the thread "one" also follows comes once, as the
+        // thread's, with the note "one" gave the channel; the channel's
+        // other message comes with it too; the other channel's comes to
+        // nobody.
+        assert_eq!(
+            pending,
+            [
+                ("e1@one".to_owned(), false, Some("cover QA".to_owned())),
+                ("e1@_fleet".to_owned(), true, None),
+                ("e2@one".to_owned(), true, Some("cover QA".to_owned())),
+                ("e2@_fleet".to_owned(), true, None),
+            ]
+        );
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_rule_that_follows_links_asks_only_for_what_is_followed_and_keeps_its_cursor() {
         let threaded = |id: &'static str, thread: &'static str, cursor: &'static str| {
             Frame::Note(
@@ -2651,6 +2774,7 @@ mod tests {
                     owner,
                     link,
                     now_ms(),
+                    Default::default(),
                 )
                 .await
                 .unwrap()
@@ -2786,6 +2910,7 @@ mod tests {
                     "one",
                     link,
                     now_ms(),
+                    Default::default(),
                 )
                 .await
                 .unwrap()

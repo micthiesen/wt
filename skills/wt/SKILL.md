@@ -36,7 +36,7 @@ wt status ready --risk <r> --blocked-on "<why>" --until <cond>… [--then "<prom
 wt wait [--any] <cond>… [--timeout 30m] # block here until it holds: CI, a bot review, the merge queue
 wt wake <cond>… -m "<what to do then>" # for what outlives the session: wake it then; end the turn
 wt watch [--all]                       # what is waiting; cancel <id>…, check <cond>…
-wt follow [<link>] [--rm]              # be told what happens at a link (a chat thread); a link the person pastes is followed already
+wt follow [<link>] [--rm] [--note <why>]  # be told what happens at a link (a chat thread, or a whole channel); a pasted thread link is followed already
 wt owed [--all]                        # what this worktree (or every one) still owes
 wt done [<id>|staging|production] -m "<evidence>"   # close it; --again <cond>… puts it off; a check another service keeps: the command wt owed prints
 wt history [slug]                      # what happened to a row, removed ones too

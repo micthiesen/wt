@@ -71,6 +71,26 @@ pub fn owner_name(owner: &str) -> &str {
     }
 }
 
+/// What `wt follow <link>` asks for beyond what a link in a prompt gets.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Asked<'a> {
+    /// A link to a place (a channel) follows everything there. A prompt
+    /// never asks this: a pasted channel link would bring a session every
+    /// message in it.
+    pub places: bool,
+    /// Why the owner follows it, delivered with each event.
+    pub note: Option<&'a str>,
+}
+
+/// The note as a follow keeps it: one bounded run of printable text.
+pub fn kept_note(note: &str) -> Option<String> {
+    let note = wt_core::sanitize_terminal_text(note.trim())
+        .chars()
+        .take(wt_core::follow::NOTE_CHARS)
+        .collect::<String>();
+    (!note.is_empty()).then_some(note)
+}
+
 /// Follow, for `owner`, every link in `text` that a rule takes.
 pub async fn follow_links(
     config: &Config,
@@ -78,11 +98,19 @@ pub async fn follow_links(
     owner: &str,
     text: &str,
     now_ms: i64,
+    asked: Asked<'_>,
 ) -> Result<Vec<Followed>> {
+    let note = asked.note.and_then(kept_note);
     let mut wanted = Vec::new();
     for (rule, shape) in rules(config) {
         for url in links_in(text, &shape.link) {
-            if let Some(follow) = Follow::from_link(shape.shape(), url, owner, now_ms) {
+            let follow = Follow::from_link(shape.shape(), url, owner, now_ms).or_else(|| {
+                asked
+                    .places
+                    .then(|| Follow::place_from_link(shape.shape(), url, owner, now_ms))?
+            });
+            if let Some(mut follow) = follow {
+                follow.note.clone_from(&note);
                 wanted.push((
                     rule.id.clone(),
                     follow,
@@ -127,12 +155,16 @@ pub fn display_line(follow: &Follow) -> String {
             .to_owned()
     };
     let name = follow.label.clone().unwrap_or_else(address);
-    let which = follow
-        .require
-        .values()
-        .next()
-        .map(|value| value.chars().take(8).collect::<String>())
-        .unwrap_or_default();
+    let which = if follow.is_place() {
+        "all of it".to_owned()
+    } else {
+        follow
+            .require
+            .values()
+            .next()
+            .map(|value| value.chars().take(8).collect::<String>())
+            .unwrap_or_default()
+    };
     wt_core::sanitize_terminal_text(&format!("{name} · {which}"))
 }
 
@@ -212,7 +244,7 @@ mod tests {
         fixture.ctx.config = std::sync::Arc::new(config);
         let (config, database) = (&fixture.ctx.config, &fixture.ctx.database);
         let text = "thoughts? https://app.example.com/chats?channel=c1&thread=t1 and https://other.example.com/x";
-        let first = follow_links(config, database, "one", text, 100)
+        let first = follow_links(config, database, "one", text, 100, Asked::default())
             .await
             .unwrap();
         assert_eq!(first.len(), 1);
@@ -228,28 +260,75 @@ mod tests {
             "{note}"
         );
 
-        let again = follow_links(config, database, "one", text, 200)
+        let again = follow_links(config, database, "one", text, 200, Asked::default())
             .await
             .unwrap();
         assert!(!again[0].new);
         assert_eq!(context_note(&again), None);
-        let other = follow_links(config, database, MANAGER_OWNER, text, 300)
+        let other = follow_links(config, database, MANAGER_OWNER, text, 300, Asked::default())
             .await
             .unwrap();
         assert!(other[0].new);
         assert!(
-            follow_links(config, database, "one", "no links", 400)
+            follow_links(config, database, "one", "no links", 400, Asked::default())
                 .await
                 .unwrap()
                 .is_empty()
         );
+        // A link to the channel follows nothing unless that is asked for,
+        // and a note given again replaces the one kept.
+        let channel = "https://app.example.com/chats?channel=c9";
+        assert!(
+            follow_links(config, database, "two", channel, 500, Asked::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let asked = |note| Asked {
+            places: true,
+            note: Some(note),
+        };
+        let place = follow_links(
+            config,
+            database,
+            "two",
+            channel,
+            500,
+            asked(" cover \u{1b}[31mQA "),
+        )
+        .await
+        .unwrap();
+        assert!(place[0].new && place[0].follow.is_place());
+        assert_eq!(place[0].follow.arguments["channel_ids"], ["c9"]);
+        assert_eq!(
+            display_line(&place[0].follow),
+            "app.example.com/chats · all of it"
+        );
+        follow_links(config, database, "two", channel, 600, asked("until Friday"))
+            .await
+            .unwrap();
+        follow_links(
+            config,
+            database,
+            "two",
+            channel,
+            700,
+            Asked {
+                places: true,
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
 
         let state = database
             .call(|store| Ok(store.read_wt_state()?))
             .await
             .unwrap();
         let stored = wt_core::follow::stored_follows(&state, "threads");
-        assert_eq!(stored.len(), 2);
+        assert_eq!(stored.len(), 3);
+        assert_eq!(stored[2].note.as_deref(), Some("until Friday"));
+        assert_eq!(kept_note("  "), None);
         assert_eq!(
             (stored[0].created_at_ms, stored[0].active_at_ms),
             (100, 200)

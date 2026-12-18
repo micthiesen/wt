@@ -152,6 +152,9 @@ pub struct McpEvent {
     /// The owner of the follow this copy of the event is for
     /// (`wt_core::follow`): a worktree's slug or the manager.
     pub follower: Option<String>,
+    /// That follow's note (`wt follow --note`): the follower's own words
+    /// about why it follows, never part of the untrusted `data`.
+    pub note: Option<String>,
 }
 
 /// A worktree's recorded change guide, for routing events about it.

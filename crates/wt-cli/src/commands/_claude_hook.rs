@@ -218,8 +218,15 @@ async fn follow_prompt(cwd: PathBuf, owner: String, prompt: String) -> Option<St
         })
         .then_some(())?;
     let database = Database::open(&config).await.ok()?;
-    let followed =
-        wt_app_core::follows::follow_links(&config, &database, &owner, &prompt, now).await;
+    let followed = wt_app_core::follows::follow_links(
+        &config,
+        &database,
+        &owner,
+        &prompt,
+        now,
+        Default::default(),
+    )
+    .await;
     let _ = database.shutdown().await;
     wt_app_core::follows::context_note(&followed.ok()?)
 }
