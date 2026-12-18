@@ -2,7 +2,10 @@ use crate::{
     InstructionsTarget, SkillsTarget, TargetRef, UnitReport, UnitState, splice_instructions_block,
     stamp_content,
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,11 +60,68 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     }
     Ok(())
 }
+/// Where a skill wt is installing for the first time belongs, when the other
+/// bundled skills in `root` are directory links into one source directory
+/// (a dotfiles repository linking each skill by name). Returns the link text
+/// to create at `root/<name>`, in the siblings' own style, and the directory
+/// it names. A plain directory beside those links would never reach the
+/// source repository, so the skill would exist on one machine only.
+fn linked_skill_home(root: &Path, name: &str) -> Option<(PathBuf, PathBuf)> {
+    let mut home: Option<(PathBuf, PathBuf)> = None;
+    for unit in crate::units() {
+        if unit.kind != crate::UnitKind::Skill || unit.name == name {
+            continue;
+        }
+        let entry = root.join(unit.name);
+        let Ok(meta) = fs::symlink_metadata(&entry) else {
+            continue;
+        };
+        if !meta.file_type().is_symlink() {
+            // A sibling installed as a plain directory: no single layout.
+            return None;
+        }
+        let text = fs::read_link(&entry).ok()?;
+        if text.file_name()? != unit.name {
+            return None;
+        }
+        let source_parent = fs::canonicalize(&entry).ok()?.parent()?.to_path_buf();
+        match &home {
+            None => home = Some((text.with_file_name(name), source_parent)),
+            Some((_, parent)) if *parent == source_parent => {}
+            Some(_) => return None,
+        }
+    }
+    let (link, parent) = home?;
+    let source = parent.join(name);
+    // Something already there is not ours to adopt or overwrite.
+    if fs::symlink_metadata(&source).is_ok() {
+        return None;
+    }
+    Some((link, source))
+}
+
 fn write_skill(report: &UnitReport) -> Result<(), SyncError> {
     let parent = report
         .path
         .parent()
         .ok_or_else(|| std::io::Error::other("skill path has no parent"))?;
+    #[cfg(unix)]
+    if report.state == UnitState::Missing
+        && let TargetRef::Skills(SkillsTarget::Native { dir, .. }) = &report.target
+        && fs::symlink_metadata(parent).is_err()
+        && let Some((link, source)) = linked_skill_home(dir, report.unit.name)
+    {
+        let file = report
+            .path
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("skill path has no file name"))?;
+        atomic_write(
+            &source.join(file),
+            stamp_content(&report.expected).as_bytes(),
+        )?;
+        std::os::unix::fs::symlink(&link, parent)?;
+        return Ok(());
+    }
     fs::create_dir_all(parent)?;
     // Build the replacement beside the destination, then rename. Existing user
     // content remains available until the complete new file is durable.
@@ -265,6 +325,57 @@ mod tests {
         let after = build_reports(&targets, &SkillsMemory::default());
         let report = after.iter().find(|r| r.unit.name == "wt").unwrap();
         assert_eq!(report.state, UnitState::Fresh);
+    }
+
+    /// Dotfiles link each skill directory by name. A skill wt installs for
+    /// the first time goes into that source directory, linked the same way,
+    /// so it is committed with the rest instead of living on one machine.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_skill_joins_the_linked_skills_source() {
+        let d = tempfile::tempdir().unwrap();
+        let source_root = d.path().join("dotfiles/skills");
+        let root = d.path().join("home/skills");
+        fs::create_dir_all(&root).unwrap();
+        for name in ["wt", "manager"] {
+            fs::create_dir_all(source_root.join(name)).unwrap();
+            std::os::unix::fs::symlink(format!("../../dotfiles/skills/{name}"), root.join(name))
+                .unwrap();
+        }
+        fs::create_dir(root.join("personal")).unwrap();
+        let targets = Targets {
+            skills: vec![SkillsTarget::Native {
+                harnesses: vec![],
+                dir: root.clone(),
+            }],
+            ..Default::default()
+        };
+        let reports: Vec<_> = build_reports(&targets, &SkillsMemory::default())
+            .into_iter()
+            .filter(|r| r.unit.name == "operate")
+            .collect();
+        assert_eq!(reports[0].state, UnitState::Missing);
+        sync(&reports, SyncMode::Safe).unwrap();
+        assert_eq!(
+            fs::read_link(root.join("operate")).unwrap(),
+            Path::new("../../dotfiles/skills/operate")
+        );
+        assert_eq!(
+            fs::read_to_string(source_root.join("operate/SKILL.md")).unwrap(),
+            stamp_content(&reports[0].expected)
+        );
+        let after = build_reports(&targets, &SkillsMemory::default());
+        let report = after.iter().find(|r| r.unit.name == "operate").unwrap();
+        assert_eq!(report.state, UnitState::Fresh);
+
+        // A bundled sibling installed as a plain directory: no one layout,
+        // so the new skill is a plain directory too.
+        fs::remove_file(root.join("operate")).unwrap();
+        fs::remove_dir_all(source_root.join("operate")).unwrap();
+        fs::create_dir(root.join("start")).unwrap();
+        sync(&reports, SyncMode::Safe).unwrap();
+        assert!(root.join("operate").is_dir() && !root.join("operate").is_symlink());
+        assert!(!source_root.join("operate").exists());
     }
 
     #[cfg(unix)]

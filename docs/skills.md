@@ -223,6 +223,13 @@ installs, though wt no longer starts Codex sessions.
   each `SKILL.md` into a real directory) is written through: the update lands
   in the link's target and the link stays. A dangling file link is reported
   as blocked and left alone.
+- **A new skill follows its linked siblings**: when every bundled skill
+  already in a native skills directory is a directory link into one source
+  directory (dotfiles that link each skill by name), a skill wt installs for
+  the first time is written there and linked the same way, so it reaches the
+  dotfiles repository instead of living as a plain directory on one machine.
+  A plain-directory sibling, links into different places, or something
+  already at the source path keeps the plain install.
 - **rulesync pipelines are first-class**: if the resolved location lives
   inside a repo with a `.rulesync/` dir, the generated output is a wipe-on-
   regenerate artifact — so wt writes to the durable SOURCE instead
