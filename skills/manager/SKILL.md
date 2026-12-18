@@ -6,7 +6,7 @@ description: >-
   (with its ID, "[re: B4 <slug>]") or sent with `wt manager send`.
 targets:
   - '*'
-user_invocable: true
+user-invocable: true
 ---
 
 # Manager
@@ -135,7 +135,8 @@ your whole mandate until they change it; with none, the fleet is.
   hard dependency, a stale edge steers nothing, and no edge is never proof of
   safety.
 - A tool that doesn't know wt is no evidence about the fleet: wt's tmux server
-  is `tmux -L wt`, so a bare `tmux ls` saying "no server" means nothing. When
+  has its own socket (`tmux -L wt-<repo-id>`, or `wt` with no repository
+  `.wt.toml`), so a bare `tmux ls` saying "no server" means nothing. When
   signals disagree, trust wt. Likewise a failed `wt agent ls` is not an empty
   fleet.
 
@@ -260,5 +261,7 @@ collect, triage or relay theirs.
 - a loop that keeps the fleet moving → the `shepherd` skill
 - how an operator runs a hosted operation → the `operate` skill
 - addressable targets and harnesses → `wt agent ls`
-- recent history → grep `' ATTN '` in `~/.cache/wt/logs/app/wt-YYYY-MM-DD.log`
+- recent attention history → `jq -r 'select(.fields.event_channel == "attention") | .fields.event_text'`
+  on `<cache root>/logs/app/wt-native.YYYY-MM-DD.log` (UTC days;
+  `ls -dt ~/.cache/wt/*/logs/app` finds the directory)
 - exact flags → `wt <command> --help`

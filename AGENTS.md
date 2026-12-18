@@ -18,8 +18,7 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
 ## Working in this repository
 
 - Follow the current task and user authorization for branches, commits,
-  releases, and external writes. Do not infer a main-only workflow from old
-  TypeScript-era notes.
+  releases, and external writes.
 - Read `docs/architecture.md` before changing composition, source scheduling,
   host routing, or terminal interaction. Read `docs/fleet.md` before changing
   status, manager, or automation agency, and `docs/philosophy.md` before

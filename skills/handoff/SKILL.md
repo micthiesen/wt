@@ -7,7 +7,7 @@ description: >-
 targets:
   - '*'
 argument-hint: "<follow-up task, optional tracker id and dependency context>"
-user_invocable: true
+user-invocable: true
 ---
 
 # Handoff

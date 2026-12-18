@@ -8,7 +8,7 @@ description: >-
   to carry out such an operation; not for ordinary PR work.
 targets:
   - '*'
-user_invocable: true
+user-invocable: true
 ---
 
 # Operate

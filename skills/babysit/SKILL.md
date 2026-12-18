@@ -7,7 +7,7 @@ description: >-
   Not for the manager session; fleet-wide work is `shepherd`.
 targets:
   - '*'
-user_invocable: true
+user-invocable: true
 ---
 
 # Babysit

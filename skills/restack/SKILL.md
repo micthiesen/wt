@@ -6,8 +6,8 @@ description: >-
   reports a conflict.
 targets:
   - '*'
-argument-hint: [optional branch or notes]
-user_invocable: true
+argument-hint: "[optional branch or notes]"
+user-invocable: true
 ---
 # Restack
 

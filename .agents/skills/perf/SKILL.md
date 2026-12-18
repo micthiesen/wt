@@ -45,15 +45,14 @@ about to investigate may already have a known signature there.
   Correlate cwd and session identity for shared daemons outside wt ancestry.
 - RSS is not macOS physical footprint. Memory in use is active, wired and
   compressed memory, not a subtraction from `os.freemem()`.
-- Native source scheduling lives in `wt-runtime` and `wt-app` source modules.
+- Native source scheduling lives in `wt-runtime` and the `wt-sources` crate.
   Check invalidation counts, last-good snapshots, bounded queues, watcher
   registration and cancellation before increasing poll intervals or timeouts.
 - Keep filesystem/process work off the input path. An idle terminal should
   not continuously redraw. Preserve batching and start-time rate floors.
-- `Loading menu…` means the menu is host-built (`UiAction::menu` returns
-  `Menu::Host`). Fix slow menus by publishing their data through a source and
-  building them from the board, not by caching or special-casing the host
-  preparation.
+- Fix a slow menu by publishing its data through a source and building it
+  from the board, not by caching or special-casing host preparation. A
+  `loading…` overlay is `Menu::Overlay`: content only a host can fetch live.
 - Use isolated fixtures for fault injection. Do not stop live user sessions
   merely to obtain a cleaner benchmark.
 

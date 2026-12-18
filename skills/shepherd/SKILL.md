@@ -7,7 +7,7 @@ description: >-
   keeps worktrees moving.
 targets:
   - '*'
-user_invocable: true
+user-invocable: true
 ---
 
 # Shepherd
@@ -114,7 +114,6 @@ verdict says.
 | gated (`blockedOn`) on something wt can observe, with no watch in `wt watch --slug <slug>` | `wt status <slug> --until <condition>` (`pr:3806:production`, `wt:<slug>:merged`, `release:production`): the gate clears itself and a later pass merges the row. Leave a gate on a person's decision. |
 | `todo` | Gated: leave it. Ungated: apply the start policy. |
 | merged, an owed staging check due (`wt owed --all`) more than about 10 minutes and its session idle | The due wake did not start it: nudge the owner to run it now. |
-| merged and owing nothing | Cleanup candidate: run `wt clean --yes` once per pass; it removes only landed rows whose agents are idle. |
 | follow-up work turns up (a review finding outside the PR, a bug seen in passing) | It is not this row's: `handoff` it into a new worktree, or `wt next` in the owner's worktree after its merge. |
 
 ## Evictions

@@ -7,7 +7,7 @@ description: >-
 targets:
   - '*'
 argument-hint: "[optional task context or extra instructions, e.g. a pasted task description]"
-user_invocable: true
+user-invocable: true
 ---
 # Start
 

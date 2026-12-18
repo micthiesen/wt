@@ -1,8 +1,7 @@
 # Rust implementation
 
-This workspace is the production implementation. The TypeScript behavior
-baseline is commit `d9cd2f4` and is not included in this tree. Do not add it as
-a runtime dependency.
+This workspace is the production implementation. The former TypeScript
+implementation is not in this tree; commit `d9cd2f4` holds it for reference.
 
 Use the parent instructions for behavioral contracts. Rust uses explicit
 ownership, typed errors, Tokio tasks, and scoped resources.
@@ -32,5 +31,3 @@ ownership, typed errors, Tokio tasks, and scoped resources.
   Do not introduce abstractions without a concrete caller or test seam.
 - Test changes using isolated directories, databases, sockets, and tmux servers.
   Never point destructive fixtures at a user's live repository or state.
-- Run scoped tests during parallel work. The parent owns workspace-wide formatting,
-  integration checks, dependency policy, commits, and release operations.

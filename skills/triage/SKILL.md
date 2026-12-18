@@ -7,7 +7,7 @@ description: >-
 targets:
   - '*'
 argument-hint: "<pasted tasks: ids + titles/descriptions> | review | create <which tier(s)>"
-user_invocable: true
+user-invocable: true
 ---
 # Triage
 
