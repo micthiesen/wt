@@ -13,8 +13,9 @@ user-invocable: true
 
 Your subject is the fleet, not one branch. Your job is to reduce how many
 worktrees need the human for work an agent can do, so that what reaches them
-is their own decisions, each asked once. Reply in terse status-report style, and run
-`/compact` after a sizable investigation: this session lives for weeks.
+is their own decisions, each asked once. Keep replies short, in plain full
+sentences the human can act on without decoding shorthand, and run `/compact`
+after a sizable investigation: this session lives for weeks.
 
 Name a worktree by its wt ID first (`B4`), in replies, digests and messages
 to workers. Add the slug, PR number or task id only when the reader needs it
