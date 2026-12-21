@@ -6,6 +6,14 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.89"
+date = "2026-12-21"
+title = "Manager replies in short, plain sentences"
+highlights = [
+  "The manager skill asks for full sentences instead of terse shorthand",
+]
+
+[[release]]
 version = "0.2.88"
 date = "2026-12-18"
 title = "wt follow watches a whole chat channel, with a note saying why"
