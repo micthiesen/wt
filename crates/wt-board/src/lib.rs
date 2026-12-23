@@ -22,10 +22,10 @@ pub use actions::{
     CreatePlacement, CreatePlan, CreationPlacementAccepted, CreationPrepared, CreationTitle,
     FailedRemovalSeen, HandoffCommand, HandoffExit, HandoffStep, IdleKind, IdleScope, IdleSession,
     LiveSessionIdentity, PickerAction, PickerOption, PrPin, RemovalRevision, RemovalSeen,
-    ReplyOutcome, RestackHandoff, RestackMember, RestackUnit, Seen, SelectedRow, SessionMode,
-    SessionSelection, SessionTarget, StatusClaim, TextAction, UiAction, UiActions, UiEvent,
-    UiEventKind, UiModal, UiReply, UiRequest, UrlKind, ViewState, action_channel,
-    action_channel_with_replies, command_line,
+    ReplyOutcome, RestackHandoff, RestackMember, RestackUnit, RoutineChange, RoutineSeen, Seen,
+    SelectedRow, SessionMode, SessionSelection, SessionTarget, StatusClaim, TextAction, UiAction,
+    UiActions, UiEvent, UiEventKind, UiModal, UiReply, UiRequest, UrlKind, ViewState,
+    action_channel, action_channel_with_replies, command_line,
 };
 pub use board::{
     AttentionLine, AutomationQueueView, AutomationRecordView, AutomationRunView, AutomationsView,
@@ -34,9 +34,10 @@ pub use board::{
     LiveSlotView, LocalStamp, MergeQueueView, NoteView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock,
     OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
     PreparedDetailGroup, ProvidedView, RecentSection, ReleaseView, RemovalView, RemovedHistoryRow,
-    RemovedHistorySnapshot, ReviewBotView, ReviewState, SectionRollup, SessionMenuEntry,
-    SessionView, TerminalSlotView, TitleSource, UsageItem, WatchActionKind, WatchConditionView,
-    WatchTruth, WatchView, WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
+    RemovedHistorySnapshot, ReviewBotView, ReviewState, RoutineLastView, RoutineView,
+    SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView, TitleSource, UsageItem,
+    WatchActionKind, WatchConditionView, WatchTruth, WatchView, WorkPresentation, WorkRiskCount,
+    WorkStateCount, owed_block_refusal,
 };
 pub use glyphs::harness_glyph;
 pub use menus::idle::{MANAGER_NAME as IDLE_MANAGER_NAME, idle_sessions};

@@ -53,6 +53,8 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::SetBase { .. }
         | UiAction::ToggleAutomations { .. }
         | UiAction::CancelAutomations
+        | UiAction::PrepareRoutines
+        | UiAction::SetRoutine { .. }
         | UiAction::PrepareGithub { .. }
         | UiAction::GithubMarkReady { .. }
         | UiAction::GithubSetAutoMerge { .. }
@@ -248,7 +250,9 @@ fn visit_keys(
         | UiAction::PrepareCloseIdleSessions { .. }
         | UiAction::PrepareRestackIdle { .. }
         | UiAction::PrepareRestackIdleConfirm { .. }
-        | UiAction::CancelAutomations => {}
+        | UiAction::CancelAutomations
+        | UiAction::PrepareRoutines
+        | UiAction::SetRoutine { .. } => {}
     }
     Ok(())
 }

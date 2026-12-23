@@ -22,6 +22,8 @@ pub mod origin;
 pub mod other_branches;
 pub mod provider;
 pub mod restack_action;
+pub mod routine_merge;
+pub mod routines;
 pub mod status_checks;
 pub mod updates;
 pub mod watch_actions;

@@ -20,6 +20,7 @@ pub mod idle;
 pub mod palette;
 mod remove;
 pub mod restack_idle;
+mod routines;
 mod section;
 mod status;
 
@@ -150,6 +151,7 @@ impl UiAction {
                 title: crate::command_line(args),
                 close_key: None,
             }),
+            A::PrepareRoutines => Menu::Local(routines::menu(board)),
             A::PrepareSection { key } => Menu::Local(section::menu(board, key)),
             A::PrepareDeleteSection { section } => {
                 Menu::Local(section::delete_confirm(board, section))
@@ -179,6 +181,7 @@ impl UiAction {
             | A::SetAttentionSeen { .. }
             | A::ToggleAutomations { .. }
             | A::CancelAutomations
+            | A::SetRoutine { .. }
             | A::SetHistoryActive { .. }
             | A::SetPerf { .. }
             | A::RestoreRemoved { .. }

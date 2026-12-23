@@ -181,17 +181,10 @@ pub async fn run(context: &AppContext, args: &AgentArgs) -> Result<i32> {
     }
 }
 
-/// A model family name as Claude Code's `--model` takes it. Only a bare
-/// family is accepted, so a session always gets that family's latest
-/// version and never a pinned one.
 pub fn claude_model_alias(name: &str) -> Result<String> {
-    let name = name.trim().to_ascii_lowercase();
-    if name.is_empty() || name.len() > 24 || !name.bytes().all(|byte| byte.is_ascii_lowercase()) {
-        bail!(
-            "--model takes a model family name such as fable or opus, not a version or a full model id"
-        );
-    }
-    Ok(name)
+    wt_core::model_family(name).context(
+        "--model takes a model family name such as fable or opus, not a version or a full model id",
+    )
 }
 
 /// A send another listed repository's wt makes: one to `B4@name`, and one to

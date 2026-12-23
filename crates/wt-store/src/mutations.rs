@@ -3857,7 +3857,7 @@ fn merge_optional(
 
 /// The slug's status with its checks reconciled against what an older
 /// build may have written (see [`wt_core::normalize_checks`]).
-pub(crate) fn stored_work_status(state: &WtState, slug: &str) -> Option<WorkStatusRecord> {
+pub fn stored_work_status(state: &WtState, slug: &str) -> Option<WorkStatusRecord> {
     let mut record = state
         .get("slugs")
         .and_then(|slugs| slugs.get(slug))

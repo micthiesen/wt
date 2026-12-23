@@ -299,6 +299,9 @@ pub struct AutomationEvalContext {
     /// yet: their own staging check waits, since the provider may take it
     /// over.
     pub provided_unlisted: BTreeSet<String>,
+    /// Routine runs to begin or resume now, as `RoutineRecord::standing`
+    /// judged them.
+    pub routines: Vec<wt_core::routine::DueRun>,
 }
 
 /// One worktree's due checks from the verification provider.
@@ -356,6 +359,9 @@ pub struct AutomationFire {
     /// request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_note: Option<VerifiedNoteFire>,
+    /// The run a `schedule` fire begins or resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<wt_core::routine::DueRun>,
     pub detail: String,
 }
 

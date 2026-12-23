@@ -262,7 +262,7 @@ fn paused_words(
     words
 }
 
-fn clock(now_ms: i64) -> LocalClock {
+pub(super) fn clock(now_ms: i64) -> LocalClock {
     LocalClock {
         now_ms,
         utc_offset_minutes: u64::try_from(now_ms)
@@ -292,7 +292,7 @@ pub(crate) async fn engine_running(ctx: &AppContext) -> bool {
 /// Where the engine runs, for messages that say nothing runs it now.
 pub(crate) const ENGINE_WHERE: &str = "the engine runs in the wt service (wt service start), or in an open wt board run with WT_SERVICE=off";
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)

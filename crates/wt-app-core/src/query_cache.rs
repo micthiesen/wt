@@ -71,6 +71,7 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         guides: _,
         actions: _,
         automations: _,
+        skipped_routines: _,
         mcp_servers: _,
         ui: _,
         skills: _,

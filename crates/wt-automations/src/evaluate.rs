@@ -182,6 +182,7 @@ pub fn evaluate(
                     fires.push(fire);
                 }
             }
+            AutomationTrigger::Schedule => fires.extend(evaluate_routine(rule, context)),
             AutomationTrigger::McpEvent => fires.extend(evaluate_mcp(rule, rows, context)),
             // Watch fires come from the watches themselves, below.
             AutomationTrigger::WatchMet => {}
@@ -479,6 +480,7 @@ fn evaluate_watches(
                 stack_id: None,
                 close_issue: None,
                 verified_note: None,
+                routine: None,
                 delete_branch: None,
                 delete_branch_pr: None,
                 branch_range: None,
@@ -548,6 +550,7 @@ pub fn evaluate_breaker_resets(
             rule.on,
             AutomationTrigger::BranchAdvanced
                 | AutomationTrigger::StageDeployed
+                | AutomationTrigger::Schedule
                 | AutomationTrigger::McpEvent
                 | AutomationTrigger::WatchMet
         ) {
@@ -887,6 +890,7 @@ fn evaluate_row(
         | AutomationTrigger::StackParentMerged
         | AutomationTrigger::BranchAdvanced
         | AutomationTrigger::StageDeployed
+        | AutomationTrigger::Schedule
         | AutomationTrigger::McpEvent
         | AutomationTrigger::WatchMet => None,
     }
@@ -1067,6 +1071,7 @@ fn evaluate_merged(
             stack_id: None,
             close_issue: Some(issue),
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1091,6 +1096,7 @@ fn evaluate_merged(
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: Some(row.branch.clone()),
             delete_branch_pr: row.pr.as_ref().map(|pr| pr.number),
             branch_range: None,
@@ -1112,6 +1118,7 @@ fn evaluate_merged(
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1264,6 +1271,7 @@ fn evaluate_stack(
             stack_id: Some(stack_id.clone()),
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1277,6 +1285,45 @@ fn evaluate_stack(
         });
     }
     fires
+}
+
+/// A routine's due run.
+///
+/// The minute in the key offers a run again when its last offer came to
+/// nothing (the start failed before it was recorded, or the engine died):
+/// `RoutineRecord::begin` is what makes a run happen once, and a due run is no
+/// longer due when it has begun.
+fn evaluate_routine(
+    rule: &AutomationDef,
+    context: &AutomationEvalContext,
+) -> Option<AutomationFire> {
+    let due = context.routines.iter().find(|due| due.routine == rule.id)?;
+    Some(AutomationFire {
+        rule: rule.clone(),
+        slug: FLEET_SLUG.into(),
+        quiesce_slugs: Vec::new(),
+        fire_keys: vec![format!(
+            "{}:schedule:{}:{}:{}",
+            rule.id,
+            due.due_ms,
+            due.attempt,
+            context.now_ms.div_euclid(60_000)
+        )],
+        stack_id: None,
+        close_issue: None,
+        verified_note: None,
+        routine: Some(due.clone()),
+        delete_branch: None,
+        delete_branch_pr: None,
+        branch_range: None,
+        frozen_vars: None,
+        frozen_pr: None,
+        mcp_event: None,
+        mcp_more: Vec::new(),
+        watch: None,
+        detail: "a scheduled run is due".into(),
+        check: None,
+    })
 }
 
 /// A watched branch's tip moved. The fire belongs to the fleet because the
@@ -1301,6 +1348,7 @@ fn evaluate_branch(
         stack_id: None,
         close_issue: None,
         verified_note: None,
+        routine: None,
         delete_branch: None,
         delete_branch_pr: None,
         branch_range: Some(BranchRange {
@@ -1345,6 +1393,7 @@ fn evaluate_stage(rule: &AutomationDef, context: &AutomationEvalContext) -> Opti
         stack_id: None,
         close_issue: None,
         verified_note: None,
+        routine: None,
         delete_branch: None,
         delete_branch_pr: None,
         branch_range: Some(BranchRange {
@@ -1431,6 +1480,7 @@ fn evaluate_mcp(
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1705,6 +1755,7 @@ fn single(rule: &AutomationDef, row: &AutomationRow, key: String, detail: &str) 
         stack_id: None,
         close_issue: None,
         verified_note: None,
+        routine: None,
         delete_branch: None,
         delete_branch_pr: None,
         branch_range: None,

@@ -12,7 +12,7 @@ mod schema;
 
 pub use error::ConfigError;
 pub use load::{
-    CHECK_RULE_ID, LoadOptions, ORGANIZE_RULE_ID, PROVIDED_RULE_ID, WATCH_RULE_ID,
+    CHECK_RULE_ID, LoadOptions, ORGANIZE_RULE_ID, PROVIDED_RULE_ID, ROUTINE_RUN, WATCH_RULE_ID,
     reserved_action_key, verification_due_settle_seconds,
 };
 pub use schema::*;

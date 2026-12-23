@@ -251,6 +251,9 @@ collect, triage or relay theirs.
   `[[automations]]` rule first (its fields are documented in wt's
   `crates/wt-config/src/load.rs`; `wt automations` shows what runs); a timer
   only for what it can't express
+- work to repeat on a schedule in its own worktree → propose a routine: an
+  `[[automations]]` rule with `on = "schedule"`; `wt routines` lists, runs,
+  pauses and resumes them
 - a one-off "when X, do Y" or "tell me when X" → `wt wake --slug`, never a
   timer
 - hold the fleet's automations for a while → `wt automations pause --until

@@ -1,4 +1,6 @@
-//! `wt _gh-guard`: what the `gh` shim asks before `gh pr create`. One pull
+//! `wt _gh-guard`: what the `gh` shim asks before `gh pr create` and `gh pr
+//! merge`. A routine's run merges only with `wt merge`, which checks what the
+//! routine allows; any other merge is let through. For a create: one pull
 //! request per worktree: the pull request comes from the worktree's recorded
 //! branch, and that branch does not already have one. A pull request for a
 //! repository that is none of the worktree's remotes is not the worktree's
@@ -221,6 +223,13 @@ pub async fn run(ctx: &AppContext, args: &[String]) -> Result<i32> {
     let Ok(row) = inventory.resolve(None) else {
         return Ok(0);
     };
+    if subcommand(args) == Some("merge") {
+        // How `wt merge --cancel` disarms a merge.
+        if args.iter().any(|arg| arg == "--disable-auto") {
+            return Ok(0);
+        }
+        return merge(ctx, row.target.slug()).await;
+    }
     let current =
         (!row.detached && !row.target.branch.is_empty()).then(|| row.target.branch.clone());
     let head = if row.is_main {
@@ -312,6 +321,36 @@ pub async fn run(ctx: &AppContext, args: &[String]) -> Result<i32> {
     }
 }
 
+/// The word after `pr`, past the flags `gh` takes before it.
+fn subcommand(args: &[String]) -> Option<&str> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-R" | "--repo" => {
+                args.next();
+            }
+            "pr" => {}
+            flag if flag.starts_with('-') => {}
+            word => return Some(word),
+        }
+    }
+    None
+}
+
+async fn merge(ctx: &AppContext, slug: &str) -> Result<i32> {
+    let state = ctx.database.call(|store| Ok(store.read_wt_state()?)).await;
+    let Some((id, _)) = state
+        .ok()
+        .and_then(|state| wt_store::stored_routine_run(&state, slug))
+    else {
+        return Ok(0);
+    };
+    eprintln!(
+        "wt: refusing gh pr merge: this is a run of the routine {id}, which merges with `wt merge` or leaves the merge to a person"
+    );
+    Ok(wt_harness::GH_GUARD_REFUSED)
+}
+
 /// The guard in the main checkout, where wt starts the main and manager
 /// sessions: a pull request is allowed only from a branch a worktree is for.
 async fn main_checkout(
@@ -378,6 +417,16 @@ mod tests {
             state: state.into(),
             is_cross_repository: false,
         }
+    }
+
+    #[test]
+    fn a_merge_is_told_from_a_create_past_leading_flags() {
+        assert_eq!(subcommand(&args(&["pr", "merge", "7"])), Some("merge"));
+        assert_eq!(
+            subcommand(&args(&["--repo", "o/merge", "pr", "create"])),
+            Some("create")
+        );
+        assert_eq!(subcommand(&args(&["pr"])), None);
     }
 
     #[test]

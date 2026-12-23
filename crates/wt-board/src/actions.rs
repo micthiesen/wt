@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
@@ -36,6 +38,13 @@ pub enum UiAction {
         seen: Option<Seen<bool>>,
     },
     CancelAutomations,
+    /// The automations overlay's `r`: what to do with a routine.
+    PrepareRoutines,
+    SetRoutine {
+        id: String,
+        change: RoutineChange,
+        seen: Option<Seen<RoutineSeen>>,
+    },
     SetHistoryActive {
         active: bool,
     },
@@ -764,8 +773,61 @@ pub struct SessionOps {
     pub others: Vec<SessionSelection>,
 }
 
+/// What a person asks of a routine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoutineChange {
+    Run,
+    Pause,
+    Resume,
+}
+
+impl RoutineChange {
+    pub const ALL: [Self; 3] = [Self::Run, Self::Pause, Self::Resume];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+        }
+    }
+
+    /// The change and routine a picker's value names.
+    pub fn parse_choice(value: &str) -> Option<(Self, &str)> {
+        let (name, id) = value.split_once(':')?;
+        let change = Self::ALL.into_iter().find(|one| one.as_str() == name)?;
+        Some((change, id))
+    }
+}
+
+/// What a routine menu showed of one routine, which its commit must still
+/// find.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineSeen {
+    pub paused: bool,
+    pub stopped: bool,
+    /// The run that is not over, by its worktree.
+    pub open: Option<String>,
+}
+
+impl RoutineSeen {
+    pub fn of(record: &wt_core::routine::RoutineRecord) -> Self {
+        Self {
+            paused: record.paused,
+            stopped: record.stopped(),
+            open: record.open_run().map(|run| run.slug.clone()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PickerAction {
+    /// Option values are `<change>:<routine id>`; `seen` is each routine as
+    /// the menu showed it.
+    Routines {
+        seen: BTreeMap<String, RoutineSeen>,
+    },
     Host {
         action: Box<UiAction>,
     },

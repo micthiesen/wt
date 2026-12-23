@@ -16,6 +16,7 @@ mod mutations;
 mod owed;
 mod provided;
 mod release_seen;
+mod routines;
 mod sessions;
 mod stamps;
 mod store;
@@ -36,8 +37,8 @@ pub use migrations::{
 pub use mutations::{
     BaseUpdate, ClearFailedRemoval, GATE_ORIGIN, Join, LayoutChanged, RemovedSettle,
     SECTION_MEMORY_MS, SECTIONS_USED, SeenToggle, ShownSection, ShownUnit, is_merged_removal,
-    only_checks_left, section_last_used, stored_global_pause, verification_owed_at_removal,
-    work_status_event,
+    only_checks_left, section_last_used, stored_global_pause, stored_work_status,
+    verification_owed_at_removal, work_status_event,
 };
 pub use owed::{
     CheckTargets, ChecksClosed, DisplacedCheck, LANDING_COMMIT_OID, OwedClosed,
@@ -46,6 +47,7 @@ pub use owed::{
 };
 pub use provided::{AdoptedCheck, LandedPr, stored_provided};
 pub use release_seen::{ReleaseSeen, stored_release_seen};
+pub use routines::{stored_routine_run, stored_routines};
 pub use sessions::{
     ConversationSwap, SLOT_SLUGS, SlotConversation, TargetSessions, conversation_key,
 };

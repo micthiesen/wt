@@ -274,6 +274,8 @@ Examples:
     Hold(wt_ops::commands::hold::HoldArgs),
     /// Show whether automations are running and what is queued.
     Automations(commands::automations::AutomationsArgs),
+    /// List the scheduled routines, and run, pause or resume one.
+    Routines(commands::routines::RoutinesArgs),
     /// Initialize repository configuration without an existing wt installation.
     Init(commands::init::InitArgs),
     /// List your open pull requests that no worktree row tracks.
@@ -1162,6 +1164,7 @@ async fn dispatch_command(
         Command::Manager(args) => wt_ops::commands::manager::run(context, args).await,
         Command::Hold(args) => wt_ops::commands::hold::run(context, args).await,
         Command::Automations(args) => commands::automations::run(context, args).await,
+        Command::Routines(args) => commands::routines::run(context, args).await,
         Command::Destroy(args) => wt_ops::commands::_destroy::run_worker(context, args).await,
         Command::InstallDependencies(args) => {
             wt_ops::commands::new::run_install_worker(context, args).await

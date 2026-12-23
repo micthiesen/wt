@@ -1554,6 +1554,90 @@ fn automation_table(rows: Vec<(String, String, Vec<Span<'static>>)>) -> Vec<Line
         .collect()
 }
 
+/// The routines, one line each: name, state, next time, how its last run
+/// ended, and what else there is to say. The state comes early because a
+/// narrow board cuts from the right. `runs` is whether the engine starts any.
+fn routine_lines(routines: &[crate::RoutineView], runs: bool, now: u64) -> Vec<Line<'static>> {
+    use wt_core::routine::RoutineState as State;
+    let (loaded, broken): (Vec<_>, Vec<_>) = routines
+        .iter()
+        .partition(|routine| routine.state != State::NotLoaded);
+    let cells = |routine: &crate::RoutineView| {
+        let state = match routine.state {
+            State::NeedsYou | State::Failing => theme::fg(theme::WARN),
+            State::Stopped | State::NotLoaded => theme::fg(theme::ERR),
+            State::Working | State::Starting | State::DueNow => theme::fg(theme::OK),
+            State::Scheduled | State::Waiting | State::Paused => theme::dim(),
+        };
+        let next = routine.next_ms.map_or_else(String::new, |at| {
+            format!("next in {}", wt_core::countdown(at - now as i64))
+        });
+        let last = match &routine.last {
+            Some(last) => {
+                let pr = last.pr.map(|pr| format!(" (#{pr})")).unwrap_or_default();
+                let ended = u64::try_from(last.ended_ms).unwrap_or(0);
+                Span::styled(
+                    format!("{}{pr} {} ago", last.outcome, super::text::age(ended, now)),
+                    theme::fg(if last.failed {
+                        theme::ERR
+                    } else {
+                        theme::FG_MID
+                    }),
+                )
+            }
+            None if routine.state == State::NotLoaded => Span::raw(""),
+            None => Span::styled("no runs yet", theme::dim()),
+        };
+        [
+            Span::styled(
+                truncate_end(&routine.id, AUTOMATION_NAME_CELLS),
+                theme::fg(theme::ACCENT),
+            ),
+            Span::styled(routine.state.text(), state),
+            Span::styled(
+                next,
+                if runs {
+                    theme::fg(theme::FG)
+                } else {
+                    theme::dim()
+                },
+            ),
+            last,
+            Span::styled(routine.detail.clone(), theme::dim()),
+        ]
+    };
+    let loaded: Vec<_> = loaded.into_iter().map(cells).collect();
+    let broken: Vec<_> = broken.into_iter().map(cells).collect();
+    let width = |index: usize, rows: &[[Span<'static>; 5]]| {
+        rows.iter()
+            .map(|row| row[index].content.width())
+            .max()
+            .unwrap_or(0)
+    };
+    let names = width(0, &loaded).max(width(0, &broken));
+    let states = width(1, &loaded).max(width(1, &broken));
+    // A mistake's text runs on from the state, across the times it has none of.
+    let widths = [names, states, width(2, &loaded), width(3, &loaded)];
+    loaded
+        .into_iter()
+        .map(|row| (row, true))
+        .chain(broken.into_iter().map(|row| (row, false)))
+        .map(|(row, timed)| {
+            let mut spans = Vec::new();
+            for (index, cell) in row.into_iter().enumerate() {
+                let text = match widths.get(index) {
+                    Some(0) => continue,
+                    Some(_) if index >= 2 && !timed => continue,
+                    Some(width) => fit(&cell.content, *width),
+                    None => cell.content.into_owned(),
+                };
+                spans.push(Span::styled(format!("  {text}"), cell.style));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
 fn automation_lines(board: &crate::Board, now: u64) -> Vec<Line<'static>> {
     let view = &board.automations_view;
     let ago = |at: i64| {
@@ -1593,6 +1677,23 @@ fn automation_lines(board: &crate::Board, now: u64) -> Vec<Line<'static>> {
         Span::styled("Engine ", theme::dim()),
         state,
     ]));
+    if !view.routines.is_empty() {
+        lines.push(Line::default());
+        let runs = view.enabled && !board.automations_paused;
+        let mut title = vec![Span::styled(
+            format!("Routines ({})", view.routines.len()),
+            theme::bold(theme::FG),
+        )];
+        if !runs {
+            let why = if view.enabled { "paused" } else { "off" };
+            title.push(Span::styled(
+                format!(" · none start while the engine is {why}"),
+                theme::fg(theme::WARN),
+            ));
+        }
+        lines.push(Line::from(title));
+        lines.extend(routine_lines(&view.routines, runs, now));
+    }
     lines.push(Line::default());
     lines.push(heading(&format!("Running ({})", view.running.len())));
     if view.running.is_empty() {
@@ -1674,15 +1775,16 @@ fn automation_lines(board: &crate::Board, now: u64) -> Vec<Line<'static>> {
 
 fn automations(frame: &mut Frame<'_>, area: Rect, board: &crate::Board, scroll: &mut usize) {
     let lines = automation_lines(board, super::text::now_ms());
-    let modal = Modal::new(
-        "Automations",
-        vec![
-            hint("j/k", "scroll"),
-            hint("A", "pause / resume"),
-            hint("c", "clear queued"),
-            hint("esc / q", "close"),
-        ],
-    );
+    let mut hints = vec![
+        hint("j/k", "scroll"),
+        hint("A", "pause / resume"),
+        hint("c", "clear queued"),
+    ];
+    if !board.automations_view.routines.is_empty() {
+        hints.push(hint("r", "run / pause routine"));
+    }
+    hints.push(hint("esc / q", "close"));
+    let modal = Modal::new("Automations", hints);
     let width = lines.iter().map(Line::width).max().unwrap_or(0);
     let outer = modal.place(area, width, lines.len(), false);
     let body = modal.draw(frame, area, outer);
@@ -4385,12 +4487,47 @@ mod tests {
                     at_ms: now - 3_600_000,
                     reason: None,
                 }],
+                routines: vec![
+                    crate::RoutineView {
+                        id: "docs".into(),
+                        next_ms: Some(now + 7_290_000),
+                        last: Some(crate::RoutineLastView {
+                            outcome: "merged".into(),
+                            failed: false,
+                            pr: Some(12),
+                            ended_ms: now - 7_200_000,
+                        }),
+                        ..Default::default()
+                    },
+                    crate::RoutineView {
+                        id: "flaky-tests".into(),
+                        state: wt_core::routine::RoutineState::Stopped,
+                        detail: "3 failed runs".into(),
+                        ..Default::default()
+                    },
+                    crate::RoutineView {
+                        id: "typo".into(),
+                        state: wt_core::routine::RoutineState::NotLoaded,
+                        detail: "prompt is required".into(),
+                        ..Default::default()
+                    },
+                ],
             },
             ..Default::default()
         }
         .into();
         let buffer = draw(&mut model, 120, 30);
         let text = rows(&buffer).join("\n");
+        assert!(
+            text.contains("docs         scheduled   next in 2h1m  merged (#12) 2h ago"),
+            "{text}"
+        );
+        assert!(
+            text.contains("typo         not loaded  prompt is required"),
+            "{text}"
+        );
+        let (x, y) = find(&buffer, "stopped").unwrap();
+        assert_eq!(buffer[(x, y)].fg, theme::ERR);
         assert!(text.contains("Running (1)"), "{text}");
         assert!(text.contains("auto-fix-ci → one  2m ago"), "{text}");
         assert!(

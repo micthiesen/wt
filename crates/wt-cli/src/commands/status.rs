@@ -2103,9 +2103,10 @@ fn hints_off() -> bool {
     std::env::var("WT_NO_HINTS").is_ok_and(|value| value == "1")
 }
 
-/// What `ready` prints when `[branch] babysit_ready` covers its risk: the
+/// What `ready` prints when `[branch] babysit_ready`, or for a routine's run
+/// the routine's `auto_merge`, covers its risk: the
 /// human decided in advance, so the agent that asserted it merges it.
-const MERGE_HANDED: &str = "this merge is yours: [branch] babysit_ready hands a ready at this risk to the agent that asserted it. Use the babysit skill now and stay until it lands; do not end the turn at ready.";
+const MERGE_HANDED: &str = "this merge is yours: the configuration hands a ready at this risk to the agent that asserted it. Use the babysit skill now and stay until it lands; do not end the turn at ready, unless `wt merge` says a person merges this one.";
 
 /// Whether `[branch] babysit_ready` covers this status: an ungated `ready`
 /// at a listed risk.
@@ -2135,7 +2136,24 @@ fn agents_merge(
     if wt_store::stored_babysat(state, slug, branch).is_some() {
         return Some(false);
     }
-    merge_handed(&ctx.config.branch.babysit_ready, work).then_some(true)
+    let levels = match wt_store::stored_routine_run(state, slug) {
+        Some((id, _)) => routine_levels(ctx, &id),
+        None => ctx.config.branch.babysit_ready.clone(),
+    };
+    merge_handed(&levels, work).then_some(true)
+}
+
+/// The risks at which a routine's run merges its own work: a routine opts in
+/// for itself, whatever `babysit_ready` allows work a person started.
+fn routine_levels(ctx: &AppContext, id: &str) -> Vec<String> {
+    let opted_in = ctx
+        .config
+        .routines()
+        .any(|(rule, routine)| rule.id == id && routine.auto_merge);
+    opted_in
+        .then(|| wt_core::WorkRisk::Low.as_str().to_owned())
+        .into_iter()
+        .collect()
 }
 
 /// `agents_merge` drops the line telling the agent to leave the merge.

@@ -3106,6 +3106,7 @@ dependencies = [
 name = "wt-config"
 version = "0.0.0"
 dependencies = [
+ "globset",
  "regex",
  "serde",
  "serde_json",

@@ -1370,7 +1370,7 @@ pub fn headline(text: &str) -> String {
 }
 
 /// The inverse of `days_from_civil` (Howard Hinnant's algorithm).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
     let doe = shifted.rem_euclid(146_097);

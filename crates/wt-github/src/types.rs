@@ -290,6 +290,55 @@ pub struct LivePrInfo {
     pub head_ref_oid: String,
 }
 
+/// What GitHub says of merging a pull request at the moment it was asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeReadiness {
+    /// GitHub's `mergeStateStatus`: `CLEAN` when every rule is satisfied.
+    #[serde(rename = "mergeStateStatus")]
+    pub state: String,
+    pub head_ref_oid: String,
+    pub repository: AllowedMerges,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowedMerges {
+    pub rebase_merge_allowed: bool,
+    pub squash_merge_allowed: bool,
+    pub merge_commit_allowed: bool,
+}
+
+impl AllowedMerges {
+    /// Rebase first, as arming asks for, then what else the repository takes.
+    pub fn preferred(self) -> Option<MergeMethod> {
+        [
+            (self.rebase_merge_allowed, MergeMethod::Rebase),
+            (self.squash_merge_allowed, MergeMethod::Squash),
+            (self.merge_commit_allowed, MergeMethod::Merge),
+        ]
+        .into_iter()
+        .find_map(|(allowed, method)| allowed.then_some(method))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeMethod {
+    Rebase,
+    Squash,
+    Merge,
+}
+
+impl MergeMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rebase => "rebase",
+            Self::Squash => "squash",
+            Self::Merge => "merge",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GhActionResult {

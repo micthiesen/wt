@@ -525,6 +525,124 @@ fn an_unknown_trigger_skips_its_rule_with_a_warning_instead_of_rejecting_the_con
     assert!(error.contains("automations[0].on is required"), "{error}");
 }
 
+#[test]
+fn a_routine_takes_its_settings_from_its_own_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let text = format!(
+        "{}\n[[automations]]\nid='docs'\non='schedule'\nschedule=' 0  9 * * mon '\nprompt=' Fix the docs. '\n\
+         [[automations]]\nid='tests'\non='schedule'\nschedule='0 6 * * *'\nprompt='Fix a test.'\nmodel='Opus'\nmax_hours=1.5\nauto_merge=true\nmerge_paths=['tests/**']\nmerge_max_lines=80\n",
+        minimal_config(root.path())
+    );
+    let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
+    assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    let routines: Vec<_> = config.routines().collect();
+    let (rule, docs) = routines[0];
+    assert_eq!(
+        (rule.id.as_str(), rule.run.as_str()),
+        ("docs", "builtin:routine")
+    );
+    assert_eq!(docs.schedule, "0 9 * * mon");
+    assert_eq!(docs.prompt, "Fix the docs.");
+    assert!(!docs.auto_merge, "a routine merges only when it opts in");
+    assert_eq!((docs.max_hours, docs.merge_max_lines), (3.0, 500));
+    let (_, tests) = routines[1];
+    assert_eq!(tests.model.as_deref(), Some("opus"));
+    assert!(tests.auto_merge);
+    assert_eq!(tests.merge_paths, ["tests/**"]);
+    assert_eq!((tests.max_hours, tests.merge_max_lines), (1.5, 80));
+}
+
+/// A routine runs with nobody watching, so a mistake in one says what it is
+/// and costs that routine alone.
+#[test]
+fn a_mistake_in_a_routine_skips_it_and_keeps_the_rest_of_the_config() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let load = |rules: &str| {
+        let text = format!(
+            "{}\n{rules}\n[[automations]]\nid='kept'\non='status.ready'\nrun='builtin:notify'\n",
+            minimal_config(root.path())
+        );
+        Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap()
+    };
+    let when = "schedule='0 9 * * *'\n";
+    let good = "id='r'\nschedule='0 9 * * *'\nprompt='x'\n";
+    for (keys, says) in [
+        ("id='r'\nprompt='x'\n".to_owned(), "schedule is required"),
+        (
+            "id='r'\nschedule='daily'\nprompt='x'\n".to_owned(),
+            "schedule ",
+        ),
+        (
+            "id='r'\nschedule='0 9 30 2 *'\nprompt='x'\n".to_owned(),
+            "schedule ",
+        ),
+        (format!("id='r'\n{when}"), "prompt is required"),
+        (format!("id='r'\n{when}prompt=' '\n"), "prompt is required"),
+        (format!("id='a b'\n{when}prompt='x'\n"), "id must be"),
+        (format!("{when}prompt='x'\n"), "id must be"),
+        (format!("{good}max_hours=0\n"), "max_hours"),
+        (format!("{good}max_hours='3'\n"), "string"),
+        (format!("{good}merge_max_lines=0\n"), "merge_max_lines"),
+        (
+            format!("{good}merge_paths=['a[']\nauto_merge=true\n"),
+            "merge_paths",
+        ),
+        (format!("{good}model='no such model'\n"), "model"),
+        (
+            format!("{good}run='builtin:notify'\n"),
+            "run does not apply",
+        ),
+        (
+            format!("{good}auto_mrege=true\n"),
+            "auto_mrege does not apply",
+        ),
+    ] {
+        let config = load(&format!("[[automations]]\non='schedule'\n{keys}"));
+        let kept: Vec<_> = config.automations.iter().map(|rule| &rule.id).collect();
+        assert_eq!(kept, ["kept"], "{keys}");
+        assert!(
+            config.warnings.iter().any(|warning| {
+                warning.contains("this routine does not run") && warning.contains(says)
+            }),
+            "{keys}: {:?}",
+            config.warnings
+        );
+    }
+    let config =
+        load("[[automations]]\nid='r'\non='status.ready'\nrun='builtin:notify'\nauto_merge=true\n");
+    assert_eq!(config.automations.len(), 2);
+    assert!(
+        config.warnings[0].contains("auto_merge only applies to on = \"schedule\""),
+        "{:?}",
+        config.warnings
+    );
+}
+
+/// The routines offered in the reference are pasted into configurations.
+#[test]
+fn the_reference_routines_load() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let source = include_str!("../src/load.rs");
+    let start = source.find("Three to start from:").unwrap();
+    let block: String = source[start..]
+        .lines()
+        .skip_while(|line| !line.starts_with("/// ```toml"))
+        .skip(1)
+        .take_while(|line| !line.starts_with("/// ```"))
+        .map(|line| line.trim_start_matches("///").trim_start().to_owned() + "\n")
+        .collect();
+    let text = format!("{}\n{block}", minimal_config(root.path()));
+    let config = Config::from_raw(toml_value(&text), &options(root.path(), &home, &[])).unwrap();
+    assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+    assert_eq!(config.routines().count(), 3);
+}
+
 /// A key the palettes keep for themselves used to be swapped for another
 /// letter without a word. The config still loads, and says so.
 #[test]

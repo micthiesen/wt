@@ -155,6 +155,7 @@ pub async fn execute_with_shutdown(
         | UiAction::PrepareStopTerminal { .. }
         | UiAction::PrepareIdleSessions { .. }
         | UiAction::PrepareCloseIdleSessions { .. }
+        | UiAction::PrepareRoutines
         | UiAction::PrepareRestackIdle { .. }
         | UiAction::PrepareRestackIdleConfirm { .. }
         | UiAction::PrepareGithub { .. } => {
@@ -201,6 +202,13 @@ pub async fn execute_with_shutdown(
         }
         UiAction::CancelAutomations => {
             bail!("queued automations must be cancelled through the host service")
+        }
+        UiAction::SetRoutine { id, change, seen } => {
+            let seen = seen.map(|wt_tui::Seen(seen)| seen);
+            Ok(UiReply {
+                message: wt_ops::routines::set(ctx, &id, change, seen).await?,
+                ..Default::default()
+            })
         }
         UiAction::ToggleAutomations { key, seen } => {
             let members = board

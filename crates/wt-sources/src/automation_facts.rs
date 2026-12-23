@@ -565,8 +565,9 @@ pub async fn prepare(
                 })
             })
             .collect(),
-        // Set on every pass from the stored watches.
+        // Set on every pass from the stored watches and routines.
         watches: Vec::new(),
+        routines: Vec::new(),
         check_settle_seconds,
         unmet_requirements,
         organize_new: ctx.config.manager.organize_new,
@@ -1398,6 +1399,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: Some("feature".into()),
             delete_branch_pr: Some(2451),
             branch_range: None,
@@ -1559,6 +1561,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -1597,6 +1600,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: Some(wt_automations::BranchRange {

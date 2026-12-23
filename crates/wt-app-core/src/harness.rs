@@ -892,6 +892,14 @@ impl AppHarness {
         Ok(sessions)
     }
 
+    /// End a session, unless a terminal is attached to it by then.
+    pub async fn stop_unattached(&self, context: &AppContext, id: &str) -> Result<()> {
+        self.tmux
+            .kill_session_id_unattached(id, &context.cancellation)
+            .await?;
+        Ok(())
+    }
+
     pub async fn stop_claude(
         &self,
         slug: &str,

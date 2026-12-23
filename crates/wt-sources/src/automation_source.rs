@@ -239,6 +239,10 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         let mut idle_close =
             crate::idle_close::LandedIdleClose::new(context.config.harness.close_idle_landed_after);
         let mut idle_closes = JoinSet::new();
+        let mut routine_watch = crate::routine_watch::RoutineWatch::default();
+        let mut routine_steps = JoinSet::new();
+        let mut routine_views = Vec::new();
+        let mut finished_runs = BTreeSet::new();
         let mut landed_clean =
             crate::landed_clean::LandedClean::new(context.config.lifecycle.clean_landed_after);
         let mut landed_cleans = JoinSet::new();
@@ -337,7 +341,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                                     Err(error) => latest_error = Some(format!("cannot persist branch tip after dispatch: {error:#}")),
                                 }
                             }
-                            let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
+                            let _ = status_tx.send(engine_status(&engine, &routine_views, latest_error.clone()));
                         }
                         Some(Err(error)) => {
                             latest_error = Some(format!("automation dispatch task failed: {error}"));
@@ -350,7 +354,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             {
                                 latest_error = Some(format!("automation ledger finish: {finish:#}"));
                             }
-                            let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
+                            let _ = status_tx.send(engine_status(&engine, &routine_views, latest_error.clone()));
                         }
                         None => {}
                     }
@@ -359,10 +363,14 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 _ = notices.join_next(), if !notices.is_empty() => continue,
                 cleaned = landed_cleans.join_next(), if !landed_cleans.is_empty() => {
                     match cleaned {
-                        Some(Ok(cleaned)) => if let Some(sweep) = landed_clean.as_mut() { sweep.finish(cleaned); },
+                        Some(Ok(cleaned)) => landed_clean.finish(cleaned),
                         Some(Err(error)) => tracing::warn!(%error, "automatic cleanup of landed worktrees stopped"),
                         None => {}
                     }
+                    continue;
+                }
+                done = routine_steps.join_next(), if !routine_steps.is_empty() => {
+                    if let Some(Err(error)) = done { tracing::warn!(%error, "a routine step stopped"); }
                     continue;
                 }
                 closed = idle_closes.join_next(), if !idle_closes.is_empty() => {
@@ -504,7 +512,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                             cache_key = Some(key);
                             facts_current = false;
                             latest_error = Some(format!("automation facts unavailable: lifecycle evidence: {error:#}"));
-                            let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
+                            let _ = status_tx.send(engine_status(&engine, &routine_views, latest_error.clone()));
                             continue;
                         }
                     }
@@ -532,7 +540,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                                 cache_key = Some(key);
                                 facts_current = false;
                                 latest_error = Some(format!("automation facts unavailable: cannot persist branch tip baseline: {error:#}"));
-                                let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
+                                let _ = status_tx.send(engine_status(&engine, &routine_views, latest_error.clone()));
                                 continue;
                             }
                             persisted_tips.extend(next.initial_branch_tips.clone());
@@ -555,7 +563,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             // A dispatch error may since have replaced the message; the
             // flag, not the text, keeps stale facts from ticking.
             if !facts_current {
-                let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
+                let _ = status_tx.send(engine_status(&engine, &routine_views, latest_error.clone()));
                 queue_report.write(&report_path, &engine.queued(), paused(&facts), latest_error.as_deref());
                 continue;
             }
@@ -608,6 +616,35 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 .and_then(|github| github.age())
                 .map(|age| facts.context.now_ms.saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX)));
             facts.context.watches.clear();
+            facts.context.routines.clear();
+            let mut routine_next = None;
+            if let Some(state) = confirmed_metadata.as_deref() {
+                let listed = facts.state_ready.then(|| facts.rows.iter().map(|row| row.slug.clone()).collect::<BTreeSet<_>>());
+                let pass = routine_watch.pass(&crate::routine_watch::Look {
+                    rules: &context.config.automations,
+                    separate_production: context.config.branch.separate_production(),
+                    state,
+                    board: base_board.data().map(|board| &**board),
+                    listed: listed.as_ref(),
+                    now_ms: facts.context.now_ms,
+                    offset: &wt_ops::routines::local_offset,
+                });
+                if !pass.adopt.is_empty()
+                    && let Err(error) = crate::routine_watch::adopt(&context, pass.adopt, facts.context.now_ms).await
+                {
+                    latest_error = Some(format!("cannot record a routine's schedule: {error:#}"));
+                }
+                // One round at a time: the next pass asks again for what is
+                // still to do.
+                if !pass.steps.is_empty() && routine_steps.is_empty() {
+                    routine_steps.spawn(crate::routine_watch::carry_out(accepted_context.clone(), pass.steps));
+                }
+                facts.context.routines = pass.due;
+                routine_views = pass.views;
+                routine_views.extend(context.config.skipped_routines.iter().map(crate::routine_watch::not_loaded));
+                finished_runs = pass.finished;
+                routine_next = pass.next_ms;
+            }
             if let (Some(verification), Some(state), Some(config)) =
                 (&sources.verification, confirmed_metadata.as_deref(), &context.config.verification)
             {
@@ -644,7 +681,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 } else {
                     None
                 };
-                keep_awake.update(crate::watch_facts::next_due(&watches), now);
+                keep_awake.update(crate::watch_facts::next_due(&watches).into_iter().chain(routine_next).min(), now);
                 let stamps = crate::watch_facts::stamps(&watches, &known, now);
                 if !stamps.is_empty() && applied_stamps.as_ref() != Some(&(revision, stamps.clone())) {
                     let write = stamps.clone();
@@ -811,7 +848,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 active_dispatches.insert(task.id(), (tracked, Instant::now()));
             }
             let queued = engine.queued();
-            let _ = status_tx.send(engine_status(&engine, latest_error.clone()));
+            let _ = status_tx.send(engine_status(&engine, &routine_views, latest_error.clone()));
             report_queue_changes(&engine_id, &reported, &queued, now_ms(), |fire| {
                 if dispatched.contains(&fire.id) {
                     "dispatched"
@@ -833,9 +870,9 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     idle_closes.spawn(crate::idle_close::close(context.clone(), due));
                 }
             }
-            if let (Some(sweep), Some(board)) = (landed_clean.as_mut(), base_board.data()) {
+            if let Some(board) = base_board.data() {
                 let hold = facts.globally_paused || board.automations_pause.holds_everything(facts.context.now_ms) || !landed_cleans.is_empty();
-                let due = sweep.pass(board, &engine.occupied_slugs(), hold, facts.context.now_ms);
+                let due = landed_clean.pass(board, &finished_runs, &engine.occupied_slugs(), hold, facts.context.now_ms);
                 if !due.is_empty() {
                     landed_cleans.spawn(crate::landed_clean::clean(context.clone(), due));
                 }
@@ -863,6 +900,7 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         while idle_closes.join_next().await.is_some() {}
         // A started removal is a durable job; this only waits for its reply.
         while landed_cleans.join_next().await.is_some() {}
+        while routine_steps.join_next().await.is_some() {}
         while idle_compactions.join_next().await.is_some() {}
         while let Some(restarted) = update_restarts.join_next().await {
             match restarted {
@@ -1379,6 +1417,19 @@ async fn dispatch_claim(
         wt_ops::watch_actions::dispatch_check(&context, &fire).await
     } else if wt_automations::is_provided_wake(&fire) {
         wt_ops::provider::dispatch(&context, &fire).await
+    } else if let Some(due) = &fire.routine {
+        // The run's own record holds a failed start and its next try. A start
+        // that failed before that is offered again within a minute.
+        let error = wt_ops::routines::start(&context, &fire.rule, due)
+            .await
+            .err()
+            .map(|error| format!("{}: {error:#}", fire.rule.id));
+        (
+            AutomationOutcome::Delivered {
+                slot: wt_app_core::automation_engine::DeliverySlot::None,
+            },
+            error,
+        )
     } else if fire.rule.run == wt_automations::ORGANIZE_RUN {
         (
             wt_ops::action_dispatch::organize(&context, &fire.slug).await,
@@ -1494,7 +1545,11 @@ struct EngineStatus {
 
 /// The engine's state as the board shows it: the chip's count and the
 /// automations overlay's lists.
-fn engine_status(engine: &AutomationEngine, error: Option<String>) -> EngineStatus {
+fn engine_status(
+    engine: &AutomationEngine,
+    routines: &[wt_board::RoutineView],
+    error: Option<String>,
+) -> EngineStatus {
     let queued = engine.queued();
     EngineStatus {
         pending: queued.len(),
@@ -1525,6 +1580,8 @@ fn engine_status(engine: &AutomationEngine, error: Option<String>) -> EngineStat
             recent: engine
                 .recent()
                 .iter()
+                // A routine's own line says how its runs went.
+                .filter(|record| !routines.iter().any(|one| one.id == record.rule_id))
                 .map(|record| wt_board::AutomationRecordView {
                     rule: record.rule_id.clone(),
                     target: record.slug.clone(),
@@ -1536,6 +1593,7 @@ fn engine_status(engine: &AutomationEngine, error: Option<String>) -> EngineStat
                         .map(wt_core::sanitize_terminal_text),
                 })
                 .collect(),
+            routines: routines.to_vec(),
         },
     }
 }
@@ -2595,6 +2653,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,

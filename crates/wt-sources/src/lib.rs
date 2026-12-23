@@ -33,6 +33,7 @@ pub mod mcp_events;
 pub mod perf_source;
 pub mod pr_facts;
 mod release_notice;
+mod routine_watch;
 pub mod session_activity;
 pub mod session_board;
 pub mod session_source;

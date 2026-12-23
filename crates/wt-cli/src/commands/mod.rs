@@ -27,6 +27,7 @@ pub mod owed;
 pub mod problems;
 pub mod restack;
 pub mod rollback;
+pub mod routines;
 pub mod section;
 pub mod service;
 pub(crate) mod service_env;

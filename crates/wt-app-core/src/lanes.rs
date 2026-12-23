@@ -106,6 +106,7 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         A::CyclePrimary
         | A::ToggleAutomations { .. }
         | A::CancelAutomations
+        | A::SetRoutine { .. }
         | A::ToggleRemovedAutomations { .. }
         | A::KillAction { .. }
         | A::HardRefresh => Lane::HostControl(host),
@@ -143,6 +144,7 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::PrepareStopTerminal { .. }
         | A::PrepareIdleSessions { .. }
         | A::PrepareCloseIdleSessions { .. }
+        | A::PrepareRoutines
         | A::PrepareRestackIdle { .. }
         | A::PrepareRestackIdleConfirm { .. }
         | A::GithubFailedChecks { .. } => unreachable!("menu declaration handles preparations"),

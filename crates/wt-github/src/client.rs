@@ -1254,6 +1254,124 @@ impl GithubClient {
         )))
     }
 
+    /// Whether `base` merges through a queue. Not knowing is an error: the two
+    /// ways to merge are not interchangeable.
+    pub async fn base_has_queue(
+        &self,
+        base: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, GhActionResult> {
+        let query = "query($owner: String!, $name: String!, $branch: String!) { repository(owner:$owner,name:$name) { mergeQueue(branch:$branch) { id } } }";
+        let repo = self
+            .repository(cancellation)
+            .await
+            .map_err(|error| GhActionResult::error(error.to_string()))?;
+        let probe = self
+            .run(
+                [
+                    "api",
+                    "graphql",
+                    "-f",
+                    &format!("query={query}"),
+                    "-f",
+                    &format!("owner={}", repo.owner),
+                    "-f",
+                    &format!("name={}", repo.name),
+                    "-f",
+                    &format!("branch={base}"),
+                ],
+                cancellation,
+            )
+            .await;
+        match probe {
+            Ok(out) if out.status.success() => parse_merge_queue_probe(&out.stdout),
+            Ok(out) => Err(output_failure(&out).0),
+            Err(error) => Err(error.to_string()),
+        }
+        .map(|queue| queue.is_some())
+        .map_err(|error| {
+            GhActionResult::error(format!(
+                "cannot determine whether base branch {base:?} has a merge queue: {error}; refusing to arm classic auto-merge"
+            ))
+        })
+    }
+
+    /// What GitHub itself says of merging `target` now.
+    pub async fn merge_readiness(
+        &self,
+        target: &PrMergeTarget,
+        cancellation: &CancellationToken,
+    ) -> Result<MergeReadiness, GithubError> {
+        let query = "query($id: ID!) { node(id:$id) { ... on PullRequest { mergeStateStatus headRefOid repository { rebaseMergeAllowed squashMergeAllowed mergeCommitAllowed } } } }";
+        let out = self
+            .run(
+                [
+                    "api",
+                    "graphql",
+                    "-f",
+                    &format!("query={query}"),
+                    "-f",
+                    &format!("id={}", target.id),
+                ],
+                cancellation,
+            )
+            .await?;
+        if !out.status.success() {
+            return Err(GithubError::Command(output_failure(&out).0));
+        }
+        serde_json::from_slice::<Value>(&out.stdout)
+            .ok()
+            .and_then(|mut reply| serde_json::from_value(reply["data"]["node"].take()).ok())
+            .ok_or_else(|| GithubError::Protocol("invalid merge state reply".into()))
+    }
+
+    /// Merge `target` at once, at exactly its pinned head. GitHub lets an
+    /// administrator's token through branch protection here, so a caller must
+    /// first have read [`MergeReadiness`] as clean. A pull request in a GitHub
+    /// stack is refused, because the ones below it would merge too.
+    pub async fn merge_now(
+        &self,
+        target: &PrMergeTarget,
+        method: MergeMethod,
+        cancellation: &CancellationToken,
+    ) -> GhActionResult {
+        match self.stack_check(target, cancellation).await {
+            Ok(None) => {}
+            Ok(Some(stack)) => {
+                return GhActionResult::error(format!(
+                    "#{} is in GitHub stack #{}",
+                    target.number, stack.number
+                ));
+            }
+            Err(refusal) => return refusal,
+        }
+        let _guard = match MergeGuard::acquire(self.merge_requests.clone(), target.number) {
+            Ok(guard) => guard,
+            Err(message) => return GhActionResult::error(message),
+        };
+        if target.head_ref_oid.is_empty() {
+            return GhActionResult::error("missing PR head SHA; refresh GitHub and retry");
+        }
+        let repo = match self.repository(cancellation).await {
+            Ok(repo) => repo,
+            Err(error) => return GhActionResult::error(error.to_string()),
+        };
+        self.write(
+            [
+                "api".to_owned(),
+                "--method".into(),
+                "PUT".into(),
+                format!("repos/{}/pulls/{}/merge", repo.as_str(), target.number),
+                "-f".into(),
+                format!("sha={}", target.head_ref_oid),
+                "-f".into(),
+                format!("merge_method={}", method.as_str()),
+            ],
+            cancellation,
+        )
+        .await
+    }
+
     async fn arm_auto_merge(
         &self,
         target: &PrMergeTarget,
@@ -1266,44 +1384,18 @@ impl GithubClient {
         if target.id.is_empty() {
             return GhActionResult::error("missing PR node id");
         }
-        // Probe the PR's actual base queue and always use explicit queue mode.
-        let queue_query = "query($owner: String!, $name: String!, $branch: String!) { repository(owner:$owner,name:$name) { mergeQueue(branch:$branch) { id } } }";
         let repo = match self.repository(cancellation).await {
             Ok(repo) => repo,
             Err(e) => return GhActionResult::error(e.to_string()),
         };
-        let probe = self
-            .run(
-                [
-                    "api",
-                    "graphql",
-                    "-f",
-                    &format!("query={queue_query}"),
-                    "-f",
-                    &format!("owner={}", repo.owner),
-                    "-f",
-                    &format!("name={}", repo.name),
-                    "-f",
-                    &format!("branch={}", target.base_ref_name),
-                ],
-                cancellation,
-            )
-            .await;
-        let probe = match probe {
-            Ok(out) if out.status.success() => parse_merge_queue_probe(&out.stdout),
-            Ok(out) => Err(output_failure(&out).0),
-            Err(error) => Err(error.to_string()),
+        let queued = match self
+            .base_has_queue(&target.base_ref_name, cancellation)
+            .await
+        {
+            Ok(queued) => queued,
+            Err(refusal) => return refusal,
         };
-        let queue_id = match probe {
-            Ok(queue_id) => queue_id,
-            Err(error) => {
-                return GhActionResult::error(format!(
-                    "cannot determine whether base branch {:?} has a merge queue: {error}; refusing to arm classic auto-merge",
-                    target.base_ref_name
-                ));
-            }
-        };
-        if queue_id.is_some() {
+        if queued {
             if target.head_ref_oid.is_empty() {
                 return GhActionResult::error("missing PR head SHA; refresh GitHub and retry");
             }
@@ -2231,6 +2323,7 @@ pub const ROLES: &[&str] = &[
     "restore",
     "rm",
     "rollback",
+    "routines",
     "section",
     "service",
     "skills",

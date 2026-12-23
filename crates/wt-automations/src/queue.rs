@@ -111,6 +111,10 @@ pub fn cancellable_fires(input: CancellableFiresInput<'_>) -> Vec<AutomationFire
         if crate::is_due_wake(&fire) {
             continue;
         }
+        // A due run waits in its routine's record.
+        if fire.routine.is_some() {
+            continue;
+        }
         let id = fire_identity(&fire);
         if executing.contains(&id) {
             continue;
@@ -352,6 +356,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            routine: None,
             delete_branch: None,
             delete_branch_pr: None,
             branch_range: None,
@@ -590,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn a_watch_fire_is_never_cancellable() {
+    fn a_watch_or_routine_fire_is_never_cancellable() {
         let mut watch = fire("wt.watch:aaaaaa:wake", "s");
         watch.watch = Some(crate::types::WatchFire {
             id: "aaaaaa".into(),
@@ -602,7 +607,13 @@ mod tests {
             landing: wt_core::OwnerLanding::NotLanded,
             due_at_ms: None,
         });
-        let pending = [watch, fire("a", "s")];
+        let mut routine = fire("docs:schedule:1:1:0", "_fleet");
+        routine.routine = Some(wt_core::routine::DueRun {
+            routine: "docs".into(),
+            due_ms: 1,
+            attempt: 1,
+        });
+        let pending = [watch, routine, fire("a", "s")];
         let cancellable = cancellable_fires(CancellableFiresInput {
             paused: false,
             state_ready: true,

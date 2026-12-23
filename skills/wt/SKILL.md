@@ -114,7 +114,8 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
 ## Index
 
 - Status and coordination: `status`, `owed`, `done`, `wait`, `wake`, `watch`, `history`, `mark`,
-  `fleet`, `manager`, `hold`, `edge`, `guide`, `automations`
+  `fleet`, `manager`, `hold`, `edge`, `guide`, `automations`,
+  `routines`
 - Worktrees: `new`, `next`, `orphans`, `restack`, `merge`, `ls`, `rm`,
   `clean`, `open`, `doctor`, `logs`, `base`, `issue`,
   `section`

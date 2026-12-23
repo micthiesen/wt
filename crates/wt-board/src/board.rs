@@ -1043,6 +1043,33 @@ pub struct AutomationsView {
     pub queued: Vec<AutomationQueueView>,
     /// Newest first.
     pub recent: Vec<AutomationRecordView>,
+    /// In the order they are configured.
+    pub routines: Vec<RoutineView>,
+}
+
+/// One routine (an `[[automations]]` rule with `on = "schedule"`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RoutineView {
+    pub id: String,
+    /// `None` while it is paused or stopped.
+    pub next_ms: Option<i64>,
+    pub state: wt_core::routine::RoutineState,
+    /// More about `state`: a run's worktree, failures, a mistake in its
+    /// configuration. Often empty.
+    pub detail: String,
+    pub seen: crate::RoutineSeen,
+    pub last: Option<RoutineLastView>,
+}
+
+/// A routine's newest run that is over.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RoutineLastView {
+    pub outcome: String,
+    pub failed: bool,
+    pub pr: Option<u64>,
+    pub ended_ms: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

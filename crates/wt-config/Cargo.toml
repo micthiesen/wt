@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+globset.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

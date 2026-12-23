@@ -450,6 +450,10 @@ pub enum AutomationTrigger {
     /// or run `builtin:notify`.
     #[serde(rename = "mcp.event")]
     McpEvent,
+    /// The rule's `schedule` came round. Such a rule is a routine: instead of
+    /// a `run`, each time starts an agent on its `prompt` in a new worktree.
+    #[serde(rename = "schedule")]
+    Schedule,
 }
 
 /// What a fire does while its worktree is in use (`busy`).
@@ -491,6 +495,32 @@ pub struct AutomationDef {
     /// follow, to the session that follows each.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow: Option<McpFollow>,
+    /// `schedule`: what the routine does and what it may merge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine: Option<RoutineDef>,
+}
+
+/// An `[[automations]]` rule with `on = "schedule"`, as its own keys say.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoutineDef {
+    /// Parses as a [`wt_core::schedule::Schedule`].
+    pub schedule: String,
+    pub prompt: String,
+    pub model: Option<String>,
+    pub max_hours: f64,
+    pub auto_merge: bool,
+    pub merge_paths: Vec<String>,
+    pub merge_max_lines: u64,
+}
+
+impl RoutineDef {
+    pub const MAX_HOURS: f64 = 3.0;
+    pub const MERGE_MAX_LINES: u64 = 500;
+
+    /// The parsed schedule; loading refused one that does not parse.
+    pub fn times(&self) -> Option<wt_core::schedule::Schedule> {
+        wt_core::schedule::Schedule::parse(&self.schedule).ok()
+    }
 }
 
 /// `[automations.follow]`, for an `mcp.event` rule: a session that is given a
@@ -605,6 +635,7 @@ impl Default for AutomationDef {
             arguments: BTreeMap::new(),
             filter: McpEventFilter::default(),
             follow: None,
+            routine: None,
         }
     }
 }
@@ -1226,8 +1257,9 @@ pub struct ServiceConfig {
     /// The service stays up after its last board leaves, so watches and
     /// automations keep running; off, it exits once idle.
     pub keep_running: bool,
-    /// While a timed watch is due within this long, the process running the
-    /// engine holds off the machine's idle sleep. Unset: never.
+    /// While a timed watch or a routine's next run is due within this long,
+    /// the process running the engine holds off the machine's idle sleep.
+    /// Unset: never.
     pub keep_awake: Option<wt_core::watch::Delay>,
 }
 /// What the pass that removes leftover files may do unasked.
@@ -1276,6 +1308,8 @@ pub struct Config {
     pub github: GithubConfig,
     pub actions: Vec<ActionDef>,
     pub automations: Vec<AutomationDef>,
+    /// Routines a mistake keeps from running; also in `warnings`.
+    pub skipped_routines: Vec<SkippedRoutine>,
     /// Remote MCP servers that `mcp.event` automations poll, by name.
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub ui: UiConfig,
@@ -1306,7 +1340,21 @@ pub struct RepoEntry {
 /// Names the repository a child process must load: `WT_REPO`.
 pub const REPO_ENV: &str = "WT_REPO";
 
+/// An `on = "schedule"` rule that was not loaded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedRoutine {
+    pub id: String,
+    pub problem: String,
+}
+
 impl Config {
+    /// The routines: the rules with `on = "schedule"`.
+    pub fn routines(&self) -> impl Iterator<Item = (&AutomationDef, &RoutineDef)> {
+        self.automations
+            .iter()
+            .filter_map(|rule| Some((rule, rule.routine.as_ref()?)))
+    }
+
     /// Whether this is the repository boards open on. True for a
     /// configuration that lists no repositories.
     pub fn is_primary(&self) -> bool {

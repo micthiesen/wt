@@ -613,7 +613,7 @@ impl Config {
 
         let actions = parse_actions(&raw, &mut errors);
         let mcp_servers = parse_mcp_servers(&raw, &mut errors);
-        let automations = parse_automations(
+        let (automations, skipped_routines) = parse_automations(
             &raw,
             &actions,
             &branch,
@@ -691,6 +691,7 @@ impl Config {
             github,
             actions,
             automations,
+            skipped_routines,
             mcp_servers,
             ui,
             skills: SkillsConfig {
@@ -1466,13 +1467,13 @@ fn parse_automations(
     mcp_servers: &BTreeMap<String, McpServerConfig>,
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
-) -> Vec<AutomationDef> {
+) -> (Vec<AutomationDef>, Vec<SkippedRoutine>) {
     let Some(value) = raw.get("automations") else {
-        return Vec::new();
+        return Default::default();
     };
     let Some(entries) = value.as_array() else {
         errors.push("automations must be a TOML array of [[automations]] tables".into());
-        return Vec::new();
+        return Default::default();
     };
     let action_ids: BTreeSet<&str> = actions.iter().map(|action| action.id.as_str()).collect();
     // A wt older than 0.2.55 refuses the whole config for a builtin it does
@@ -1488,6 +1489,7 @@ fn parse_automations(
         "builtin:pr-verified-note",
     ];
     let mut result: Vec<AutomationDef> = Vec::new();
+    let mut skipped = Vec::new();
     let mut ids = BTreeSet::new();
     for (index, value) in entries.iter().enumerate() {
         let tag = format!("automations[{index}]");
@@ -1533,6 +1535,31 @@ fn parse_automations(
             warnings.push(format!("{tag} (\"{id}\") is skipped: this wt does not know run = \"{raw_run}\". Known builtins: {}. If a newer wt added it, update wt or restart this session; otherwise fix the name.", builtins.join(", ")));
             continue;
         }
+        // A routine stands alone, so a mistake in one costs that routine and
+        // not every wt command in the repository.
+        if raw_on == SCHEDULE_TRIGGER {
+            match parse_routine(value, &ids) {
+                Ok(rule) => {
+                    ids.insert(rule.id.clone());
+                    result.push(rule);
+                }
+                Err(problem) => {
+                    let id = value
+                        .get("id")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or_default();
+                    warnings.push(format!(
+                        "{tag} (\"{id}\") is skipped, so this routine does not run: {problem}"
+                    ));
+                    let id = if id.is_empty() { tag.as_str() } else { id };
+                    skipped.push(SkippedRoutine {
+                        id: id.to_owned(),
+                        problem,
+                    });
+                }
+            }
+            continue;
+        }
         let input: RawAutomation = match value.clone().try_into() {
             Ok(input) => input,
             Err(error) => {
@@ -1540,6 +1567,11 @@ fn parse_automations(
                 continue;
             }
         };
+        if let Some(key) = input.routine_key() {
+            warnings.push(format!(
+                "{tag}: {key} only applies to on = \"schedule\" (got \"{raw_on}\")"
+            ));
+        }
         if input.id.is_empty() {
             errors.push(format!("{tag}.id is required"));
             continue;
@@ -1829,9 +1861,111 @@ fn parse_automations(
             arguments,
             filter,
             follow,
+            routine: None,
         });
     }
-    result
+    (result, skipped)
+}
+
+/// An `on = "schedule"` rule, or what is wrong with it.
+fn parse_routine(value: &toml::Value, ids: &BTreeSet<String>) -> Result<AutomationDef, String> {
+    const KEYS: [&str; 9] = [
+        "id",
+        "on",
+        "schedule",
+        "prompt",
+        "model",
+        "max_hours",
+        "auto_merge",
+        "merge_paths",
+        "merge_max_lines",
+    ];
+    if let Some(key) = value
+        .as_table()
+        .into_iter()
+        .flat_map(toml::Table::keys)
+        .find(|key| !KEYS.contains(&key.as_str()))
+    {
+        return Err(format!(
+            "{key} does not apply to on = \"schedule\", which takes {}",
+            KEYS[2..].join(", ")
+        ));
+    }
+    let input: RawAutomation = value
+        .clone()
+        .try_into()
+        .map_err(|error: toml::de::Error| error.message().to_owned())?;
+    let RawAutomation {
+        id,
+        schedule,
+        prompt,
+        model,
+        max_hours,
+        auto_merge,
+        merge_paths,
+        merge_max_lines,
+        ..
+    } = input;
+    // It names worktrees and branches, and is typed in `wt routines`.
+    if id.is_empty()
+        || id.len() > 40
+        || !id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("id must be 1 to 40 letters, digits, - or _".into());
+    }
+    if RESERVED_AUTOMATION_IDS.contains(&id.as_str()) || ids.contains(&id) {
+        return Err("another rule already has this id".into());
+    }
+    let schedule = schedule
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .ok_or("schedule is required, such as \"0 9 * * mon\"")?;
+    wt_core::schedule::Schedule::parse(&schedule)
+        .map_err(|problem| format!("schedule {problem}"))?;
+    let prompt = prompt
+        .map(|prompt| prompt.trim().to_owned())
+        .filter(|prompt| !prompt.is_empty())
+        .ok_or("prompt is required and must say what each run does")?;
+    let model = model
+        .map(|name| {
+            wt_core::model_family(&name).ok_or_else(|| {
+                format!("model \"{name}\" must be a model family name such as sonnet or opus")
+            })
+        })
+        .transpose()?;
+    let max_hours = max_hours.unwrap_or(RoutineDef::MAX_HOURS);
+    if !(max_hours > 0.0 && max_hours <= 24.0) {
+        return Err("max_hours must be more than 0 and at most 24".into());
+    }
+    if merge_max_lines == Some(0) {
+        return Err("merge_max_lines must be at least 1".into());
+    }
+    let auto_merge = auto_merge.unwrap_or(false);
+    if !auto_merge && (merge_paths.is_some() || merge_max_lines.is_some()) {
+        return Err("merge_paths and merge_max_lines need auto_merge = true".into());
+    }
+    let merge_paths = merge_paths.unwrap_or_default();
+    for pattern in &merge_paths {
+        globset::Glob::new(pattern).map_err(|error| format!("merge_paths: {error}"))?;
+    }
+    Ok(AutomationDef {
+        id,
+        on: AutomationTrigger::Schedule,
+        run: ROUTINE_RUN.into(),
+        settle_seconds: 0.0,
+        routine: Some(RoutineDef {
+            schedule,
+            prompt,
+            model,
+            max_hours,
+            auto_merge,
+            merge_paths,
+            merge_max_lines: merge_max_lines.unwrap_or(RoutineDef::MERGE_MAX_LINES),
+        }),
+        ..AutomationDef::default()
+    })
 }
 
 /// An `mcp.event` rule's `[automations.follow]` table.
@@ -1988,7 +2122,7 @@ fn parse_mcp_filter(
     })
 }
 
-const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.working, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, status.verification_recorded, branch.advanced, stage.deployed, mcp.event";
+const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.working, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, status.verification_recorded, branch.advanced, stage.deployed, mcp.event, schedule";
 
 /// The implicit watch rule's trigger. `parse_trigger` does not know it, so
 /// no `[[automations]]` rule can carry it.
@@ -2000,9 +2134,13 @@ pub const CHECK_RULE_ID: &str = "wt.check";
 /// The rule wt itself runs to ask the manager to file a worktree made with
 /// the board's `n` (`[manager] organize_new`).
 pub const ORGANIZE_RULE_ID: &str = "wt.organize";
+/// What an `on = "schedule"` rule runs.
+pub const ROUTINE_RUN: &str = "builtin:routine";
+const SCHEDULE_TRIGGER: &str = "schedule";
 /// What wt's own rules run. No newer wt offers these to configuration, so
 /// naming one is a mistake and not a rule to skip.
-const OWN_RUNS: [&str; 4] = [
+const OWN_RUNS: [&str; 5] = [
+    ROUTINE_RUN,
     "builtin:watch",
     "builtin:check",
     "builtin:organize",
@@ -2047,6 +2185,7 @@ fn parse_trigger(value: &str) -> Option<AutomationTrigger> {
         "branch.advanced" => AutomationTrigger::BranchAdvanced,
         "stage.deployed" => AutomationTrigger::StageDeployed,
         "mcp.event" => AutomationTrigger::McpEvent,
+        SCHEDULE_TRIGGER => AutomationTrigger::Schedule,
         _ => return None,
     })
 }
@@ -2071,6 +2210,7 @@ fn trigger_name(value: AutomationTrigger) -> &'static str {
         AutomationTrigger::BranchAdvanced => "branch.advanced",
         AutomationTrigger::StageDeployed => "stage.deployed",
         AutomationTrigger::McpEvent => "mcp.event",
+        AutomationTrigger::Schedule => SCHEDULE_TRIGGER,
         AutomationTrigger::WatchMet => WATCH_TRIGGER,
     }
 }
@@ -2100,6 +2240,7 @@ fn default_settle(on: AutomationTrigger, environments: &EnvironmentsConfig) -> f
         | AutomationTrigger::StatusVerificationOverdue
         | AutomationTrigger::StatusVerificationRecorded
         | AutomationTrigger::McpEvent
+        | AutomationTrigger::Schedule
         | AutomationTrigger::WatchMet => 0.0,
         AutomationTrigger::StatusVerificationDue => verification_due_settle_seconds(environments),
         AutomationTrigger::WtMerged
@@ -2532,6 +2673,50 @@ struct RawAction {
 /// exclude = { sender_id = "bot" }
 /// run = "tell-manager" # a prompt action with target = "manager"
 /// ```
+///
+/// A rule with `on = "schedule"` is a routine: each run starts an agent in a
+/// new worktree, in the board's `Routines` section. One run of a routine is
+/// open at a time: while a worktree waits to be merged or dropped, the next
+/// run waits too. A run that finds nothing to do, or that merged, has its
+/// worktree removed. Three failed runs in a row stop the routine. `wt routines`
+/// lists, runs and pauses them. Three to start from:
+///
+/// ```toml
+/// [[automations]]
+/// id = "flaky-tests"
+/// on = "schedule"
+/// schedule = "0 6 * * mon-fri"
+/// prompt = """
+/// Find tests that failed and then passed on the same commit in this week's CI
+/// runs. Take the one that failed most often, reproduce it, and fix the cause.
+/// Do not add retries, longer timeouts or a skip. Prove the fix by running the
+/// test 50 times. Nothing to do when no test was flaky.
+/// """
+///
+/// [[automations]]
+/// id = "docs"
+/// on = "schedule"
+/// schedule = "0 7 * * fri"
+/// prompt = """
+/// Compare the documentation with what merged since the last run. Correct what
+/// is no longer true, checking each claim against the code. Do not rewrite text
+/// that is right. Nothing to do when nothing is wrong.
+/// """
+/// auto_merge = true
+/// merge_paths = ["docs/**", "**/*.md"]
+///
+/// [[automations]]
+/// id = "dead-code"
+/// on = "schedule"
+/// schedule = "0 6 * * wed"
+/// model = "opus"
+/// prompt = """
+/// Find code nothing uses: unused exports, unreachable branches, flags that are
+/// always on. Show for each that nothing refers to it, dynamic uses included.
+/// Remove one coherent piece, at most 400 lines. Nothing to do when you cannot
+/// prove a piece unused.
+/// """
+/// ```
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawAutomation {
@@ -2541,7 +2726,7 @@ struct RawAutomation {
     /// `watch.met`. A rule with a name this wt does not know is skipped with a
     /// warning, so that an older wt can read a newer configuration.
     on: String,
-    /// Required. An `[[actions]]` id, or a builtin:
+    /// Required, except with `schedule`. An `[[actions]]` id, or a builtin:
     /// - `builtin:restack`: restack the stack; `stack.parent_merged` only.
     /// - `builtin:clean`: remove the worktree when cleanup allows it.
     /// - `builtin:notify`: a macOS notification.
@@ -2590,6 +2775,53 @@ struct RawAutomation {
     /// `mcp.event` only: deliver just the events about links sessions were
     /// given. Its keys are those of `McpFollow` in `schema.rs`.
     follow: Option<toml::Value>,
+    /// `schedule` only, required there: five cron fields (minute, hour, day of
+    /// month, month, day of week) in this machine's local time. Names such as
+    /// `mon` and `jan`, lists, ranges and steps work. A run missed while the
+    /// machine slept or wt was not running starts late, once, unless the next
+    /// one is already nearer. Changing it starts it afresh from now.
+    schedule: Option<String>,
+    /// `schedule` only, required there: what each run does. The agent also gets
+    /// what earlier runs did, and rules for ending a run with nothing to do.
+    prompt: Option<String>,
+    /// `schedule` only: start Claude Code on this model family, such as
+    /// `sonnet`. Unset: what a new session starts on.
+    model: Option<String>,
+    /// `schedule` only: hours a run's agent may work, 3 by default and at most
+    /// 24. Past it wt closes the session and marks the worktree as needing you.
+    max_hours: Option<f64>,
+    /// `schedule` only: let a run merge its own pull request when the agent
+    /// rates it low risk and wt agrees: every check passed on the exact commit
+    /// (a pull request with no checks does not merge), no open review comment,
+    /// no owed check, and within the two limits below. It never merges a change
+    /// to CI, to wt's configuration or to agents' instructions. Branch
+    /// protection and merge queues apply as to any pull request. Off by
+    /// default: every run then waits for you, whatever `[branch]
+    /// babysit_ready` says.
+    auto_merge: Option<bool>,
+    /// `schedule` only, with `auto_merge`: merge only changes whose every file
+    /// matches one of these globs. Unset: any file not ruled out above.
+    merge_paths: Option<Vec<String>>,
+    /// `schedule` only, with `auto_merge`: most lines added and removed
+    /// together; 500 by default.
+    merge_max_lines: Option<u64>,
+}
+
+impl RawAutomation {
+    /// A key only a routine takes, when this rule sets one.
+    fn routine_key(&self) -> Option<&'static str> {
+        [
+            ("schedule", self.schedule.is_some()),
+            ("prompt", self.prompt.is_some()),
+            ("model", self.model.is_some()),
+            ("max_hours", self.max_hours.is_some()),
+            ("auto_merge", self.auto_merge.is_some()),
+            ("merge_paths", self.merge_paths.is_some()),
+            ("merge_max_lines", self.merge_max_lines.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(key, set)| set.then_some(key))
+    }
 }
 
 #[path = "known_keys.rs"]

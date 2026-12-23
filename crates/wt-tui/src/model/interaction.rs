@@ -238,6 +238,10 @@ impl Model {
                     self.interaction = interaction;
                     return InputResult::Action(UiAction::CancelAutomations);
                 }
+                if code == KeyCode::Char('r') && !control {
+                    self.interaction = interaction;
+                    return InputResult::Action(UiAction::PrepareRoutines);
+                }
                 let maximum = crate::render::automation_line_count(&self.board).saturating_sub(1);
                 let moved = overlay_scroll(key, scroll, maximum, height);
                 self.interaction = interaction;
@@ -745,6 +749,7 @@ impl Model {
                     PickerAction::Status { .. } => KeyCode::Char('u'),
                     PickerAction::Base { .. } => KeyCode::Char('b'),
                     PickerAction::Section { .. } => KeyCode::Char('v'),
+                    PickerAction::Routines { .. } => KeyCode::Char('r'),
                     PickerAction::IdleSessions => KeyCode::Char('C'),
                     PickerAction::RestackIdle => KeyCode::Char('S'),
                 };
@@ -888,6 +893,17 @@ impl Model {
                             self.mark_palette_wait();
                         }
                         pick.result
+                    }
+                    PickerAction::Routines { seen } => {
+                        let choice = option.value.as_deref().unwrap_or_default();
+                        match crate::RoutineChange::parse_choice(choice) {
+                            Some((change, id)) => InputResult::Action(UiAction::SetRoutine {
+                                id: id.to_owned(),
+                                change,
+                                seen: seen.get(id).cloned().map(crate::Seen),
+                            }),
+                            None => InputResult::Draw,
+                        }
                     }
                     PickerAction::Section { key, seen } => {
                         self.last_section_target = Some(option.value.clone());

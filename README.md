@@ -28,6 +28,7 @@ needed to run an installed release.
 - Issue tracker — no CLI or token; the issue id is parsed from branch slugs and linked via a URL template (`[issue_tracker]`).
 - Dev server — one supervised `npm run dev`-style process per worktree (`[dev_server]`): wt-owned ports, crash restarts with give-up, tmux-backed so it survives wt restarts.
 - Review bot — the CodeRabbit badge/automation track, retargetable at any PR-review bot (`[review_bot]`), including checklist-style GitHub Actions reviewers.
+- Routines — agents that run on a schedule, each run in a new worktree (`[[automations]]` with `on = "schedule"`): off until you configure one, and each decides whether its low-risk pull requests may merge themselves. `wt routines` lists them.
 - Coding agents: live sessions are detected from each agent's local state; starting from the TUI needs that agent's CLI on PATH (`claude`, `opencode`). Claude supports native queued delivery.
 
 ## Install

@@ -56,9 +56,9 @@ pub use wt_board::board::{
     LiveSlotView, LocalStamp, MergeQueueView, NoteView, OWED_BLOCK_PREFIX, OtherPrView, OwedBlock,
     OwedView, PerfGroupView, PerfProcessView, PerfTone, PerfView, PrCommentView, PrPresentation,
     PreparedDetailGroup, RemovalView, RemovedHistoryRow, RemovedHistorySnapshot, ReviewBotView,
-    ReviewState, SectionRollup, SessionMenuEntry, SessionView, TerminalSlotView, TitleSource,
-    UsageItem, WatchActionKind, WatchConditionView, WatchTruth, WatchView, WorkPresentation,
-    WorkRiskCount, WorkStateCount, owed_block_refusal,
+    ReviewState, RoutineLastView, RoutineView, SectionRollup, SessionMenuEntry, SessionView,
+    TerminalSlotView, TitleSource, UsageItem, WatchActionKind, WatchConditionView, WatchTruth,
+    WatchView, WorkPresentation, WorkRiskCount, WorkStateCount, owed_block_refusal,
 };
 
 /// How a footer toast reads: plain feedback, a notice that the key had

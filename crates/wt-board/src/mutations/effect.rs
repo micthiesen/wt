@@ -145,6 +145,7 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::Copy { .. }
         | UiAction::OpenEditor { .. }
+        | UiAction::PrepareRoutines
         | UiAction::PrepareRemove { .. }
         | UiAction::PrepareStatus { .. }
         | UiAction::PrepareBase { .. }
@@ -183,6 +184,16 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
             },
         ),
         UiAction::CancelAutomations => unprojected(host, None, "cancelling automations", &[]),
+        UiAction::SetRoutine { change, .. } => unprojected(
+            host,
+            None,
+            match change {
+                crate::RoutineChange::Run => "asking for a routine run",
+                crate::RoutineChange::Pause => "pausing a routine",
+                crate::RoutineChange::Resume => "resuming a routine",
+            },
+            &[Domain::Metadata],
+        ),
         UiAction::RestoreRemoved { key, .. } => unprojected(
             host,
             Some(key),

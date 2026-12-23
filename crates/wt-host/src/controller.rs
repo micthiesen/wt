@@ -741,6 +741,8 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
             "change automation preference"
         }
         A::CancelAutomations => "cancel queued automations",
+        A::PrepareRoutines => "list routines",
+        A::SetRoutine { .. } => "change routine",
         A::GithubMarkReady { .. } => "mark pull request ready",
         A::GithubSetAutoMerge { .. } => "change pull request auto-merge",
         A::GithubShip { .. } => "ship pull request",
@@ -881,6 +883,8 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::HardRefresh
         | A::SetAttentionSeen { .. }
         | A::CancelAutomations
+        | A::PrepareRoutines
+        | A::SetRoutine { .. }
         | A::SetHistoryActive { .. }
         | A::SetPerf { .. }
         | A::OpenLink { .. }

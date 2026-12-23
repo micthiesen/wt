@@ -2172,6 +2172,8 @@ pub fn failed_reason(exit_code: i32, runs: u32) -> String {
 fn breaker_exempt(fire: &AutomationFire, manager_run: bool) -> bool {
     fire.rule.on == wt_config::AutomationTrigger::BranchAdvanced
         || fire.rule.on == wt_config::AutomationTrigger::StageDeployed
+        // A routine stops itself after failed runs (`RoutineRecord::stopped`).
+        || fire.rule.on == wt_config::AutomationTrigger::Schedule
         // Each event is a distinct occurrence, and the server leaves out the
         // agents' own writes, so a reply cannot wake its sender in a loop.
         || fire.rule.on == wt_config::AutomationTrigger::McpEvent
@@ -2205,7 +2207,7 @@ fn dispatch_kind(fire: &AutomationFire, audience: wt_automations::ActionAudience
 /// |------|-----------|
 /// | a watch's wake, wt's wake for a due check | `Input` |
 /// | a rule whose action prompts the worktree's session | `Input` |
-/// | a manager prompt, notify, close-issue, delete-branch, a watch's other actions, any other branch-advanced, stage-deployed or MCP-event rule, a run with frozen variables | `None` |
+/// | a manager prompt, notify, close-issue, delete-branch, a watch's other actions, a routine, any other branch-advanced, stage-deployed or MCP-event rule, a run with frozen variables | `None` |
 /// | `builtin:restack` | `Restack` |
 /// | any other rule: a shell action, a headless run, clean, another builtin | `Quiet` |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

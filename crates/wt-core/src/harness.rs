@@ -20,3 +20,12 @@ impl HarnessId {
         }
     }
 }
+
+/// A model family name as Claude Code's `--model` takes it, such as `opus`.
+/// Only a bare family is accepted, so a session gets that family's latest
+/// version and never a pinned one.
+pub fn model_family(name: &str) -> Option<String> {
+    let name = name.trim().to_ascii_lowercase();
+    (!name.is_empty() && name.len() <= 24 && name.bytes().all(|byte| byte.is_ascii_lowercase()))
+        .then_some(name)
+}
