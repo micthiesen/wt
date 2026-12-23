@@ -6,6 +6,17 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.90"
+date = "2026-12-23"
+title = "Routines run an agent on a schedule, each time in a new worktree"
+highlights = [
+  'Set on = "schedule" on an automation; wt routines or Q then r controls it',
+  "auto_merge = true lets a routine merge its own small, low-risk, green PRs",
+  "Routine runs no longer stop at Claude's question about trusting the folder",
+  "The docs/ pages are gone: see --help, the ? keys and comments in wt-config",
+]
+
+[[release]]
 version = "0.2.89"
 date = "2026-12-21"
 title = "Manager replies in short, plain sentences"
