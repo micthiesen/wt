@@ -1,8 +1,5 @@
 # Rust implementation
 
-This workspace is the production implementation. The former TypeScript
-implementation is not in this tree; commit `d9cd2f4` holds it for reference.
-
 Use the parent instructions for behavioral contracts. Rust uses explicit
 ownership, typed errors, Tokio tasks, and scoped resources.
 
@@ -31,3 +28,6 @@ ownership, typed errors, Tokio tasks, and scoped resources.
   Do not introduce abstractions without a concrete caller or test seam.
 - Test changes using isolated directories, databases, sockets, and tmux servers.
   Never point destructive fixtures at a user's live repository or state.
+- A fixture never copies or renames a system tool to fake another program: some
+  dispatch on their own name and stop working after a system update. Link the
+  test binary under that name and re-run it as an ignored helper test.

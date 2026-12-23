@@ -1,4 +1,8 @@
-//! Pure domain types and transforms shared by wt's Rust application.
+//! Domain types and the pure rules over them that several crates share:
+//! work statuses, what a worktree owes, stacks, worktree identity, feed
+//! events, how times read to a person. It depends on no other wt crate and
+//! runs no process, file or network I/O, so the board, the CLI and the
+//! engine reach the same answer from the same facts.
 
 mod automation_pause;
 pub mod cleanup_review;

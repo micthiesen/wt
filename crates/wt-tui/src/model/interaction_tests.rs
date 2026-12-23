@@ -68,7 +68,7 @@ fn picker_selected(model: &Model) -> Option<usize> {
     }
 }
 
-/// The section picker as `l` builds it for a row filed in Batch.
+/// The section picker as `v` builds it for a row filed in Batch.
 fn section_picker(model: &mut Model) {
     let listed = |value: Option<&str>, label: &str, detail: Option<&str>| PickerOption {
         value: value.map(str::to_owned),

@@ -32,6 +32,9 @@ const PASTE_RETRIES: usize = 3;
 const SUBMIT_GAP: Duration = Duration::from_millis(250);
 const CONFIRM_POLL: Duration = Duration::from_millis(250);
 const CONFIRM_MAX: Duration = Duration::from_secs(8);
+/// How much of the transcript's end a confirmation reads. `since_ms` bounds
+/// the match, so this only has to outlast what a busy session writes after the
+/// prompt: 64 KiB lost one to a single large tool result within 124 ms.
 const CONFIRM_TAIL_BYTES: u64 = 16 * 1024 * 1024;
 /// How long wt's mod has to take a message before wt takes it back. The
 /// mod looks every 250 ms; this covers a session busy enough to delay it.
@@ -805,6 +808,10 @@ impl ClaudeMessenger {
         }
     }
 
+    /// Type the message into the pane, which can disturb a half-typed draft.
+    /// Stashing the draft first (Ctrl+S) is not safe: a captured pane does not
+    /// tell a draft from placeholder text, the one stash slot may hold the
+    /// person's own, and on an empty box the key restores that stash into it.
     async fn terminal_send(
         &self,
         target: &ClaudeSessionTarget,

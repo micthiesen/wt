@@ -428,8 +428,6 @@ impl Model {
                 return InputResult::Draw;
             }
             match key.code {
-                // TS `perf.ts:23-55`: investigate the shown snapshot in the
-                // wt-source session.
                 KeyCode::Char('i') if !control => {
                     if self.board.perf.is_empty() {
                         return self.notify("no perf sample yet");
@@ -440,7 +438,6 @@ impl Model {
                         report: self.board.perf.clone(),
                     });
                 }
-                // Continuous sampling moved from `i` to `c`.
                 KeyCode::Char('c') if !control => {
                     self.perf_continuous = !self.perf_continuous;
                 }

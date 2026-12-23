@@ -1,3 +1,7 @@
+//! OpenCode V2 sessions, one tmux slot per worktree. V1 has another session
+//! schema and other flags, and is not supported. `scripts/native-opencode-check.py`
+//! names the version this was last checked against.
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
@@ -335,7 +339,7 @@ impl OpenCodeHarness {
         .chain(command.args);
         // This reaches the terminal client only. OpenCode runs the model's
         // shells in its per-home service, which keeps the environment it was
-        // started with, so `gh` there is not behind the shim.
+        // started with, so `gh` and `git` there are not behind the shims.
         let launch = crate::shims::session_command(
             &self.paths.cache_dir,
             &self.tmux,

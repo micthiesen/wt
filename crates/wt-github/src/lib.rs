@@ -2,6 +2,9 @@
 //!
 //! The crate has no UI or application dependency. Every process call receives
 //! its cwd, configuration, and cancellation token through [`GithubClient`].
+//! A batched read that is missing a part fails whole, so absence is never
+//! inferred from it. A write whose outcome is unknown is reported so and must
+//! not be sent again.
 
 mod checks;
 mod client;

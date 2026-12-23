@@ -1,4 +1,4 @@
-//! `l`: the move-to-section picker. One list: the Inbox, the sections on
+//! `v`: the move-to-section picker. One list: the Inbox, the sections on
 //! screen in board order, then sections used recently that no row is drawn
 //! in. Typing filters it, and a name it does not list becomes a new section
 //! (the terminal offers that row). Built from the board alone.

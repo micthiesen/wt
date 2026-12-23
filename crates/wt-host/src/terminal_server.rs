@@ -1,8 +1,7 @@
 //! The wt service's terminal socket. Each connection is a terminal attached
 //! to the hub (`AttachOptions::client`); this module carries its endpoint
 //! and the board source across the terminal protocol
-//! (`wt_app_core::terminal_protocol`). See docs/architecture.md
-//! ("Terminal service").
+//! (`wt_app_core::terminal_protocol`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

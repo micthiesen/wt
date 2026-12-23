@@ -1401,8 +1401,6 @@ impl ClaudeSessionManager {
         }
     }
 
-    /// The live session `name` when it is still the one `witness` names and
-    /// no terminal is attached; `Ok(None)` when none runs.
     /// The running slots, with each close marker nobody waits on dropped
     /// (`crate::close_marker::resolve`).
     async fn marked_sessions(
@@ -1414,6 +1412,8 @@ impl ClaudeSessionManager {
         Ok(sessions)
     }
 
+    /// The live session `name` when it is still the one `witness` names and
+    /// no terminal is attached; `Ok(None)` when none runs.
     async fn unattended(
         &self,
         name: &str,
@@ -1778,6 +1778,11 @@ impl ClaudeSessionManager {
             return Ok((session, started));
         }
         if started {
+            // An existing session whose Claude never came up is recreated
+            // once: tmux refuses a duplicate name, so every later start would
+            // adopt it and time out again. One this call created is not, as a
+            // second attempt would fail the same way.
+            //
             // Only a session stamped at creation as this slot is known to
             // hold nothing but a Claude that never registered.
             if self.slot_is_own(target, cancel).await? != Some(true) {
@@ -2320,6 +2325,8 @@ impl ClaudeSessionManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            // The directory's mode is the only guard: Bun's inspector has no
+            // authentication, and whoever opens the socket runs code in Claude.
             fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
         }
         if let Ok(meta) = fs::symlink_metadata(&socket)
@@ -4951,7 +4958,7 @@ inbox=$WT_CLAUDE_INBOX
     }
 
     /// A close marker whose owner is gone (a restarted service, a quit
-    /// board, a dropped remote connection) holds nothing: the session
+    /// board) holds nothing: the session
     /// closes at once, and the board's readers see no pending close.
     #[cfg(unix)]
     #[tokio::test]

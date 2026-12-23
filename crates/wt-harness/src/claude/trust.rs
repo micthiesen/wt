@@ -145,10 +145,9 @@ pub fn ensure_trusted_paths(path: &Path, wanted: &[PathBuf]) -> Result<Vec<PathB
     Ok(untrusted)
 }
 
-/// Retry read-modify-write-verify if Claude flushes a stale full-file snapshot
-/// immediately after our atomic replacement. This mirrors the short bounded
-/// convergence window in the Bun implementation without blocking a Tokio
-/// executor thread during backoff.
+/// [`ensure_trusted_paths`], tried again when the write did not stick.
+/// Claude Code rewrites the whole file from a snapshot it read seconds
+/// earlier, so a complete, atomic write of ours can be gone a moment later.
 pub async fn ensure_trusted_paths_retry(
     path: &Path,
     wanted: &[PathBuf],
@@ -168,6 +167,9 @@ pub async fn ensure_trusted_paths_retry(
     unreachable!("fixed trust retry loop always returns")
 }
 
+/// `current` and the worktrees beside it that Claude already has an entry
+/// for (`known`). A stale flush loses every entry written since its
+/// snapshot, not one, so trusting only `current` would leave the others lost.
 pub fn sibling_paths_to_repair(
     current: &Path,
     known: impl IntoIterator<Item = PathBuf>,

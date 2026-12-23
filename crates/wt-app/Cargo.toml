@@ -1,7 +1,7 @@
 [package]
 name = "wt-app"
 # The only crate that carries the release version: a version bump recompiles
-# this shim alone, never the libraries it links (docs/ci.md).
+# this shim alone, never the libraries it links (see crates/xtask/src/deps.rs).
 version.workspace = true
 edition.workspace = true
 license.workspace = true

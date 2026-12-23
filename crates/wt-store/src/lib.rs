@@ -1,4 +1,7 @@
-//! Durable, repository-scoped state storage for wt.
+//! Durable, repository-scoped state storage for wt: statuses, sections, fork
+//! bases, removals, worktree IDs, watches and each worktree's history. It is
+//! the authority for these, so nothing rebuildable (a query cache, a source
+//! snapshot, an event observation) belongs here, and no refresh clears it.
 //!
 //! `Store` is synchronous and owns its SQLite connection. Callers that need
 //! asynchronous behavior should move it to a dedicated database thread rather

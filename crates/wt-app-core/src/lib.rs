@@ -1,8 +1,13 @@
 //! The foundation of the wt application: the process context (configuration,
 //! database, repository, process budgets), build identity, harness glue,
 //! terminal protocol and request classification, and small helpers every
-//! layer above shares. Nothing here depends on another wt application crate.
-//! The layering is documented in docs/architecture.md.
+//! layer above shares.
+//!
+//! The application is five crates, each using only those before it:
+//! wt-app-core, wt-ops, wt-sources, wt-host, wt-cli. What a lower one needs
+//! from a higher one moves down to it, not around the boundary in a callback
+//! or a copy. The split keeps a rebuild to the layers above an edit, and
+//! costs a larger binary, since each crate keeps its own generic code.
 
 pub mod action_builtins;
 pub mod actions;

@@ -319,9 +319,6 @@ pub(crate) fn refresh_header(frame: &mut Frame<'_>, model: &Model) {
 /// below it wt holds its background refreshes until the budget resets.
 const LOW_GITHUB_BUDGET: u8 = 25;
 
-/// `gh 12% left (23m)`: what is left of GitHub's GraphQL budget and how long
-/// until it resets. Nothing while the budget is healthy, unknown, or from a
-/// window that has since reset.
 /// What bounds the global pause: ` until Mon 09:00AM, except 2`.
 pub(crate) fn pause_terms(board: &crate::Board) -> String {
     let mut terms = String::new();
@@ -338,6 +335,9 @@ pub(crate) fn pause_terms(board: &crate::Board) -> String {
     terms
 }
 
+/// `gh 12% left (23m)`: what is left of GitHub's GraphQL budget and how long
+/// until it resets. Nothing while the budget is healthy, unknown, or from a
+/// window that has since reset.
 fn github_budget_text(board: &crate::Board, now: u64) -> Option<String> {
     let item = board
         .usage

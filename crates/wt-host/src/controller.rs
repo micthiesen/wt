@@ -1204,6 +1204,9 @@ fn action_reply_with_context(
     reply
 }
 
+/// Put a failed or uncertain action on the attention feed, where it outlives
+/// its toast; the board has no error overlay. A notice (a key with nothing to
+/// act on) is only a toast and never comes here.
 fn log_action_outcome(context: Option<&ActionLogContext>, reply: &UiReply, uncertain: bool) {
     let event = match context {
         Some(context) => wt_core::feed::FeedEvent::HostOperation {
@@ -1506,7 +1509,7 @@ impl EventRouter {
 /// another process with another environment (a board connected to the
 /// service), so what the command depends on beyond its arguments is pinned
 /// here, from this process: the program is resolved on this process's
-/// `PATH`, so the client is the same tmux or ssh binary that created the
+/// `PATH`, so the client is the same tmux binary that created the
 /// session, and `TMUX_TMPDIR`, where tmux finds a server named with `-L`,
 /// is this process's value (or removed when it has none). The terminal's
 /// `TERM`, locale and `TMUX` stay its own: they describe its terminal.

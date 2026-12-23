@@ -674,6 +674,8 @@ fn harness_session_environment(
         .map(Path::to_path_buf)
         .collect::<Vec<_>>();
     paths.extend(std::env::split_paths(inherited_path));
+    // A session started from inside a session would otherwise add wt's
+    // directory again at each level.
     let mut seen = BTreeSet::new();
     paths.retain(|path| seen.insert(path.clone()));
     let path = std::env::join_paths(paths)
@@ -1062,6 +1064,8 @@ impl AppHarness {
         if self.dotfiles.is_dir() {
             targets.push(special_target("dotfiles", self.dotfiles.clone(), None));
         }
+        // Named, because a Claude conversation's ID is derived from its
+        // directory: unnamed, this would be the main clone's own conversation.
         targets.push(special_target(
             "manager",
             self.main_clone.clone(),

@@ -15,6 +15,8 @@
 //! The engine still decides for real, after a fetch: a stack the board
 //! thought behind that is current is a cheap no-op. The owning host checks
 //! every stack again under its locks before it starts.
+//! There is no CLI form: which stacks are idle is read from the board and its
+//! sessions, and a command would need a second way to tell.
 
 use std::collections::BTreeMap;
 

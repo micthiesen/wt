@@ -33,11 +33,12 @@ Examples:
     Start {
         /// The worktree, by slug, branch or ID (default: the current one).
         slug: Option<String>,
-        /// When every slot is taken, queue for one instead of exiting 75.
+        /// Queue for a slot when all are taken, then wait until the server
+        /// listens and `[dev_server] health_command` passes.
         #[arg(long)]
         wait: bool,
-        /// With --wait: give up after this many seconds, with exit 75
-        /// (default: 1800).
+        /// With --wait: give up after this many seconds in all, with exit 75
+        /// while still queued and 1 once started (default: 1800).
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
         /// Reset the project state first, as `reset` does.
@@ -55,11 +56,12 @@ Examples:
     Reset {
         /// The worktree, by slug, branch or ID (default: the current one).
         slug: Option<String>,
-        /// When every slot is taken, queue for one instead of exiting 75.
+        /// Queue for a slot when all are taken, then wait until the server
+        /// listens and `[dev_server] health_command` passes.
         #[arg(long)]
         wait: bool,
-        /// With --wait: give up after this many seconds, with exit 75
-        /// (default: 1800).
+        /// With --wait: give up after this many seconds in all, with exit 75
+        /// while still queued and 1 once started (default: 1800).
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
         /// Extra arguments for the dev command (default: the ones it last

@@ -1,3 +1,25 @@
+//! Loading: which files are read, how they merge, and the checks on the
+//! result. The types at the end are the sections users write whose raw form
+//! differs from the resolved one; their comments, with those in `schema.rs`,
+//! are the configuration reference.
+//!
+//! The user file is `$WT_CONFIG`, else `$XDG_CONFIG_HOME/wt/config.toml`,
+//! else `~/.config/wt/config.toml`. A repository's `.wt.toml`
+//! (`crate::discovery` finds it) is merged over it, or the repository's table
+//! under `[repos]` is (`crate::repos`), which leaves every `.wt.toml` unread.
+//! Either file may hold any key, so neither is needed by itself.
+//!
+//! A process loads its configuration once, at startup; an edit needs a
+//! restart. Every problem is reported in one error. A key nothing reads, and
+//! a part only a newer wt understands, is a warning instead (`wt doctor` lists
+//! them), so that builds of different ages can share one file.
+//!
+//! A second, isolated instance over the same or another repository needs a
+//! file of its own, chosen with `$WT_CONFIG`, that sets `paths.main_clone`,
+//! `paths.worktree_root`, `paths.cache_db` and `tmux.socket`. Set
+//! `paths.state_db` too when the repository has a `.wt.toml`, because the
+//! state database is then a shared one.
+
 use crate::discovery::{
     absolute, canonical, canonical_repository_config, env, expand_home, merge, path_namespace,
     repository_config, repository_namespace,
@@ -1363,10 +1385,6 @@ pub fn reserved_action_key(
     row.or(manager)
 }
 
-/// A configured `key` the palettes cannot give its action: wt keeps the
-/// letter for a row of its own, or an earlier action already has it. The
-/// palette then lists the action under another letter, which the person
-/// who wrote the key must be told rather than find out.
 /// Keys that used to change behaviour and are now ignored. A configuration
 /// that relied on one changes meaning, so its warning says the feature was
 /// removed rather than that the key is unknown.
@@ -1410,6 +1428,10 @@ fn retired_key_warnings(raw: &toml::Value) -> Vec<String> {
         .collect()
 }
 
+/// A configured `key` the palettes cannot give its action: wt keeps the
+/// letter for a row of its own, or an earlier action already has it. The
+/// palette then lists the action under another letter, which the person
+/// who wrote the key must be told rather than find out.
 fn action_key_warnings(actions: &[ActionDef], dev_server: bool) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut taken = BTreeMap::<char, &str>::new();
@@ -2088,31 +2110,93 @@ fn default_settle(on: AutomationTrigger, environments: &EnvironmentsConfig) -> f
     }
 }
 
+/// `[paths]`: the repository, and where wt keeps its own files. `~` is
+/// expanded. `<cache root>` is the directory of `cache_db`.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawPaths {
+    /// Required. The repository's main clone.
     main_clone: String,
+    /// Required. Worktrees are created in it, as `<worktree_root>/<slug>`.
     worktree_root: String,
+    /// Logs of removals, with the application log in `app/`. Default:
+    /// `<cache root>/logs`.
     log_dir: Option<String>,
+    /// Locks for work on one worktree, and the limits on heavy work every wt
+    /// process using this directory shares. Default: `<cache root>/locks`.
     lock_dir: Option<String>,
+    /// Its directory is the cache root: registries, logs, locks and cached
+    /// board data, none of it the only copy of anything lasting. Default:
+    /// `~/.cache/wt/<repository id>/cache.sqlite`, or `~/.cache/wt/cache.sqlite`
+    /// when only the user configuration describes the repository.
     cache_db: Option<String>,
+    /// The database that holds statuses, sections and history. Repositories
+    /// share one file, each with its own part, so leave this unset. Default:
+    /// `~/.local/state/wt/wt.sqlite`, or `<cache root>/wt.sqlite` when only the
+    /// user configuration describes the repository.
     state_db: Option<String>,
+    /// The checkout the `.` session works in. Default: `~/.dotfiles`.
     dotfiles: Option<String>,
+    /// A checkout of wt's own source, for the `,` session. Unset: that session
+    /// is unavailable.
     wt_source: Option<String>,
 }
+/// `[harness]`: which coding agent wt runs, and how it treats idle sessions.
+/// Harnesses are `claude` and `opencode`. Settings about starting a session
+/// apply when wt starts it; a running one keeps what it started with.
+///
+/// "Idle" is what `C` closes on: no terminal attached, the turn finished, and
+/// nothing pending, queued or typed. While automations are paused wt closes,
+/// restarts and compacts nothing by itself.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct HarnessRaw {
+    /// The harness for a worktree that has used none; `claude` by default. The
+    /// choice made on the board (Shift+Tab) is stored and wins.
     primary: Option<String>,
+    /// Harnesses the board, menus and messages leave out. Not the primary, and
+    /// not all of them.
     hidden: Vec<String>,
+    /// The harness the `wt` session (`paths.wt_source`) always uses, whatever
+    /// the primary, a stored choice or a running session says. Not a hidden one.
     wt_session: Option<String>,
+    /// Argv that prints a Claude token (`claude setup-token`), so that the `wt`
+    /// session uses another account than the rest. Run without a shell or
+    /// stdin each time wt starts Claude there; it must print one line and exit
+    /// 0 within 10 seconds. When it fails, or Claude's settings hold a
+    /// credential that would win over the token, the session does not start:
+    /// wt never falls back to the normal login. Example: `["security",
+    /// "find-generic-password", "-s", "wt-claude-token", "-w"]`.
     wt_session_claude_token_command: Option<Vec<String>>,
+    /// Arguments added to `claude` in the `wt` session, one per entry, such as
+    /// `["--permission-mode", "acceptEdits"]`. Flags that name, resume or
+    /// print a session, and `--bare`, are refused.
     wt_session_claude_args: Vec<String>,
+    /// Start the `dotfiles` session's Claude with full permissions until a
+    /// person switches it off (`p` in its `>` menu). Off by default.
     dotfiles_session_full_permissions: bool,
+    /// Environment for every interactive `claude` wt starts, since it runs no
+    /// shell function or alias of yours; not for headless runs. Refused: names
+    /// that are not upper case, those wt sets, and those that choose an account
+    /// or provider.
     claude_env: BTreeMap<String, String>,
+    /// Close the session of a landed worktree once idle this long, such as
+    /// `65m`. One with an automation or wake coming is kept. Unset: never.
     close_idle_landed_after: Option<String>,
+    /// Restart an idle Claude Code session on the same conversation once a newer
+    /// Claude Code is installed, by its native installer only. Landed worktrees
+    /// are left alone, and a large conversation waits until Claude Code has
+    /// compacted it. Off by default.
     restart_idle_on_update: bool,
+    /// Ask Claude Code to compact a large conversation before an idle close ends
+    /// its session, while its prompt cache is warm, so that resuming it costs
+    /// less. On by default. Large is what Claude Code compacts from when idle:
+    /// 200K tokens, or `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`.
     compact_before_close: Option<bool>,
+    /// Ask the same of an idle session that stays open, 40 minutes after its
+    /// last reply; a terminal may be attached. Claude Code does this itself
+    /// after about 54 minutes, but not for a session that was resumed. On by
+    /// default.
     compact_idle: Option<bool>,
 }
 
@@ -2167,16 +2251,50 @@ const RESERVED_CLAUDE_FLAGS: &[&str] = &[
     "-p",
     "--bare",
 ];
+/// `[review_bot]`: the automated reviewer whose findings the board shows and
+/// `review_bot.unresolved` fires on. Without the section it is CodeRabbit.
+///
+/// A reviewer that posts through GitHub Actions shares its login with every
+/// workflow, so it is told apart by its comment:
+///
+/// ```toml
+/// [review_bot]
+/// name = "Codex"
+/// login = "github-actions"
+/// check_contexts = ["Codex code review"]
+/// unresolved_via = "checklist"
+/// summary_marker = "<!-- codex-review-summary -->"
+/// rerun_command = "/codex-review"
+/// ```
 #[derive(Deserialize)]
 #[serde(default)]
 struct RawReviewBot {
+    /// Its name on the board; `CodeRabbit` by default.
     name: String,
+    /// The login it comments with; a trailing `[bot]` is ignored. Required with
+    /// `checklist`, else `coderabbitai`.
     login: String,
+    /// Its check names, as `*` globs. They say whether it is running and whether
+    /// it reviewed the head, and are left out of the checks badge, so do not
+    /// list a check that is required to merge unless `gate` is set. Default:
+    /// `["CodeRabbit"]`, or none with `checklist`.
     check_contexts: Vec<String>,
+    /// Where its open findings are: `threads` (default), its unresolved review
+    /// threads, or `checklist`, the unticked boxes of its summary comment.
     unresolved_via: ReviewBotMode,
+    /// Required with `checklist`: text one of the first three lines of its
+    /// summary comment starts with. A list when it keeps several checklists:
+    /// the newest comment of each counts, and the counts add up.
     summary_marker: Option<toml::Value>,
+    /// The same for the comment that says a review started. Until a newer
+    /// summary, the review reads as pending.
     pending_marker: Option<String>,
+    /// The pull request comment that asks for another review. Adds a re-run
+    /// action to the `a` menu.
     rerun_command: Option<String>,
+    /// Its check is required to merge and fails while a finding is open. That
+    /// failure then counts as its review of the head, and a failure with no
+    /// finding open counts as a failed check. `threads` only.
     gate: bool,
 }
 impl Default for RawReviewBot {
@@ -2193,20 +2311,57 @@ impl Default for RawReviewBot {
         }
     }
 }
+/// `[issue_tracker]`: shows a worktree's issue, whose ID comes from its slug
+/// (`eng-12-fix` is `ENG-12`) or from `wt issue --id`. The section alone, with
+/// no key, shows the ID. An ID like `GH-12` is a GitHub issue of this
+/// repository and needs no setting.
+///
+/// ```toml
+/// [issue_tracker]
+/// url_template = "https://tracker.example.com/browse/{id}"
+/// read_command = ["tracker", "read", "{id}"]
+/// status_command = ["tracker", "statuses", "{ids}", "--json"]
+///
+/// [issue_tracker.status_styles]
+/// "In Review" = { icon = "review", color = "#2563EB" }
+/// ```
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawIssueTracker {
+    /// A status, exactly as the tracker writes it, to its icon and color. Others
+    /// get a hollow circle.
     status_styles: BTreeMap<String, IssueStatusStyle>,
+    /// Argv, run in the main clone about every 3 minutes with no shell. The
+    /// argument `{ids}` becomes one argument per issue. It prints
+    /// `{"issues": [{"id": "ENG-1", "status": "Open", "title": "Fix it"}]}`,
+    /// each issue once and no other field; `title` is optional and names a
+    /// worktree made from the ID alone. When it fails, the last statuses stay.
+    /// Exit 77 says its credential was refused. `[]` turns off a shared one.
     status_command: Option<Vec<String>>,
+    /// Argv that prints one issue in full for `wt issue --read` and the start
+    /// skill, with `{id}` in an argument. Run in the worktree with no shell,
+    /// for up to 5 minutes. `[]` turns off a shared one.
     read_command: Option<Vec<String>>,
+    /// The issue's address, with `{id}` for its ID. Without it there is no link.
     url_template: Option<String>,
+    /// Lower-case letters, such as `eng`: refuse to create a worktree led by an
+    /// issue ID of another tracker, GitHub's included (attach that one with
+    /// `--gh`).
     prefix: Option<String>,
 }
+/// `[skills]`: keeping the agent skills and instructions wt installs up to
+/// date. `wt skills` does the same on demand.
 #[derive(Deserialize)]
 #[serde(default)]
 struct SkillsSection {
+    /// Look for updates to them when a board starts. On by default.
     startup_check: bool,
+    /// Then update a copy that wt installed and nobody changed without asking.
+    /// On by default; off asks about each.
     auto_update: bool,
+    /// Whether wt's instructions block goes into `~/.claude/CLAUDE.md`: `auto`
+    /// (default) leaves it out when Claude Code's `agents` mod already loads
+    /// `~/.codex/AGENTS.md`, which has it; `write` and `skip` decide it.
     claude_instructions: crate::schema::ClaudeInstructions,
 }
 impl Default for SkillsSection {
@@ -2218,10 +2373,16 @@ impl Default for SkillsSection {
         }
     }
 }
+/// `[maintenance]`: the daily removal of wt's leftovers. `wt doctor --prune`
+/// does it on demand.
 #[derive(Deserialize)]
 #[serde(default)]
 struct MaintenanceSection {
+    /// Remove unused wt versions, old action runs and the files of worktrees
+    /// that are gone, once a day. On by default.
     enabled: bool,
+    /// Let the daily pass also drop the stored records of worktrees removed long
+    /// ago. On by default.
     state_records: bool,
 }
 impl Default for MaintenanceSection {
@@ -2232,10 +2393,18 @@ impl Default for MaintenanceSection {
         }
     }
 }
+/// `[service]`: the background process that keeps automations, watches and the
+/// webhook listener running with no board open. Boards start it when needed;
+/// `WT_SERVICE=off` runs one board without it.
 #[derive(Deserialize)]
 #[serde(default)]
 struct ServiceSection {
+    /// Stay up after the last board closes. On by default; off, it exits once
+    /// idle, unless a login unit (`wt service install`) runs it.
     keep_running: bool,
+    /// Hold off the machine's idle sleep while a timed wake (`wt wake 3h`) is
+    /// due within this long. A closed lid or a low battery still sleeps it.
+    /// Unset: never.
     keep_awake: Option<String>,
 }
 impl Default for ServiceSection {
@@ -2246,9 +2415,11 @@ impl Default for ServiceSection {
         }
     }
 }
+/// `[update]`: updates of wt itself. `wt update` works either way.
 #[derive(Deserialize)]
 #[serde(default)]
 struct StartupCheckSection {
+    /// Offer a newer release when a board starts. On by default.
     startup_check: bool,
 }
 impl Default for StartupCheckSection {
@@ -2258,47 +2429,166 @@ impl Default for StartupCheckSection {
         }
     }
 }
+/// `[manager]`: what wt asks the manager session unprompted.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ManagerSection {
+    /// Ask it to move each worktree made with `n` on the board from the Inbox
+    /// to the section it belongs in. Off by default. Those made any other way,
+    /// or already filed, are not asked about.
     organize_new: bool,
 }
+/// `[[actions]]`: an entry of the `a` menu, which an automation can also run.
+/// It either prompts a coding agent or runs a shell command. Without any entry
+/// wt offers "Rebase on base" and "Address PR review"; one entry of your own
+/// replaces both.
+///
+/// ```toml
+/// [[actions]]
+/// id = "deploy"
+/// name = "Deploy preview"
+/// shell = "pnpm deploy:preview --branch {{branch}}"
+/// requires = ["pr"]
+///
+/// [[actions]]
+/// id = "fix-ci"
+/// name = "Fix failing CI"
+/// prompt = "CI fails on #{{pr}}. Fix it and push. {{arg}}"
+/// target = "session"
+/// arg_prompt = "extra context"
+/// ```
+///
+/// Replaced in `prompt` and `shell`: `{{branch}}`, `{{slug}}`, `{{cwd}}` (the
+/// worktree), `{{base_branch}}` (what it merges into, also `{{base}}`),
+/// `{{pr}}` (its number), `{{issue_id}}`, `{{arg}}`, `{{today}}`, and
+/// `{{skill_prefix}}`, which makes `{{skill_prefix}}restack` invoke a skill in
+/// any harness. An unknown name is left as written.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawAction {
+    /// Required, unique. What an automation names in `run`.
     id: String,
+    /// Required. Its label in the menu.
     name: String,
+    /// Text for a coding agent. Exactly one of `prompt` and `shell`.
     prompt: Option<String>,
+    /// Command run through `$SHELL -lc` in the worktree.
     shell: Option<String>,
+    /// Who gets the prompt: `headless` (default), a one-off agent run; `session`,
+    /// the worktree's own session; `manager`, the manager session.
     target: Option<ActionTarget>,
+    /// What to read again when the run ends: `git`, `github`, `dev`, `issue`.
+    /// Default: `["git", "github"]` for a prompt, nothing for a shell command.
     affects: Option<Vec<EffectTag>>,
+    /// What the worktree must have, else the entry is greyed out: `pr`,
+    /// `pr.ready` (open, not a draft), `issue.tracker`.
     requires: Option<Vec<RequireTag>>,
+    /// Shell only: the tracker status the command should lead to, shown at once
+    /// as pending until the tracker confirms it. Needs `issue` in `affects`.
     issue_status: Option<String>,
+    /// Its letter or digit in the menu (`a-z`, `0-9`); chosen when unset. The
+    /// load warns about one the menu keeps for itself or another action has,
+    /// and the action then gets another.
     key: Option<String>,
+    /// Heading it is listed under.
     group: Option<String>,
+    /// Its effect is outside the repository, such as moving a ticket. A shell
+    /// action an automation runs after a merge then needs no checkout, so it
+    /// also runs for stacked, kept and removed worktrees. Off by default.
     external: Option<bool>,
+    /// Shell only: when an automation's run fails, run it again after 1, 5 and
+    /// 30 minutes. Set it only on a command that is safe to repeat after
+    /// failing part-way. Off by default.
     retry_on_failure: Option<bool>,
+    /// Ask for a value under this label before each run, offering recent ones.
+    /// It becomes `{{arg}}`.
     arg_prompt: Option<String>,
+    /// Regex that finds a label for that value in the run's output (its first
+    /// group, last matching line), shown beside it among the recent ones.
     label_extract: Option<String>,
 }
+/// `[[automations]]`: run an action when something happens to a worktree. None
+/// exist until written. `A` on the board pauses all of them.
+///
+/// ```toml
+/// [[automations]]
+/// id = "fix-ci"
+/// on = "pr.checks.failed"
+/// run = "fix-ci" # an [[actions]] id
+/// cooldown_minutes = 30
+///
+/// [[automations]]
+/// id = "restack"
+/// on = "stack.parent_merged"
+/// run = "builtin:restack"
+///
+/// [[automations]]
+/// id = "artifact-comments"
+/// on = "mcp.event"
+/// server = "chat" # an [mcp_servers] name
+/// event = "message.created"
+/// arguments = { channel_ids = ["ops"] }
+/// where = { kind = ["message", "reply"], "thread.pinned" = true }
+/// exclude = { sender_id = "bot" }
+/// run = "tell-manager" # a prompt action with target = "manager"
+/// ```
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawAutomation {
+    /// Required, unique. Rename it and what already fired may fire again.
     id: String,
+    /// Required. One of the names on `AutomationTrigger` in `schema.rs`, except
+    /// `watch.met`. A rule with a name this wt does not know is skipped with a
+    /// warning, so that an older wt can read a newer configuration.
     on: String,
+    /// Required. An `[[actions]]` id, or a builtin:
+    /// - `builtin:restack`: restack the stack; `stack.parent_merged` only.
+    /// - `builtin:clean`: remove the worktree when cleanup allows it.
+    /// - `builtin:notify`: a macOS notification.
+    /// - `builtin:close-issue`: close the attached GitHub issue; `wt.merged` only.
+    /// - `builtin:delete-branch`: delete the branch on origin; `wt.merged` only.
+    /// - `builtin:pr-verified-note`: write the evidence of a check into the pull
+    ///   request; `status.verification_recorded` only.
     run: String,
+    /// While the worktree is in use, `queue` (default) holds the run and `skip`
+    /// drops it.
     busy: AutomationBusyPolicy,
+    /// Least minutes between two runs of the rule for one worktree. Unset: no
+    /// limit.
     cooldown_minutes: Option<f64>,
+    /// `status.verification_overdue` only: days a check may stay open before the
+    /// reminders start; 2 by default. Set it to how often you deploy.
     after_days: Option<f64>,
+    /// How long the condition must hold, with the worktree unedited, before the
+    /// run: also your time to cancel it. Default: 0 for `wt.created`,
+    /// `mcp.event` and `status.*`; 10 for merges, `branch.advanced` and
+    /// `stage.deployed`; 120 for the rest. `status.verification_due` waits 600
+    /// because deploys lag merges, or 30 when both stages have a probe.
     settle_seconds: Option<f64>,
+    /// `branch.advanced` only, required there: the branch to watch, `base` or
+    /// one of `keep_fresh`, since wt moves no other forward.
     branch: Option<String>,
+    /// `stage.deployed` only, required there: `staging` or `production`, which
+    /// needs its `[environments]` probe.
     stage: Option<String>,
+    /// `mcp.event` only, required there: the `[mcp_servers]` name.
     server: Option<String>,
+    /// `mcp.event` only, required there: the server's name for the event.
     event: Option<String>,
+    /// `mcp.event` only: arguments of the subscription, as the server describes
+    /// them. Changing them subscribes anew, from now on.
     arguments: Option<toml::Table>,
+    /// `mcp.event` only: keep an event only when each of these fields of its
+    /// `data` equals the value, or one of a list. Values are strings, integers
+    /// or booleans, compared exactly; a nested field is a quoted dotted key. An
+    /// event without the field is dropped.
     #[serde(rename = "where")]
     require: Option<toml::Value>,
+    /// `mcp.event` only: drop an event when any of these fields equals the
+    /// value, or one of a list. A missing field never drops it.
     exclude: Option<toml::Value>,
+    /// `mcp.event` only: deliver just the events about links sessions were
+    /// given. Its keys are those of `McpFollow` in `schema.rs`.
     follow: Option<toml::Value>,
 }
 
@@ -2306,5 +2596,5 @@ struct RawAutomation {
 mod known_keys;
 
 #[cfg(test)]
-#[path = "docs_mirror.rs"]
-mod docs_mirror;
+#[path = "key_docs.rs"]
+mod key_docs;

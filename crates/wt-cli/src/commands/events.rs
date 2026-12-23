@@ -323,6 +323,14 @@ async fn hosting(context: &AppContext) -> String {
 }
 
 #[derive(Debug, Clone, Args)]
+#[command(after_help = "Setup:
+  1. Add [github.events] with a secret_file to the configuration.
+  2. Run wt events secret: it creates the secret and prints the webhook's
+     URL, content type and events.
+  3. Add that webhook to the repository on GitHub, with the secret. A tunnel
+     or reverse proxy must forward its HTTPS address to host and port.
+  4. Run wt events start.
+Without it wt refreshes GitHub on a timer.")]
 pub struct EventsArgs {
     #[command(subcommand)]
     pub command: Option<EventsCommand>,

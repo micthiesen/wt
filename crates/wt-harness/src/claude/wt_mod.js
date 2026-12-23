@@ -9,7 +9,7 @@
 // writes cur/<id>.result. A rename is atomic, so wt can withdraw an
 // unclaimed message by renaming it away, and exactly one side gets it.
 // ready is rewritten every few seconds so wt can tell the mod is running in
-// the live process. See docs/manager.md.
+// the live process. plugin.rs is wt's side of it.
 
 const PROTOCOL = 1
 // Tells wt this mod honours a message's steer flag; an older mod's ready

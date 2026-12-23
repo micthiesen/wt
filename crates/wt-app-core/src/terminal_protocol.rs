@@ -1,11 +1,12 @@
 //! The terminal protocol: a board process (the terminal) and the wt service
 //! (the engine with its controller and terminal hub) on one machine, over a
-//! Unix stream socket, as bounded NDJSON frames ([`encode`], [`read`]). See
-//! docs/architecture.md ("Terminal service").
+//! Unix stream socket, as bounded NDJSON frames ([`encode`], [`read`]).
 //!
 //! The terminal presents what it hears as the same `SourceHandle<Board>`
 //! and `wt_board::UiActions` an in-process board gets; the frames carry
-//! exactly what crosses those two.
+//! exactly what crosses those two. The cut is there, and not at the host
+//! service below the controller, so that every accept stamp and the reads
+//! that settle it come from one process on one clock.
 
 use std::sync::Arc;
 
@@ -229,7 +230,7 @@ pub enum Control {
         #[serde(default)]
         reason: String,
     },
-    /// Answered with [`ServerFrame::Status`].
+    /// Answered with [`ControlReply::Status`].
     Status,
 }
 

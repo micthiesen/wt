@@ -22,8 +22,8 @@ pub struct AutomationsArgs {
     #[command(subcommand)]
     pub command: Option<AutomationsCommand>,
     /// Print the engine's raw report: pid, paused, error, and queued runs
-    /// (rule, target, detail, waiting_for). Rules and triggers are configured
-    /// under `[[automations]]`; see docs/automations.md.
+    /// (rule, target, detail, waiting_for). Rules are configured under
+    /// `[[automations]]`.
     #[arg(long)]
     pub json: bool,
 }

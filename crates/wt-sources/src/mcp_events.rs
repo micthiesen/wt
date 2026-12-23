@@ -8,7 +8,8 @@
 //! instead of losing them, and either mode resumes from the cursor the other
 //! left. The automation engine fires
 //! from those pending events; dedupe is the ledger's fire key (rule and
-//! `eventId`), never the cursor.
+//! `eventId`), never the cursor. Webhook delivery is not used: a laptop has
+//! no address the server can reach.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

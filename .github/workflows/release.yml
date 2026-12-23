@@ -1,12 +1,13 @@
 # Publish the draft release `cargo xtask release` built, uploaded and
-# dispatched this run for. See docs/updates.md ("Releasing") and docs/ci.md.
+# dispatched this run for.
 #
 # The release machine built, probed and exercised the binaries; this run
 # checks the uploaded draft without running them (a Linux runner cannot)
 # and publishes it with the notes the release command drafted. Nothing here
-# waits on a macOS runner.
+# waits on a macOS runner, which can take 25 minutes to arrive or never does.
 name: Native release
 
+# Not on a tag push: the tag is pushed before its draft's assets are uploaded.
 on:
   workflow_dispatch:
 

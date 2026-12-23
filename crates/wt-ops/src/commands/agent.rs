@@ -56,7 +56,8 @@ pub enum AgentCommand {
         hold: Option<String>,
         /// Deliver into the agent's running turn, once the tool calls under
         /// way finish, instead of queueing behind it (Claude Code; OpenCode
-        /// queues it and says so). Interrupts nothing.
+        /// queues it and says so). Interrupts nothing. For feedback on the
+        /// work in progress; a new task belongs in the queue.
         #[arg(long)]
         steer: bool,
         /// The message, joined with spaces; omit to read it from stdin.

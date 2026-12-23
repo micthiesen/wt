@@ -304,9 +304,9 @@ pub async fn startup_check(
 /// Move what runs on after an install onto the installed build: its
 /// `wt service reconcile` restarts, in place, each wt service of
 /// this user that runs from this install on another build (its boards then
-/// re-exec onto the new build). The new build decides, so it can read services of any build over
-/// the control protocol. A failure or timeout leaves the update in place
-/// and only warns.
+/// re-exec onto the new build). The new build decides, so it can read services
+/// of any build over the control protocol. A failure or timeout leaves the
+/// update in place and only warns.
 pub async fn reconcile_after_install(paths: &InstallPaths, cancel: &CancellationToken) {
     // The installed build itself, not the launcher, so this command is not
     // what confirms the pending boot. A service it restarts in place does

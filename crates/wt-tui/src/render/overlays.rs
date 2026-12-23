@@ -44,7 +44,7 @@ const MAX_FRAME_WIDTH: u16 = 104;
 /// Below this terminal width modals take the full width.
 const NARROW_WIDTH: u16 = 80;
 /// Content width an action palette asks for, which places a ~98-cell frame
-/// on wide terminals like the TS palette.
+/// on wide terminals.
 const ACTION_PICKER_WIDTH: usize = 94;
 /// Widest the help keymap's key column grows; longer keys are cut.
 const HELP_KEY_MAX: usize = 22;
@@ -129,6 +129,8 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
 
 // ── Frame ───────────────────────────────────────────────────────────────
 
+/// A key and what it does. Keys are spelled out (`enter`, `esc`), because a
+/// terminal font may lack a symbol such as `⏎`.
 pub(super) type Hint = (String, String);
 
 pub(super) fn hint(key: impl Into<String>, label: impl Into<String>) -> Hint {
@@ -211,7 +213,7 @@ impl Modal {
         let hint_rows = hint_lines(&self.visible_hints(area), width.saturating_sub(4)).len();
         let chrome = 2 + Self::top_padding(area) as usize + hint_rows + usize::from(hint_rows > 0);
         // Keep the header, the pane borders, and the footer visible: the
-        // modal sits inside the panes like the TS dialogs, with a spare row
+        // modal sits inside the panes, with a spare row
         // above and below when the terminal has room.
         let max_height = if area.height >= 24 {
             area.height - 6
@@ -425,7 +427,7 @@ pub(super) fn search_line(
     let room = width.saturating_sub(1 + trailing.width());
     let style = theme::fg(theme::FG_BRIGHT);
     if search.typing {
-        // A drawn `▌` at the caret, like the TS prompt; it reserves one cell
+        // A drawn `▌` at the caret; it reserves one cell
         // so the caret never falls off the end.
         let (text, cursor) = search.editor.viewport(room.saturating_sub(1));
         let at = text
@@ -826,7 +828,7 @@ fn picker(
     );
 }
 
-/// The `l` picker: what is typed on top, then one list in quiet groups (the
+/// The `v` picker: what is typed on top, then one list in quiet groups (the
 /// Inbox, the sections on the board, recent ones) and, for a name it does
 /// not list, the row that makes it a new section.
 fn section_picker(frame: &mut Frame<'_>, area: Rect, picker: &PickerPrompt) {
@@ -2625,7 +2627,7 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             "action running",
             "palette",
         ),
-        glyph_item(badges::REMOTE_HOST, "hosted on an SSH remote", "remote"),
+        glyph_item(badges::REMOTE_HOST, "in another repository", "remote"),
     ]);
     let owing = |due: bool, overdue: bool, unreadable: bool| {
         let mut item = crate::OwedView::new(

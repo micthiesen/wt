@@ -2210,6 +2210,10 @@ impl Store {
     /// one state in one transaction. With `seen = Some((row, flag))`, the
     /// target is `!flag` and the write is refused unless `row`'s own flag still
     /// reads `flag`. Without it, the stack marker decides the flip.
+    ///
+    /// Both are kept because a stack's ID is its root branch: the marker covers
+    /// members added later, the flags those left when the root lands and the
+    /// ID changes.
     pub fn toggle_stack_automations_paused_seen(
         &mut self,
         stack_id: &str,
@@ -2252,7 +2256,8 @@ impl Store {
 
     /// Flip a removed worktree's pause flag, refusing a `seen` value that no
     /// longer matches inside the same transaction. `None` when the slug has
-    /// no removed record.
+    /// no removed record. A removed worktree can still have a fire to come: a
+    /// run that needs no checkout outlives it.
     pub fn toggle_removed_automations_paused_seen(
         &mut self,
         slug: &str,

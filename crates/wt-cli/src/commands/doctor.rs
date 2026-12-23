@@ -870,7 +870,7 @@ fn expected_wt_path(ctx: &AppContext) -> Option<std::path::PathBuf> {
 
 /// What to say of a `wt` on PATH that is not the installed launcher. One
 /// inside the install's own `versions` directory is the build a session was
-/// started with, pinned there by design (docs/updates.md): not a fault.
+/// started with, pinned there by design (`stale_build`): not a fault.
 fn path_wt_line(candidate: &Path, resolved: &Path, expected: &Path) -> String {
     let versions = expected
         .parent()

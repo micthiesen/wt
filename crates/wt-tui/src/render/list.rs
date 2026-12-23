@@ -46,7 +46,6 @@ const LABEL_GAP: &str = "  ";
 const REF_ARROW: &str = " → ";
 /// The deepest rail drawn; a pathological chain cannot eat the title.
 const MAX_RAIL: usize = 5;
-/// The ID's cells beyond the marker slot (see [`badges::prefix`]).
 /// Narrowest pane that draws the ID column; below it the title keeps
 /// the room, and the details pane still names the ID.
 pub(super) const NUMBER_MIN_WIDTH: usize = 36;

@@ -1,4 +1,9 @@
-//! Read-only Git repository and worktree inventory services.
+//! Git reads: the worktree inventory, status, and the proofs that work landed
+//! or was deployed. A read that failed proves nothing and never counts as one.
+//! The writes here are the origin fetch with the upkeep after it
+//! (fast-forwarding local bases, the main clone's install) and the refs that
+//! record deployed commits. Creating and removing worktrees belongs to
+//! `wt-lifecycle`, rewriting branches to `wt-stack`.
 
 mod backup;
 mod deployed;

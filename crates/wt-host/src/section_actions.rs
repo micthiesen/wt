@@ -527,8 +527,6 @@ fn shown_units(board: &wt_tui::Board, units: &[String]) -> Vec<wt_store::ShownUn
         .collect()
 }
 
-/// The rows a press moves together must be one stack as this host knows it:
-/// each is the unit's own row or stacked, however deep, on it.
 /// What a crossing's step says about how its stack meets the rows drawn
 /// in the section it enters (`wt_tui::stack_meeting` on the board the
 /// person saw) still holds of the stacks here: `onto` is a unit drawn
@@ -608,6 +606,8 @@ fn check_meeting(
     Ok(())
 }
 
+/// The rows a press moves together must be one stack as this host knows it:
+/// each is the unit's own row or stacked, however deep, on it.
 fn check_unit_rows(board: &wt_tui::Board, unit: &str, rows: &[String]) -> Result<()> {
     let parent = |key: &str| {
         board

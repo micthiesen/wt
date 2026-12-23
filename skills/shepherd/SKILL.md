@@ -37,7 +37,7 @@ sees, above all PRs that silently went conflicted.
 ## Automation before a loop
 
 A recurring action on a simple row condition belongs in wt's rule engine,
-`[[automations]]` (wt's docs/automations.md; `wt automations` shows what runs):
+`[[automations]]` (fields: wt's `crates/wt-config/src/load.rs`; `wt automations` shows what runs):
 it re-derives conditions every pass, keeps a once-only ledger, waits out a
 settle window, trips a per-rule circuit breaker, and paces dispatches. If the
 request is really a few row conditions, propose automations instead.

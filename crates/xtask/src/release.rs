@@ -1,4 +1,12 @@
 //! `cargo xtask release <version>`: cut a release on this Mac.
+//!
+//! Nothing here waits on a hosted macOS runner: they queue for 5 to 25 minutes
+//! a job, and GitHub cancels a job no runner picks up. Nothing withdraws a
+//! release after it is published either: a hosted check also fails on GitHub
+//! errors that say nothing about the assets.
+//!
+//! A pushed tag is never moved or deleted. A fault in the release commit is
+//! fixed on `main` and released as the next version.
 
 use std::{
     fmt,
@@ -627,7 +635,9 @@ pub fn run_release(root: &Path, options: &Options) -> Result<()> {
             short(&sha)
         ),
     );
-    // SOURCE_DATE_EPOCH reaches only the packaging step (docs/ci.md).
+    // SOURCE_DATE_EPOCH reaches only the packaging step. The `cc` crate reruns
+    // the ring and libsqlite3-sys build scripts when it changes, and it differs
+    // per commit, so here it would rebuild both and every crate above them.
     shown(
         root,
         "release build",

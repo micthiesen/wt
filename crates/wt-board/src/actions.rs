@@ -205,9 +205,9 @@ pub enum UiAction {
         #[serde(default)]
         seen: Option<Box<Seen<RemovalSeen>>>,
     },
-    /// Forget a failed removal whose checkout is already gone. Writes no
-    /// files or branches; the host refuses unless the record is still the
-    /// failed job the menu showed and the checkout is still absent.
+    /// Forget a failed removal whose checkout Git no longer lists. Deletes
+    /// its leftover directory only when empty, and no branch; the host
+    /// refuses unless the record is still the failed job the menu showed.
     DismissFailedRemoval {
         key: String,
         seen: Seen<FailedRemovalSeen>,
@@ -693,9 +693,9 @@ impl IdleKind {
     }
 }
 
-/// One session an idle-close confirmation showed. The selection carries the
-/// row key, conversation and tmux identity the host compares; `seen` is
-/// the state the confirmation counted it in.
+/// One session an idle close names. The selection carries the row key,
+/// conversation and tmux identity the host compares; `seen` is the state
+/// the board showed it in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdleSession {
     pub selection: SessionSelection,
@@ -932,6 +932,9 @@ pub struct UiReply {
     pub operation_id: Option<u64>,
     #[serde(skip)]
     pub ui_generation: Option<u64>,
+    /// The toast. A result is one sentence-case line in the past tense that
+    /// names what it acted on (`Moved B4 eng-12-fix to Fan`); empty when the
+    /// board already shows the success.
     pub message: String,
     pub failed: bool,
     /// The key had nothing to act on; the toast reads as a notice.

@@ -1,7 +1,7 @@
 //! The keys each configuration section reads, taken from the serde types it
 //! deserializes into. A key no section reads loads silently, so the loader
-//! reports each one as a config warning; docs/configuration.md is checked
-//! against the same keys (docs_mirror.rs).
+//! reports each one as a config warning. `key_docs.rs` checks that every type
+//! listed here documents its keys.
 
 use super::*;
 use serde::de::value::{Error, StrDeserializer};

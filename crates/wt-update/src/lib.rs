@@ -1,8 +1,10 @@
 //! Native update metadata, immutable release staging, and durable install state.
 //!
-//! The updater never writes into the source checkout. It accepts explicit
-//! install paths and release configuration so tests can use isolated roots and
-//! a local GitHub API fixture.
+//! The updater never writes into a source checkout, and its state lives under
+//! the install root, apart from repository configuration and the state
+//! database. A version is only activated after its checksum and probe pass. It
+//! accepts explicit install paths and release configuration so tests can use
+//! isolated roots and a local GitHub API fixture.
 
 mod artifact;
 mod channel;

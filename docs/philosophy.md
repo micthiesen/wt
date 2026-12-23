@@ -3,8 +3,7 @@
 A single agent in a plain harness can now plan, write code, open pull requests
 and run subagents. This page says how wt decides what to take on, what it adds
 on top of that, where its boundary with the harness is, and how to tell
-whether wt is still on the right side of it. [fleet.md](fleet.md) applies it to statuses and agency;
-[architecture.md](architecture.md) is how it is built.
+whether wt is still on the right side of it. [fleet.md](fleet.md) applies it to statuses and agency.
 
 ## How wt grows
 
@@ -38,7 +37,7 @@ the same change.
   of that state, not where it lives: read from wt, not from memory.
 - **It knows the pipeline.** "Owes a staging check once this deploys" or "wake
   one day after production" needs a tool that knows the project's stages,
-  deploy probes and release flow ([owed.md](owed.md)). A generic harness has
+  deploy probes and release flow. A generic harness has
   no way to say that.
 - **Real isolation.** Each worker is a full session with its own checkout and
   its own dev-server slot, and the human can attach to it and take over. A
@@ -60,8 +59,7 @@ cost nothing until they apply: errors that name the fix (a second-branch
 printed at the point of use (`wt status`, `wt owed`). The worker protocol
 (`skills/protocol.md`) loads only into the worktree sessions wt launches,
 through each harness's own launch-time instructions, and versions with the
-binary; the global instructions files carry a short pointer to it
-([skills.md](skills.md#the-worker-protocol)).
+binary; the global instructions files carry a short pointer to it.
 
 ## What wt is not
 
@@ -80,14 +78,14 @@ binary; the global instructions files carry a short pointer to it
 
 | mechanism | where | what would let wt drop it |
 |---|---|---|
-| message delivery and queueing | the mod inbox, inspector and terminal-typing routes, the per-session send lock ([manager.md](manager.md#how-a-message-reaches-a-session)) | a supported way to queue a message into a named running session and get a receipt |
+| message delivery and queueing | the mod inbox, inspector and terminal-typing routes, the per-session send lock | a supported way to queue a message into a named running session and get a receipt |
 | steering (`--steer`) | the mod only (`wt agent send --help`) | supported input into a running turn |
-| session lifecycle | tmux hosting, named conversation identities, cold starts, recycling stuck sessions, answering the resume-from-summary dialog, closing idle Landed sessions ([manager.md](manager.md#wt-owns-session-addressing-and-delivery)) | addressable background sessions with stable ids that resume without a dialog |
-| idle detection | reading session registries, tails and panes for busy, waiting and idle; the automation quiescence gate ([automations.md](automations.md)) | turn-state events the harness publishes |
+| session lifecycle | tmux hosting, named conversation identities, cold starts, recycling stuck sessions, answering the resume-from-summary dialog, closing idle Landed sessions | addressable background sessions with stable ids that resume without a dialog |
+| idle detection | reading session registries, tails and panes for busy, waiting and idle; the automation quiescence gate | turn-state events the harness publishes |
 | the Claude Code mod | embedded in the binary, loaded with `--plugin-dir`, checked by `wt claude selftest` | the three rows above |
-| restart onto updates | `[harness] restart_idle_on_update` ([configuration.md](configuration.md)) | harnesses that update in place between turns |
-| compacting before a close, and while idle | `[harness] compact_before_close` and `compact_idle`: wt asks Claude Code to run its own `/compact` and reads its hooks for the end; wt summarizes nothing itself ([tui.md](tui.md#compacting-before-a-close)). `compact_idle` exists because Claude Code's idle compaction left out 12 of 40 large idle sessions measured over six days | a harness that compacts a conversation as its session ends, or resumes a large one cheaply on its own |
-| skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block, the worker protocol given at launch ([skills.md](skills.md)) | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
+| restart onto updates | `[harness] restart_idle_on_update` | harnesses that update in place between turns |
+| compacting before a close, and while idle | `[harness] compact_before_close` and `compact_idle`: wt asks Claude Code to run its own `/compact` and reads its hooks for the end; wt summarizes nothing itself. `compact_idle` exists because Claude Code's idle compaction left out 12 of 40 large idle sessions measured over six days | a harness that compacts a conversation as its session ends, or resumes a large one cheaply on its own |
+| skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block, the worker protocol given at launch | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
 
 What stays wt's even then: which session belongs to which worktree, and the
 record of what was sent to it.
@@ -98,7 +96,7 @@ Human interventions per worktree should fall over time while the
 always-loaded protocol stays flat or shrinks. If the protocol keeps growing to
 stop agents misusing wt, wt is turning into a second harness.
 
-The worktree history ([worktree-history.md](worktree-history.md)) already
+The worktree history already
 records most interventions: a `message` with no `from` (a person sent it
 through wt), a `status` with no `by` (a person asserted it), a `status`
 whose `to` is `needs-human` (an agent escalated), and a `skill` with no
@@ -136,11 +134,11 @@ and keeps a ledger of what was changed and whether the pattern came back.
 3. Interventions per worktree over the last 30 days, as above, read with the
    `interventions` skill.
 4. Each row of the duplicates table: can every supported harness do it
-   natively now? If so, delete wt's copy and the docs and instructions that
+   natively now? If so, delete wt's copy and the comments and instructions that
    explain it in one change.
 5. Each rule in the worker protocol, the instructions block or a skill that
    exists to stop agents misusing wt: can the CLI refuse the misuse, or print
    the fix where it happens, instead? Move it there and delete the rule.
 6. Each feature and concept: is it still used, and worth what it costs to
-   learn? Remove one that has stopped earning its place, with its docs and
+   learn? Remove one that has stopped earning its place, with its comments and
    instructions, in one change.

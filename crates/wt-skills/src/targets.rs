@@ -25,6 +25,8 @@ impl AgentToolId {
     }
 }
 
+/// A rulesync pipeline that generates a tool's skills or instructions. Each
+/// run wipes its output, so wt writes to the source and runs `regen`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulesyncInfo {
     pub root: PathBuf,
@@ -174,12 +176,16 @@ impl TargetPath for InstructionsTarget {
     }
 }
 
+/// Whether a tool's config directory holds anything. An empty one is a mount
+/// point a dotfiles manager left behind, not a tool to install into.
 fn configured(path: &Path) -> bool {
     fs::read_dir(path)
         .ok()
         .and_then(|mut it| it.next())
         .is_some_and(|entry| entry.is_ok())
 }
+/// `path` with links followed, through its parent when it does not exist yet:
+/// a file a pipeline has still to generate must not pass for a native one.
 fn resolve(path: &Path) -> PathBuf {
     if let Ok(p) = fs::canonicalize(path) {
         return p;

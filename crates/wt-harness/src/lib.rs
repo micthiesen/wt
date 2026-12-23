@@ -2,6 +2,10 @@
 //!
 //! Paths and process execution are explicit so callers can isolate test homes,
 //! caches, and tmux servers. This crate does not read wt's global configuration.
+//!
+//! A message that may have reached a session is never sent again, by any
+//! route: a second copy repeats the action it asks for. Retry only on an
+//! outcome that says nothing was submitted; an `Err` does not say that.
 
 mod claude;
 pub mod close_marker;

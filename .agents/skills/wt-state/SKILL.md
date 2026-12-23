@@ -13,7 +13,7 @@ fix a problem: SQLite state is authoritative, and the rest is rebuilt by wt.
 Paths are per repository. `<repo-id>` is the main clone's path relative to
 home, lowercased with every non-alphanumeric run replaced by `-`
 (`~/Code/My.App` gives `code-my-app`). `[paths]` in the config can override
-each one (`docs/configuration.md`); a setup with no repository `.wt.toml` uses
+each one (`crates/wt-config/src/load.rs`); a setup with no repository `.wt.toml` uses
 `~/.cache/wt/` itself as the cache root.
 
     ROOT=~/.cache/wt/<repo-id>      # cache root; `ls -dt ~/.cache/wt/*/logs/app` finds live ones

@@ -1,8 +1,9 @@
 //! `wt service`: the engine (sources, controller, automations, maintenance)
 //! in a process of its own, serving boards over the terminal socket
 //! (`wt_host::terminal_server`). Unless run with `WT_SERVICE=off`, a
-//! board connects to it, starting it when nothing runs.
-//! See docs/architecture.md ("Terminal service").
+//! board connects to it, starting it when nothing runs. The decisions are
+//! in `wt_app_core::service_lifecycle`; the processes, locks and waits that
+//! carry them out are here.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -54,7 +55,9 @@ pub enum ServiceCommand {
     /// Start the service at login and restart it after a crash: a launchd
     /// agent running the stable launcher. Stops a service a board started,
     /// so one runs. With several repositories in the user config it
-    /// installs one for each, unless `--repo` names one.
+    /// installs one for each, unless `--repo` names one. Keep those
+    /// repositories out of Desktop, Documents, Downloads and iCloud Drive:
+    /// macOS asks again after each wt update before the service may read them.
     Install {
         /// Unload and reload the unit even when it is already current.
         #[arg(long)]
@@ -126,7 +129,8 @@ fn start_wait() -> Duration {
 const STOP_WAIT: Duration = Duration::from_secs(60);
 /// service.log keeps the spawned process's stdio, which is a few lines per
 /// start (tracing goes to the app log). Past this it is rotated once, at
-/// the next spawn, to service.log.1.
+/// the next spawn, to service.log.1. launchd appends to it under a login unit
+/// and nothing rotates it there.
 const LOG_LIMIT: u64 = 1024 * 1024;
 const LOCK_KEY: &str = "service";
 /// How long a restart in place may leave the lock free before the waiter
@@ -1176,8 +1180,8 @@ fn tmux_prestart(
 }
 
 /// A board's start with the service enabled: connect, starting the service
-/// when nothing holds its lock, and settle any skew. See the design in
-/// docs/architecture.md ("Terminal service").
+/// when nothing holds its lock, and settle any skew
+/// ([`service_lifecycle::decide`]).
 pub(crate) async fn start_board(
     options: &LoadOptions,
     config: &Config,

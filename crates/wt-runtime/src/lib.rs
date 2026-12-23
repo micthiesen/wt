@@ -1,6 +1,8 @@
 //! Supervised background work and the shared query layer: push-driven
 //! sources with provenance, a disposable per-source cache, confirmed-only
-//! inputs for safety decisions, and one optimistic-update engine.
+//! inputs for safety decisions, and one optimistic-update engine. It knows
+//! `wt_core::Domain` and nothing else of what the data means: what is read,
+//! how, and how often belongs to the crate that starts the source.
 
 mod cache;
 #[cfg(any(test, feature = "testing"))]

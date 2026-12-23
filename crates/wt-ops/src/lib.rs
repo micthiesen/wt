@@ -1,8 +1,9 @@
 //! Worktree and fleet operations that both the CLI and the host run: removal
 //! and its background worker, creation, fork bases, landing evidence,
 //! restacking, the GitHub events daemon, release updates, and the command
-//! implementations those reuse. Depends only
-//! on wt-app-core among the application crates (docs/architecture.md).
+//! implementations those reuse. The second application layer: of those crates
+//! it uses only wt-app-core, so an operation takes the facts it needs as
+//! arguments and never reads the board's sources.
 
 pub mod action_dispatch;
 pub mod automation_builtins;

@@ -317,6 +317,9 @@ enum Batch {
 /// costs more than the gap between events (a held key, a wheel flick, a
 /// loaded machine), and the cursor would trail the keyboard. Never waits
 /// for an event. Returns how the batch ended and how many events it applied.
+///
+/// So a handler may run several times between frames: a position the last
+/// frame computed can be out of date by the time it is read.
 async fn apply_waiting_input<S>(
     first: Event,
     replay: &mut VecDeque<Event>,

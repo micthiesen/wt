@@ -1,3 +1,18 @@
+//! Finding a repository's `.wt.toml`, merging it, and naming the repository.
+//!
+//! The file is `$WT_REPO_CONFIG`, which wt sets for the processes it starts,
+//! else the nearest `.wt.toml` from the current directory upward, else, in a
+//! linked worktree, the one in the main clone, where it may be ignored by Git.
+//! When merged over the user configuration, tables merge key by key, and any
+//! other value replaces the earlier one whole: a repository's `[[actions]]`
+//! list drops the user's.
+//!
+//! The repository id names the cache directory, the tmux socket and the part
+//! of the state database. It comes from the path of the main clone (or of a
+//! `.wt.toml` outside `worktree_root`), never from the nearest `.wt.toml`:
+//! each worktree has a copy of that file, and an id taken from it would give
+//! one repository several states, blind to each other.
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

@@ -1,5 +1,5 @@
 //! The host's side of the action palettes. The board lists the entries
-//! (`wt_tui` builds every palette from it); a commit is checked here against
+//! (`wt_board::menus::palette` builds them); a commit is checked here against
 //! this host's own state before anything is dispatched.
 use anyhow::{Result, bail};
 use wt_config::ActionDef;

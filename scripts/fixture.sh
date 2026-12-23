@@ -26,8 +26,8 @@
 # with `wt service stop` before deleting anything.
 #
 # Everything lives under $TMPDIR/wt-fixture (override: WT_FIXTURE_ROOT).
-# It is sealed the way docs/configuration.md describes — own config, own
-# cache root, own WT_TMUX_SOCKET — so it shares NOTHING with the live
+# It is sealed — own config, own cache root, own WT_TMUX_SOCKET — so it
+# shares NOTHING with the live
 # instance and the probe harness's read-only rules don't apply: destroy
 # rows, confirm prompts, exercise anything.
 #
@@ -42,8 +42,8 @@
 # real without touching a project's dev command.
 #
 # Known gaps (things a local fixture can't fabricate): PR / check /
-# merge-queue badges need GitHub, fold state is TUI-only (press Tab on a
-# section header), and a stale work status needs a stale timestamp.
+# merge-queue badges need GitHub (wt-tui's dense_dump.rs renders them),
+# fold state is TUI-only (press Tab on a section header), and a stale work status needs a stale timestamp.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

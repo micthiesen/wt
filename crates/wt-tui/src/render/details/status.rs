@@ -137,6 +137,8 @@ fn status_header(row: &BoardRow) -> Option<(Vec<Spans>, ratatui::style::Color)> 
         header.extend(stamp);
         return Some((header, color));
     }
+    // In the risk's colour, not the state's: a high-risk `ready` must not
+    // read as all green.
     if let Some(risk) = record.and_then(|record| record.risk) {
         header.push(badges::risk_token(risk));
     }

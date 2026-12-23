@@ -1,8 +1,9 @@
 //! The host: the controller that schedules UI requests onto lanes, the host
-//! service and dispatch that execute them, action palettes, and the terminal
-//! palette loop. Depends on
-//! wt-app-core, wt-ops and wt-sources among the application crates
-//! (docs/architecture.md).
+//! service and dispatch that execute them, action palettes, the terminal
+//! palette loop, and the hub, server and client that connect boards to the
+//! controller. A write checks what its menu showed against current state here,
+//! before anything is written. The fourth application layer: it uses
+//! wt-app-core, wt-ops and wt-sources, never wt-cli.
 
 pub mod action_palette;
 pub mod attach_client;

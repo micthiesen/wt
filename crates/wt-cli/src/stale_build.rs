@@ -1,6 +1,7 @@
-//! A session keeps the wt build that started it (docs/updates.md), so a fix
-//! in a newer install never reaches a running agent on its own. This tells
-//! that agent, once an hour, where the installed version is.
+//! A session keeps the wt build that started it: its `PATH` names that
+//! version's own `bin` directory, not the launcher. So a fix in a newer install
+//! never reaches a running agent on its own. This tells that agent, once an
+//! hour, where the installed version is.
 
 use std::{
     ffi::OsString,

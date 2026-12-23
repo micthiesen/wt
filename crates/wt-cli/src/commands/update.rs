@@ -25,7 +25,7 @@ pub struct UpdateArgs {
     /// Explicitly select a GitHub release tag, including a withdrawn one.
     #[arg(long)]
     pub release: Option<String>,
-    /// Legacy source-updater option; native releases always require CI metadata.
+    /// Retired and always refused: updates come only from published releases.
     #[arg(long)]
     pub head: bool,
 }

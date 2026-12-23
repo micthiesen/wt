@@ -1,7 +1,8 @@
 //! The board model and the action protocol: the snapshot the engine prepares
 //! for a board, the requests a board sends its host and their witnesses, and
-//! the menus and optimistic changes built from the board alone. Data only;
-//! drawing it is `wt-tui`'s.
+//! the menus and optimistic changes built from the board alone. Data only, no
+//! I/O and no Ratatui or Crossterm: the crates that prepare the board use
+//! this one and never `wt-tui`, which draws it.
 
 pub mod actions;
 pub mod board;

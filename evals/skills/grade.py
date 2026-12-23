@@ -1,10 +1,18 @@
-"""Programmatic grading for the start/babysit skill eval.
+"""Programmatic grading for the skill eval (run.py).
 
 Inputs per trial: calls.jsonl (every wt/gh/git/guide-publish invocation the agent
 made, in order, with exit codes and the fleet row current at the time),
 transcript.jsonl (stream-json events stamped with receive time), state.json and
 the trial's repositories. Each scenario names its checks; "gate" checks decide
 pass/fail, "info" checks are reported only.
+
+Raise VERSION when a check changes what it accepts, and compare runs only at the
+same version. Before blaming the skill text for a failure, check the fake: a `wt
+mark --problem` among the calls usually means an answer the real wt would not give,
+such as a read that does not show the write before it.
+
+Not covered: whether an agent picks a skill up unprompted (it is always loaded
+explicitly) and whether it read prompt.txt (the skill inlines it).
 """
 import json
 import os

@@ -18,7 +18,8 @@ pub struct RemoveArgs {
     pub yes: bool,
     /// Discard work that would otherwise block removal: uncommitted or
     /// unpushed work, a stopped rebase/merge/cherry-pick, or an outstanding
-    /// post-merge verification.
+    /// post-merge verification. Also removes past a failing dev-server
+    /// `stop_command`, leaving behind what that would have cleaned up.
     #[arg(long)]
     pub force: bool,
     /// Delete the branch; already the default, so this changes nothing.

@@ -1,3 +1,15 @@
+//! `cargo xtask deps-check`: which crate may depend on which, and where the
+//! release version and build identity may be compiled in.
+//!
+//! Only `wt-app` carries the release version; every other crate stays at
+//! `0.0.0`. Cargo hashes a crate's version into its identity, so a version all
+//! crates inherited would recompile all of them for every release.
+//!
+//! The application is split into `wt-app-core`, `wt-ops`, `wt-sources`,
+//! `wt-host` and `wt-cli` for the same reason: an edit to a CLI command
+//! rebuilds in 3.8 s, against 21 s when they were one crate. The price is a
+//! release binary about 27% larger, from per-crate copies of generic code.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -161,8 +173,8 @@ pub fn check(root: &Path) -> Result<()> {
 }
 
 /// What only the `wt-app` shim may read at compile time: a library crate
-/// that does rebuilds, with everything above it, for every release or commit
-/// (docs/ci.md, "Versions").
+/// that does rebuilds, with everything above it, for every release or commit,
+/// and its own `CARGO_PKG_VERSION` is `0.0.0`.
 const IDENTITY: &[&str] = &["CARGO_PKG_VERSION", "WT_BUILD_ID", "WT_TARGET"];
 
 /// Compile-time reads of the build identity outside `wt-app`, one line each.

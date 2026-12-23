@@ -1,4 +1,4 @@
-//! The pane for the Landed section: rows grouped by how they landed.
+//! The pane for the Landed section: rows grouped by what they still need.
 
 use super::*;
 

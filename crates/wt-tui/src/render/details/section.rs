@@ -3,7 +3,7 @@
 use super::*;
 
 /// A section header's pane is a roll call: the counts of its rows, one line
-/// per row (its marker, its title and the one status the section is about),
+/// per row (its marker, its title, its risk once ready and its badges),
 /// and the keys. `height` is the pane's content height; when it is short
 /// the pane gives up, in order, the facts line, its blank lines and the
 /// counts before it shows no row, and rows past what fits fold into a

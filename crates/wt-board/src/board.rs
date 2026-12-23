@@ -1463,6 +1463,8 @@ pub struct BoardRow {
     pub path: String,
     pub badge: String,
     pub details: Vec<String>,
+    /// `Space` stops here. Wider than the work status: each source adds its
+    /// own reason (failing checks, review threads, a failed action, a prompt).
     pub needs_attention: bool,
     #[serde(default)]
     pub work_rank: u8,

@@ -1,7 +1,14 @@
 //! Starting the wt service at login: a per-repository launchd agent that
 //! runs the stable launcher with `service run --manager launchd`, and the
-//! launchd operations the service lifecycle uses once one is installed. See docs/architecture.md
-//! ("Terminal service").
+//! launchd operations the service lifecycle uses once one is installed. From
+//! then on only launchd starts the service: one a board spawned would hold
+//! the lock launchd's needs.
+//!
+//! macOS's privacy controls (TCC) hold a service launchd starts responsible
+//! for itself: access to Desktop, Documents, Downloads or iCloud Drive and
+//! control of a browser are granted to the wt binary, not the terminal.
+//! Releases are only ad-hoc signed, which macOS identifies by hash, so a grant
+//! does not survive an update.
 
 use std::collections::BTreeMap;
 use std::future::Future;

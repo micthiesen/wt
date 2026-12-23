@@ -4,7 +4,7 @@
 //! service manager starts gets the manager's minimal environment (on macOS
 //! PATH=/usr/bin:/bin:/usr/sbin:/sbin and no shell exports), so before its
 //! runtime or any thread starts it reads the user's login-shell environment
-//! once and adopts it. See docs/architecture.md ("Terminal service").
+//! once and adopts it.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read as _;

@@ -101,7 +101,7 @@ pub(super) fn menu(board: &Board, key: &str) -> Menu {
 }
 
 /// A failed record whose checkout left Git inventory has nothing to retry.
-/// Dismissal forgets only that record; files and branches stay as they are.
+/// Dismissal forgets the record and deletes its directory only when empty.
 fn dismiss(row: &crate::BoardRow, removal: &crate::RemovalView, error: &str, key: &str) -> Menu {
     let mut lines = vec![
         format!("Branch {}", row.branch),

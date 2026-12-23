@@ -688,7 +688,7 @@ fn checkout_holds(row: &BoardRow, landing_required: bool) -> Vec<Hold<'_>> {
         _ => holds.push(Hold::ChangesLoading),
     }
     if landing_required {
-        // Removal refuses it (`docs/owed.md`, "What holds cleanup"), so
+        // Removal refuses a branch whose other pull request is unsettled, so
         // offering it would send a confirmation the host turns down; the
         // remove menu leaves it to the host, which returns it as a hazard
         // for review. Unpushed commits are not held here: the board's count

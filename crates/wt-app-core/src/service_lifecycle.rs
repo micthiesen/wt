@@ -3,8 +3,7 @@
 //! reached (skew), how a board that lost the service gets it back
 //! (reconnect), and when an idle service leaves. The processes, sockets and
 //! timers that act on them live in `wt_host::terminal_client` and
-//! `wt_cli::commands::service`. See docs/architecture.md ("Terminal
-//! service").
+//! `wt_cli::commands::service`.
 
 use std::time::Duration;
 

@@ -5,6 +5,9 @@ use wt_platform::process::ProcessOutput;
 
 use crate::types::PrChecks;
 
+/// Branches one batched query asks about. GitHub charges a GraphQL point per
+/// hundred connections read, counting one per parent node, so a connection
+/// inside a list multiplies the cost. This many branches round to one point.
 pub const CHUNK_SIZE: usize = 8;
 const CHECK_FAIL_CONCLUSIONS: &[&str] = &[
     "FAILURE",

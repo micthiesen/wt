@@ -642,6 +642,8 @@ impl Model {
                     }
                     _ => None,
                 };
+                // A palette's letters win over the movement keys: `g` is its
+                // continue row, not the top of the list.
                 let action_chord = matches!(picker.action, PickerAction::Actions { .. })
                     && picker
                         .options
@@ -946,7 +948,8 @@ impl Model {
     /// the commit the palette prepared for it, sent unchanged so it carries
     /// what the palette showed. `cursor` is the highlighted option's value:
     /// close and kill act on a highlighted other session, else on the slot.
-    /// Returns the result and whether the palette stays open.
+    /// Returns the result and whether the palette stays open. No op asks for
+    /// confirmation, kill included: the conversation stays and can be resumed.
     pub(super) fn session_op(
         &mut self,
         ops: &crate::actions::SessionOps,
@@ -1023,7 +1026,7 @@ pub(super) fn clear_verification_for(state: &str) -> Option<String> {
     matches!(state, "verified" | "dropped").then(String::new)
 }
 
-/// Shared overlay scroll keymap (TS `scrollbox.tsx:173-210`): j/k, arrows,
+/// Shared overlay scroll keymap: j/k, arrows,
 /// Ctrl+J/K/E/Y step three lines; PgUp/PgDn and Ctrl+U/D move half a page;
 /// g/G and Home/End jump to the edges.
 pub(crate) fn overlay_scroll(

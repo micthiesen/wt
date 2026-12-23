@@ -1,7 +1,9 @@
 //! Everything that feeds the board: the host-local source graph (`sources::start`),
 //! its leaves (Git, GitHub, sessions, actions, issues, history, activity) and
-//! the derived stages that prepare rows, details and layout. Depends on
-//! wt-app-core and wt-ops among the application crates (docs/architecture.md).
+//! the derived stages that prepare rows, details and layout. GitHub,
+//! the tracker and tmux are each read for all rows at once; drawing a row
+//! never causes a read. The third application layer: of those crates it uses
+//! wt-app-core and wt-ops, never wt-host.
 
 pub mod action_source;
 pub mod activity_source;

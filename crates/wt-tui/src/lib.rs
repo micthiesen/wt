@@ -1,5 +1,8 @@
-//! Event-driven terminal presentation. All repository and service work lives
-//! outside this crate; the input owner receives only prepared snapshots.
+//! Event-driven terminal presentation of `wt-board`'s model: cursor, panes,
+//! modals and keys, and drawing them. The input loop receives prepared
+//! snapshots and sends typed requests; repository, service and process work
+//! lives outside this crate, sessions included (`SessionRunner`). It
+//! re-exports the `wt-board` items its callers use.
 
 mod badges;
 #[cfg(test)]

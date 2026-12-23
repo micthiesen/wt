@@ -971,7 +971,7 @@ pub fn check_standing(
 /// The landing a caller passes is the worktree's current branch's, which
 /// has no say in it. One left before it came due still waits on the current
 /// landing, until asserting other steps turns it into a wake for its own
-/// pull request (docs/owed.md).
+/// pull request.
 fn earlier_work_reached(check: &Check) -> bool {
     check.left_for().is_some() && check.due_since_ms.is_some()
 }

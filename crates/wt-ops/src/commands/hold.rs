@@ -328,6 +328,8 @@ fn set_hold(store: &mut HoldStore, mut hold: Hold) -> Result<Hold> {
                 );
             }
         }
+        // The latest event is kept after it ends, so a set that was delayed
+        // behind a release or an expiry cannot bring the old hold back.
         if start <= previous_at {
             bail!(
                 "eventAt must be newer than the latest event for {}",

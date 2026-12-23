@@ -1,4 +1,6 @@
-//! Stable, config-free launcher policy for immutable native installations.
+//! Stable launcher policy for immutable native installations: which installed
+//! build runs, and the return to the last good one when a new build fails its
+//! probe. It reads no configuration, so a broken one cannot stop a rollback.
 //!
 //! The launcher probes a build before giving it user arguments. Once the
 //! application receives those arguments, its exit status is returned as-is;

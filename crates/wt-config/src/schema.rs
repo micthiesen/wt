@@ -1,9 +1,34 @@
+//! The types the TOML configuration is read into. Their doc comments, with
+//! those on the types at the end of `load.rs`, are wt's configuration
+//! reference: each type names the section it reads, and each field is a key
+//! of that section (or the key its `serde(rename)` gives). `known_keys.rs`
+//! lists every section with its type. A type here that only holds a resolved
+//! section, such as `HarnessConfig` or `ActionDef`, is not in that list: the
+//! keys of its section are described in `load.rs`.
+//!
+//! Three keys are required. Everything else has a default, or is an
+//! integration that stays off until its section or key is present:
+//!
+//! ```toml
+//! [paths]
+//! main_clone = "~/Code/app"
+//! worktree_root = "~/Code/app-wt"
+//!
+//! [branch]
+//! prefix = "yourname"
+//! ```
+//!
+//! A command given as a list is an argv, run without a shell. One given as a
+//! string runs through a login shell. A duration is a whole number and a unit
+//! (`30s`, `90m`, `2h`, `1d`), more than zero and at most a year.
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub use wt_core::HarnessId;
 
+/// The `icon` of a tracker status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IssueStatusIcon {
@@ -16,10 +41,14 @@ pub enum IssueStatusIcon {
     Blocked,
 }
 
+/// One entry of `[issue_tracker.status_styles]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssueStatusStyle {
+    /// `circle`, `backlog`, `progress`, `review`, `completed`, `cancelled` or
+    /// `blocked`.
     pub icon: IssueStatusIcon,
+    /// `#RRGGBB`.
     pub color: String,
 }
 
@@ -33,16 +62,66 @@ pub struct IssueTrackerConfig {
     pub prefix: Option<String>,
 }
 
+/// `[dev_server]`: one supervised dev server per worktree, run from the `a`
+/// menu or `wt dev`. It lives in a tmux session, so it survives a wt restart,
+/// is restarted when it crashes, and is stopped when the worktree is removed.
+///
+/// `stop_command`, `reset_command` and `health_command` run through
+/// `$SHELL -lc` in the worktree with `{{path}}`, `{{slug}}` and `{{port}}`
+/// replaced (`{{port}}` is empty when the worktree has no port yet). The first
+/// two exist because ending a process does not end what it started elsewhere,
+/// such as the containers of a database stack:
+///
+/// ```toml
+/// [dev_server]
+/// command = "pnpm run dev --port {{port}} --strictPort"
+/// max_concurrent = 4
+/// health_command = "scripts/check-migrations.sh"
+/// # Keeps the volumes, so the next start is fast.
+/// stop_command = """
+/// docker ps -aq --filter label=project={{slug}} | xargs -r docker rm -f
+/// docker network ls -q --filter label=project={{slug}} | xargs -r docker network rm
+/// """
+/// reset_command = """
+/// docker volume ls -q --filter label=project={{slug}} | xargs -r docker volume rm
+/// """
+/// ```
+///
+/// Match such resources by a label the tool sets, not by name: Docker's
+/// `name=` filter also matches every longer name that contains the slug, and
+/// tools truncate long names. Prefer the tool's own stop command where it has
+/// one, since it may keep state about what is running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DevServerConfig {
+    /// Required. Run through `$SHELL -lc` in the worktree. `{{port}}` is the
+    /// worktree's port, also exported as `$PORT`; make the server fail rather
+    /// than pick another one (`--strictPort`), or the recorded URL is wrong.
+    /// `wt dev start -- <args>` go at `{{args}}`, else at the end. With pnpm
+    /// leave out the `--` before the flags: it would reach the script.
     pub command: String,
+    /// First port wt gives out; 8100 by default.
     pub port_base: u16,
+    /// How many ports wt gives out from `port_base`; 100 by default. A worktree
+    /// keeps its port until it is removed.
     pub port_range: u32,
+    /// The address shown, opened and copied for a worktree;
+    /// `http://localhost:{{port}}/` by default.
     pub url: String,
+    /// The most dev servers running at once across all worktrees; unset is no
+    /// limit. A start past it exits 75, or queues with `wt dev start --wait`.
+    /// A crashed server can hold its slot until it is cleaned up.
     pub max_concurrent: Option<u32>,
+    /// Run after the server's session ended: on `wt dev stop` and on removal,
+    /// but not on a restart. Its failure refuses the removal unless forced.
     pub stop_command: Option<String>,
+    /// Run by `wt dev reset` between stop and start, to delete the state
+    /// `stop_command` keeps. Skipped when `stop_command` failed.
     pub reset_command: Option<String>,
+    /// Exit 0 means the environment is usable; otherwise its first line of
+    /// output says why not. Run only by `wt dev status` and, until it passes,
+    /// `wt dev start --wait`, because a start alone proves only that the
+    /// command was launched. Stopped after 60 seconds.
     pub health_command: Option<String>,
 }
 
@@ -61,11 +140,14 @@ impl Default for DevServerConfig {
     }
 }
 
+/// Where a review bot leaves its open findings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReviewBotMode {
+    /// In review threads: each unresolved thread `login` opened is one.
     #[default]
     Threads,
+    /// In a comment with a `- [ ]` list: each unticked box is one.
     Checklist,
 }
 
@@ -100,13 +182,25 @@ impl Default for ReviewBotConfig {
     }
 }
 
+/// `[github.events]`: receive GitHub webhooks, so pull request and check
+/// changes show at once instead of at the next poll. Without the table wt only
+/// polls. `wt events` sets it up.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GithubEventsConfig {
+    /// Port the listener binds; 8765 by default.
     pub port: u16,
+    /// Address the listener binds; `127.0.0.1` by default. Change it only when a
+    /// proxy on another machine must reach it: the secret is then the only
+    /// protection.
     pub host: String,
+    /// The webhook's HMAC secret, inline. Wins over `secret_file`, which is
+    /// preferred. One of the two is needed.
     pub secret: Option<String>,
+    /// File holding the secret (`~` is expanded); `wt events secret` makes one.
     pub secret_file: Option<String>,
+    /// Milliseconds between the polls that still run in case a delivery is
+    /// lost; 600000 (10 minutes) by default.
     pub backstop_poll_ms: f64,
 }
 
@@ -122,18 +216,29 @@ impl Default for GithubEventsConfig {
     }
 }
 
+/// `[github]`: how pull requests are read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GithubConfig {
-    /// Off unless the repository uses human code review.
+    /// Show human reviews and fire `review.changes_requested`. Off unless the
+    /// repository uses human code review; `[review_bot]` is separate.
     pub reviewers: bool,
+    /// Check names left out of the checks badge: `*` globs, matched without
+    /// case. The review bot's own `check_contexts` are always left out.
     pub ignored_checks: Vec<String>,
+    /// `[github.events]`; absent means polling only.
     pub events: Option<GithubEventsConfig>,
 }
 
+/// `[diff]`: what F11 opens.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiffConfig {
+    /// Run through `/bin/sh -lc` in the worktree. `{{base}}` is the branch it
+    /// merges into (`origin/<trunk>`, or the parent of a stacked worktree),
+    /// shell-quoted. Default: `revdiff` from the merge base. A command that
+    /// diffs against `{{base}}` itself shows commits the base gained since the
+    /// fork as reversals.
     pub command: String,
 }
 
@@ -147,46 +252,69 @@ impl Default for DiffConfig {
     }
 }
 
+/// `[editor]`: what `o`, `wt open` and `wt new --open` launch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorConfig {
+    /// Run through `$SHELL -lc`, such as `code -n`. `{{path}}` is the checkout,
+    /// shell-quoted; it is appended when not named. Unset: `zed -n`.
     pub command: Option<String>,
 }
 
-/// Change guides: a short published walkthrough of a worktree's change that
-/// its agent records with `wt guide <url>`. Off by default.
+/// `[guides]`: change guides, a short published walkthrough of a worktree's
+/// change that its agent records with `wt guide <url>`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuidesConfig {
+    /// Let `wt guide` record guides, link them on the board (`z` opens one) and
+    /// have the bundled skills ask agents for them. Off by default. How and
+    /// where to publish belongs in your own agent instructions.
     pub enabled: bool,
 }
 
+/// What wt reads again once an action has run (`affects`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EffectTag {
     Git,
     Github,
+    /// The worktree's dev server.
     Dev,
+    /// The tracker's statuses.
     Issue,
 }
 
+/// What a worktree must have for an action to be offered (`requires`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RequireTag {
+    /// A pull request, in any state.
     Pr,
+    /// An open pull request that is not a draft.
     #[serde(rename = "pr.ready")]
     PrReady,
+    /// A tracker issue: not a GitHub one, and with `[issue_tracker] prefix`
+    /// when that is set.
     #[serde(rename = "issue.tracker")]
     IssueTracker,
 }
 
+/// Who receives a prompt action (`target`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionTarget {
+    /// A one-off run of the primary harness (`claude -p`, `opencode run`),
+    /// tracked to its end.
     #[default]
     Headless,
+    /// The worktree's own session, started when needed. wt does not learn when
+    /// it is done, so `affects` refreshes nothing.
     Session,
+    /// The manager session, with the worktree named. Also listed in the `M`
+    /// menu. Like `session`, not tracked.
     Manager,
+    /// For wt's own `wt` and `dotfiles` menus; a configured action with it is
+    /// listed nowhere.
     Slot,
 }
 
@@ -243,60 +371,95 @@ impl Default for ActionDef {
     }
 }
 
+/// When an automation fires (`on`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AutomationTrigger {
+    /// The open pull request's checks fail; once per head commit, as the
+    /// two review triggers and `pr.conflict` are.
     #[serde(rename = "pr.checks.failed")]
     PrChecksFailed,
+    /// The `[review_bot]` has findings open on the pull request.
     #[serde(rename = "review_bot.unresolved")]
     ReviewBotUnresolved,
+    /// A person's review requests changes. Needs `[github] reviewers`.
     #[serde(rename = "review.changes_requested")]
     ReviewChangesRequested,
+    /// GitHub says the pull request conflicts with its base.
     #[serde(rename = "pr.conflict")]
     PrConflict,
     /// A merge wt armed is no longer armed and the pull request is still
-    /// open.
+    /// open. Once per arming; a `--blocked-on` gate holds it back.
     #[serde(rename = "pr.merge_dropped")]
     PrMergeDropped,
+    /// The branch landed and nothing holds its cleanup. For a worktree in a
+    /// stack only runs that need no checkout fire: `builtin:close-issue`,
+    /// `builtin:delete-branch` and an `external` shell action.
     #[serde(rename = "wt.merged")]
     WtMerged,
+    /// A worktree was created, once each.
     #[serde(rename = "wt.created")]
     WtCreated,
+    /// A stack has a landed member with open ones on it. One fire per stack.
     #[serde(rename = "stack.parent_merged")]
     StackParentMerged,
+    /// The worktree's status is that state. Once per assertion, and never a
+    /// prompt to the session that asserted it.
     #[serde(rename = "status.working")]
     StatusWorking,
+    /// As `status.working`.
     #[serde(rename = "status.needs_human")]
     StatusNeedsHuman,
+    /// As `status.working`.
     #[serde(rename = "status.needs_testing")]
     StatusNeedsTesting,
+    /// As `status.working`, held back while the status has a `--blocked-on`
+    /// gate.
     #[serde(rename = "status.ready")]
     StatusReady,
+    /// As `status.working`.
     #[serde(rename = "status.verified")]
     StatusVerified,
+    /// An owed `--verify-in-*` check can be done: the change is in its
+    /// stage. Once per check, not per assertion of the status. A rule that
+    /// prompts the worktree's own session replaces wt's own wake for it.
     #[serde(rename = "status.verification_due")]
     StatusVerificationDue,
+    /// A check has been due for longer than `after_days`. Fires every day
+    /// until the check is closed.
     #[serde(rename = "status.verification_overdue")]
     StatusVerificationOverdue,
-    /// A check was closed, or the work verified, with evidence.
+    /// A check was closed, or the work verified, with evidence. Goes only with
+    /// `run = "builtin:pr-verified-note"`.
     #[serde(rename = "status.verification_recorded")]
     StatusVerificationRecorded,
+    /// The tip of the rule's `branch` moved. It is about no worktree: the run
+    /// starts in the main clone with `{{branch}}`, `{{from}}` and `{{to}}`.
     #[serde(rename = "branch.advanced")]
     BranchAdvanced,
+    /// The deploy probe of the rule's `stage` reported another commit, a
+    /// rollback included. Runs as `branch.advanced` does, with `{{stage}}`.
     #[serde(rename = "stage.deployed")]
     StageDeployed,
     /// A watch's conditions hold. The trigger of wt's own implicit rule;
     /// configuration cannot name it.
     #[serde(rename = "watch.met")]
     WatchMet,
+    /// An event arrived from the rule's `server`. It goes to the worktree
+    /// whose guide or follow it is about, and otherwise to the manager. Its
+    /// text is not trusted: the rule may only prompt a session or the manager,
+    /// or run `builtin:notify`.
     #[serde(rename = "mcp.event")]
     McpEvent,
 }
 
+/// What a fire does while its worktree is in use (`busy`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AutomationBusyPolicy {
+    /// Wait until the worktree is quiet.
     #[default]
     Queue,
+    /// Drop the fire.
     Skip,
 }
 
@@ -330,28 +493,48 @@ pub struct AutomationDef {
     pub follow: Option<McpFollow>,
 }
 
-/// An `mcp.event` rule's `[automations.follow]` table: how a link a
-/// session was given becomes a [`wt_core::follow::Follow`] of this rule.
+/// `[automations.follow]`, for an `mcp.event` rule: a session that is given a
+/// link to, say, a chat thread hears of each event in it until the thread goes
+/// quiet (`wt follow` lists them). All of a rule's follows share its one
+/// subscription. `{{name}}` stands for a query parameter of the link:
+///
+/// ```toml
+/// [[automations]]
+/// id = "chat-thread"
+/// on = "mcp.event"
+/// server = "chat"
+/// event = "message.created"
+/// run = "tell-session" # a prompt action with target = "session"
+///
+/// [automations.follow]
+/// link = "https://chat.example.com/"
+/// keys = { thread = ["thread", "message"] }
+/// arguments = { channel_ids = ["{{channel}}"] }
+/// where = { "thread.id" = "{{thread}}" }
+/// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpFollow {
-    /// A link that starts with this is one the rule follows.
+    /// Required. The http(s) address followed links start with.
     pub link: String,
-    /// A template name to the link's query parameters that may hold it,
-    /// tried in order; a name not listed is the parameter of that name.
+    /// A template name to the query parameters that may hold it, tried in
+    /// order. A name not listed is the parameter of that name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, Vec<String>>,
-    /// What each follow adds to the subscription's list arguments.
+    /// What each follow adds to the rule's `arguments`, which must be lists
+    /// there.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub arguments: BTreeMap<String, Vec<String>>,
-    /// A field of an event's `data` to the value a followed link gives it.
+    /// Required. A field of an event's `data` (dotted when nested) to the value
+    /// the link gives it: which followed link an event is about.
     #[serde(rename = "where")]
     pub require: BTreeMap<String, String>,
-    /// A follow ends after this long with no event and no new mention.
+    /// Days without an event or a new mention after which a follow ends. More
+    /// than 0, at most 365; 3 by default.
     pub quiet_days: f64,
-    /// Said to the session with the news that it follows the link.
+    /// Told to the session when it starts to follow a link.
     pub note: Option<String>,
-    /// The field of an event's `data` that names what is followed.
+    /// The field of an event's `data` that names what is followed, for display.
     pub label: Option<String>,
 }
 
@@ -426,19 +609,30 @@ impl Default for AutomationDef {
     }
 }
 
-/// A remote MCP server (Streamable HTTP) that wt polls for MCP Events.
+/// `[mcp_servers.<name>]`: a remote MCP server (Streamable HTTP) whose events
+/// `mcp.event` automations receive. Nothing else uses it.
+///
+/// ```toml
+/// [mcp_servers.chat]
+/// url = "https://chat.example.com/mcp"
+/// token_command = ["security", "find-generic-password", "-s", "chat-token", "-w"]
+/// delivery = "auto"
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpServerConfig {
+    /// Required. `https://`, or `http://` to this machine only.
     pub url: String,
-    /// Argv whose stdout is the bearer token, such as a Keychain lookup.
-    /// The token is never written to configuration, logs or state.
+    /// Argv that prints the bearer token, such as a Keychain lookup; unset
+    /// sends none. Run again when the server answers 401. The token is never
+    /// written to configuration, logs or state. Exit 77 says the credential
+    /// was refused: wt then waits instead of trying again at once.
     pub token_command: Option<Vec<String>>,
-    /// How this server's `mcp.event` rules receive events.
+    /// How this server's `mcp.event` rules receive events; `poll` by default.
     pub delivery: McpDelivery,
-    /// The most `events/stream` requests wt holds open to this server at
-    /// once, one per rule in configuration order; the rest poll. Servers cap
-    /// the streams a user holds, so this stays at or under that cap.
+    /// The most event streams open to this server at once, 1 to 50, one per
+    /// rule in configuration order; the other rules poll. Keep it within the
+    /// number the server allows your account. 1 by default.
     pub max_streams: u32,
 }
 
@@ -462,6 +656,7 @@ impl Default for McpServerConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpDelivery {
+    /// Ask on a timer.
     #[default]
     Poll,
     /// Stream, and say so when the server does not offer it (wt polls then).
@@ -496,16 +691,33 @@ pub struct PathsConfig {
     pub wt_source: Option<PathBuf>,
 }
 
+/// `[branch]`: how branches are named and which ones matter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BranchConfig {
+    /// Required. New branches are `<prefix>/<slug>`.
     pub prefix: String,
+    /// The trunk: what worktrees fork from, are compared with and land on, as
+    /// `origin/<base>`. `main` by default.
     pub base: String,
+    /// Regex, matched without case, for a slug that starts with an issue ID.
+    /// The worktree of someone else's branch (`ann/eng-12-fix`) leaves out the
+    /// `ann` when the rest matches. It does not decide the row's issue ID.
     pub id_pattern: String,
+    /// Most characters in a worktree's directory name; longer ones are cut, at a
+    /// `-` if possible. 50 by default.
     pub slug_max_len: f64,
+    /// Other branches the main clone keeps up to date with origin, creating
+    /// those it lacks, such as a production branch nobody forks from. Only
+    /// ever fast-forwarded: one that diverged, or is checked out with local
+    /// changes, is left alone with a warning.
     pub keep_fresh: Vec<String>,
+    /// The branch a release is promoted to, when it is not `base`; must then be
+    /// in `keep_fresh`. A merged change reads as in production once this branch
+    /// contains it. Unset: landing on `base` is the release.
     pub production: Option<String>,
-    /// Risk levels at which a worktree's agent merges its own `ready`.
+    /// Risks (`low`, `medium`, `high`) at which `wt status ready` tells the
+    /// worktree's agent to merge its own pull request. Empty: people merge.
     pub babysit_ready: Vec<String>,
 }
 
@@ -533,15 +745,26 @@ impl Default for BranchConfig {
     }
 }
 
-/// How wt learns what one stage is running: a command that prints the
-/// deployed commit.
+/// `[environments.staging]` and `[environments.production]`: how wt learns
+/// what a stage is running. No other stage exists. Without a probe a stage is
+/// taken to run what its branch holds (`base` or `production`); with one,
+/// checks owed after a merge wait until the change is deployed there. When a
+/// probe fails, the last commit it reported stands.
+///
+/// ```toml
+/// [environments.staging]
+/// deployed = ["curl", "-fsS", "https://staging.example.com/version"]
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnvironmentConfig {
-    /// Argv, run in the main clone with no shell. The first
-    /// whitespace-delimited token of its stdout is the deployed commit SHA.
+    /// Required. Argv, run in the main clone with no shell. The first word it
+    /// prints is the deployed commit SHA. Prefer all 40 characters: wt fetches
+    /// a full SHA the clone lacks, and cannot fetch a short one.
     pub deployed: Vec<String>,
+    /// Seconds between runs, at least 15; 60 by default.
     pub every_seconds: u64,
+    /// Seconds after which a run is stopped and has failed; 20 by default.
     pub timeout_seconds: u64,
 }
 
@@ -561,17 +784,48 @@ impl Default for EnvironmentConfig {
 
 /// `[verification]`: a provider of post-merge checks. An external service
 /// decides which checks a merged pull request owes and keeps their results;
-/// wt asks it through this command and shows what it says in the owed list.
+/// wt asks it through this command, shows what it says in the owed list, wakes
+/// the worktree's session for a check that is due, and keeps the worktree
+/// until its checks are closed. wt records no result itself.
+///
+/// ```toml
+/// [verification]
+/// name = "relay"
+/// run = ["./scripts/release-checks"]
+/// page_url = "https://relay.example.com/page/{{pr}}"
+/// ```
+///
+/// `run` prints one JSON object. `prs` answers for each number it was given,
+/// with all of that pull request's checks (`"tracked": false` while the service
+/// does not know it); the optional `open` lists every pull request with a check
+/// still open, `"mine": true` marking yours:
+///
+/// ```json
+/// {"prs": [{"pr": 412, "stage": "staging", "title": "Rotate the key", "checks": [
+///   {"id": "config", "what": "Confirm the key is set", "by": "agent", "state": "open",
+///    "holds": true, "pass": "relay pass 412 config", "fail": "relay fail 412 config",
+///    "fix": "relay fixed-by 412 <pr>"}]}],
+///  "open": []}
+/// ```
+///
+/// `stage` is `pending`, `staging` or `production`; `by` is `agent`, `person`
+/// or `automatic`; `state` is `open`, `done`, `broken` or `waived`. `pass`,
+/// `fail` and `fix` are commands wt shows to agents and never runs, so
+/// configure only a service you trust to instruct them. Any other exit or shape
+/// fails the whole read and changes nothing; `wt_core::provided::parse_answer`
+/// has every field and limit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VerificationConfig {
-    /// The provider's short name, shown beside each of its checks.
+    /// Required. The provider's name, shown beside its checks: one word of at
+    /// most 24 characters.
     pub name: String,
-    /// Argv, run in the main clone with no shell. wt appends the numbers of
-    /// the merged pull requests it asks about, and reads one JSON object
-    /// from its stdout.
+    /// Required. Argv, run in the main clone with no shell. wt appends the
+    /// numbers of the merged pull requests it asks about, if any.
     pub run: Vec<String>,
+    /// Seconds between reads, at least 30; 60 by default.
     pub every_seconds: u64,
+    /// Seconds after which a read is stopped and has failed; 30 by default.
     pub timeout_seconds: u64,
     /// The line a pull request's description needs for the provider to
     /// track the worktree's own staging check, with `{{headline}}` where
@@ -606,17 +860,33 @@ impl Default for VerificationConfig {
     }
 }
 
-/// A probe a watch can wait on as `check:<id>` or `check:<id>=<arg>`.
+/// `[[checks]]`: a command a watch can wait on, as `check:<id>` or
+/// `check:<id>=<arg>`. It runs only while a watch waits for it.
+///
+/// ```toml
+/// [[checks]]
+/// id = "secret"
+/// description = "a secret is set in production"
+/// run = ["./scripts/has-secret", "production", "{{arg}}"]
+/// ```
+///
+/// Then `wt status ready --risk low --blocked-on "needs STRIPE_KEY" --until
+/// check:secret=STRIPE_KEY` waits for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CheckConfig {
+    /// Required, unique: letters, digits, `-`, `_` and `.`.
     pub id: String,
+    /// What it answers, shown by `wt watch check`.
     pub description: String,
-    /// Argv, run in the main clone with no shell. `{{arg}}`, `{{slug}}`,
-    /// `{{branch}}` and `{{main_clone}}` are replaced inside each argument.
-    /// Exit 0 holds, exit 1 does not yet, anything else is an error.
+    /// Required. Argv, run in the main clone with no shell. `{{arg}}`,
+    /// `{{slug}}`, `{{branch}}` and `{{main_clone}}` are replaced inside each
+    /// argument but the first. Exit 0 holds, exit 1 does not yet, anything else
+    /// is an error; the watch keeps waiting.
     pub run: Vec<String>,
+    /// Seconds between runs, at least 30; 300 by default.
     pub every_seconds: u64,
+    /// Seconds after which a run is stopped, an error; 30 by default.
     pub timeout_seconds: u64,
 }
 
@@ -636,15 +906,37 @@ impl Default for CheckConfig {
     }
 }
 
-/// What a worktree's history records beyond wt's own events.
+/// `[history]`: skill uses a worktree's history records. Nothing is recorded
+/// until skills are named here and Claude Code reports them, through a hook you
+/// add to its settings. No other harness reports skill uses.
+///
+/// ```toml
+/// [history]
+/// skills = ["fable-review", "check"]
+/// stamps = ["fable-review"]
+/// ```
+///
+/// ```json
+/// "hooks": {
+///   "UserPromptSubmit": [{"hooks": [{"type": "command", "timeout": 30,
+///     "command": "wt mark --claude-hook 2>/dev/null || true"}]}],
+///   "PreToolUse": [{"matcher": "Skill", "hooks": [{"type": "command", "timeout": 30,
+///     "command": "wt mark --claude-hook 2>/dev/null || true"}]}]
+/// }
+/// ```
+///
+/// Keep the `|| true`: Claude Code takes exit 2 from a `UserPromptSubmit` hook
+/// as refusing the prompt, and a wt that lacks the flag exits 2.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HistoryConfig {
-    /// Skill or slash-command names, without the leading slash, whose use
-    /// in a worktree's session is recorded. `*` records every one.
+    /// Skill or slash-command names whose use is recorded; `*` is every one.
+    /// Case matters. A plugin's `plugin:name` is listed whole or as `name`.
     pub skills: Vec<String>,
-    /// Skills whose round leaves a review stamp on the worktree. A stamping
-    /// skill is recorded whether or not `skills` lists it.
+    /// Skills that leave a review stamp on the worktree, a star that is hollow
+    /// once the branch moves on. The stamp is earned by the first status after
+    /// the skill other than `working` or `review`. Recorded without being in
+    /// `skills`.
     pub stamps: Vec<String>,
 }
 
@@ -708,19 +1000,50 @@ impl EnvironmentsConfig {
     }
 }
 
+/// `[lifecycle]`: what happens when a worktree is created and removed. These
+/// commands run unasked, so do not use wt with a configuration you do not trust.
+///
+/// `destroy_command` is for what a removal cannot see, such as containers a
+/// dev server started. Name every kind the tool creates; leftover Docker
+/// networks use up its address pool. `DevServerConfig` says how to match them:
+///
+/// ```toml
+/// [lifecycle]
+/// destroy_command = """
+/// docker ps -aq --filter label=project={{slug}} | xargs -r docker rm -f
+/// docker network ls -q --filter label=project={{slug}} | xargs -r docker network rm
+/// docker volume ls -q --filter label=project={{slug}} | xargs -r docker volume rm
+/// """
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LifecycleConfig {
+    /// Files copied from the main clone into a new worktree, those that exist.
+    /// `[".env"]` by default.
     pub env_files_to_copy: Vec<String>,
+    /// Globs of more files to copy, such as `.agents/**`: relative to the main
+    /// clone, without `..`. Files the worktree already has are kept.
     pub copy_globs: Vec<String>,
+    /// Installs dependencies in a new worktree, and in the main clone after it
+    /// moved, through `$SHELL -lc`. It must not rewrite the lockfile, and it is
+    /// logged, so keep secrets out. Unset: chosen from the lockfile, if any.
     pub install_command: Option<String>,
-    /// Seed a new checkout's pnpm packages from the main clone's before the
-    /// install. Off by default: a copy taken while someone runs an install
-    /// in the main clone by hand would surface as failures inside sessions.
+    /// Copy the main clone's `node_modules` into a new worktree (copy-on-write)
+    /// before the install, which is then faster on a large workspace. For
+    /// detected pnpm installs on macOS only. Off by default: a copy taken while
+    /// someone runs an install in the main clone by hand would surface as
+    /// failures inside sessions.
     pub seed_from_main_clone: bool,
+    /// Run in the checkout through `$SHELL -lc` just before every removal, with
+    /// `{{path}}` and `{{slug}}` replaced. It must cope with nothing to clean
+    /// up. A failure, or 5 minutes, is a warning and the removal goes on;
+    /// nothing runs it again. What must succeed goes in
+    /// `[dev_server] stop_command`.
     pub destroy_command: Option<String>,
-    /// Remove a worktree in the Landed block once `c` would have taken it
-    /// for this long without a break. Unset: nothing is removed unasked.
+    /// Remove a landed worktree by itself once cleanup (`c`) would have taken
+    /// it for this long without a break, such as `2h`. Whatever holds cleanup,
+    /// an agent at work and paused automations hold this too. Unset: nothing
+    /// is removed unasked.
     #[serde(with = "delay_text")]
     pub clean_landed_after: Option<wt_core::watch::Delay>,
 }
@@ -749,10 +1072,19 @@ mod delay_text {
     }
 }
 
+/// `[tmux]`: the private tmux server that hosts wt's sessions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TmuxConfig {
+    /// Its socket name. Default: `wt-<repository id>`, or `wt` when only the
+    /// user configuration describes the repository. `$WT_TMUX_SOCKET` wins, so
+    /// a wt run inside a session stays on that session's server. Ignored where
+    /// `[repos]` shares it.
     pub socket: String,
+    /// tmux commands that replace wt's own terminal settings (mouse, clipboard,
+    /// keys, status and titles) whole; an empty string removes them. Your
+    /// `~/.tmux.conf` is read before them, and wt's colors and board keys are
+    /// always added after.
     pub terminal_config: Option<String>,
 }
 impl Default for TmuxConfig {
@@ -820,21 +1152,37 @@ impl Default for HarnessConfig {
     }
 }
 
+/// Where the activity pane sits (`activity_pane`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityPane {
+    /// Under the details, leaving the list the full height.
     #[default]
     Column,
+    /// Across the bottom: longer lines, fewer list rows.
     FullWidth,
 }
 
+/// `[ui]`: what the board shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
+    /// Process names of terminals, such as `ghostty`, that hide when wt opens a
+    /// browser or editor from them. macOS asks for Automation permission; when
+    /// refused, nothing hides. Empty by default.
     pub hide_terminal_apps: Vec<String>,
+    /// Groups of the `a` menu moved to its end, in this order.
     pub action_groups_last: Vec<String>,
+    /// The detail pane's rows, in order: `branch`, `issue`, `dev`, `pr`,
+    /// `guide`, `claude`, `git`. One left out is hidden, except that `guide`,
+    /// when guides are on, then joins `pr`. Default: all but `guide`. Unknown
+    /// names are ignored.
     pub rows: Vec<String>,
+    /// Badges the list leaves out: `watch` (what the row owes), `action`,
+    /// `dirty`, `rebase`, `deploy` (dev server), `session`, `review_bot`,
+    /// `review`, `pr`, `checks`. An unknown name fails the load.
     pub hidden_badges: BTreeSet<String>,
+    /// `column` (default) or `full_width`.
     pub activity_pane: ActivityPane,
 }
 
@@ -853,7 +1201,9 @@ pub enum ClaudeInstructions {
     /// Skip when Claude Code's `agents` mod already loads `~/.codex/AGENTS.md`.
     #[default]
     Auto,
+    /// Always write it.
     Write,
+    /// Never write it, and remove a block wt wrote earlier.
     Skip,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

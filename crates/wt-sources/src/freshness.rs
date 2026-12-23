@@ -31,6 +31,9 @@ use wt_runtime::{
 };
 use wt_vcs::{WorktreeRecord, WorktreeSnapshot};
 
+/// How often each checkout is read though nothing reported a change: the only
+/// way an edit deep in a working tree is found. These are most of the Git
+/// commands an idle service runs (49 of 54 a minute, measured with 42 rows).
 const BACKSTOP: Duration = Duration::from_secs(60);
 /// Spacing of walks of the whole watch set, from the start of the preceding
 /// one. The walk is what finds a file nobody knew to look for: a new ref, a
@@ -45,6 +48,9 @@ const SCAN_DUTY: u32 = 4;
 /// index, branch and upstream refs, operation state) are checked where
 /// changes are only found by polling. They are a handful of stats per
 /// checkout, so they can be looked at far more often than the set is walked.
+/// They are checked with no board attached too: leaving them to the walk would
+/// save about a quarter of an idle service's CPU, but automations would see a
+/// commit up to a second later.
 const HOT_TICK: Duration = Duration::from_millis(125);
 /// How many steps the rolling backstop takes through the fleet per
 /// `BACKSTOP`.

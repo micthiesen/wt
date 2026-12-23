@@ -2,9 +2,8 @@
 # Refuse to push a commit to main or a release tag unless
 # `cargo xtask preflight` passed on it (scripts/preflight-stamped.sh says
 # which commits count). Preflight is the release gate: no hosted run repeats
-# it before a release is published. Installed by `cargo xtask install-hooks`;
-# see docs/development.md. WT_SKIP_PREFLIGHT="<reason>" skips the check for
-# one push.
+# it before a release is published. Installed by `cargo xtask install-hooks`.
+# WT_SKIP_PREFLIGHT="<reason>" skips the check for one push.
 set -u
 input=$(cat)
 zero=0000000000000000000000000000000000000000

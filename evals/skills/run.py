@@ -3,10 +3,32 @@
 
 Each scenario runs one headless Claude Code agent (claude -p) in a throwaway git
 repository whose wt, gh, guide-publish and git are logging fakes, then grades the
-invocation log and the final repository with code (grade.py).
+invocation log and the final repository with code (grade.py). What each scenario
+pins is its "about" text.
 
 Usage: python3 evals/skills/run.py [scenario-name ...] [--jobs N] [--model sonnet]
        [--skills-dir DIR] [--instructions FILE] [--protocol FILE] [--keep] [--repeat N]
+
+Test an edit with --skills-dir, --instructions or --protocol naming the candidate.
+--repeat 3 shows variance. The null control replaces every text with one line and
+shows which scenarios need it:
+  run.py --skills-dir evals/skills/controls/null-skills \\
+    --instructions evals/skills/controls/null-instructions.md \\
+    --protocol evals/skills/controls/null-instructions.md
+
+Needs claude (logged in), python3, jq, git and a built target/debug/wt or
+target/release/wt, whose real help the fake wt prints. All scenarios once cost
+about 2.60 USD on sonnet. Results go to evals/skills/results/<run-id>/; the exit
+code is 0 either way, so read its summary.md.
+
+Sealing, which a change here must keep:
+- Never --dangerously-skip-permissions, bypass or auto mode. What the allow rules
+  do not name is denied, with no web and no subagents.
+- The fakes never reach the network or the real wt state, and git push goes to a
+  local bare repository. A trial refuses to start unless they are first on PATH.
+- The agent cannot read env/, which holds the fakes' script and the answer key.
+- HOME is the real one (see sealed_env), so a read-only shell command could still
+  reach files outside the trial.
 """
 import argparse
 import concurrent.futures

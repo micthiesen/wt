@@ -3,7 +3,9 @@
 //! macOS kqueue reacts to directory link-count changes by tearing down and
 //! rebuilding descendant watches. That can close watched SQLite WAL/SHM files;
 //! closing a SHM descriptor releases SQLite's process-wide POSIX locks and can
-//! corrupt a concurrent writer. Use metadata-only polling there, and keep
+//! corrupt a concurrent writer. FSEvents, notify's default there, blocks each
+//! stream start and stop on an RPC to `fseventsd`, which takes seconds while
+//! that daemon is overloaded. Use metadata-only polling there, and keep
 //! `compare_contents(false)` so polling never opens those files. Other platforms
 //! keep notify's native backend.
 //!

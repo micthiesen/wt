@@ -1,4 +1,9 @@
 //! Pure automation evaluation and its durable once-only ledger.
+//!
+//! Rules are conditions judged afresh on every pass, not transitions to
+//! catch, so a restart loses no fire. Firing once comes from the ledger
+//! alone: a fire key names what makes an occurrence new (a head commit, an
+//! assertion time), and a key the ledger holds does not fire again.
 
 mod evaluate;
 mod ledger;

@@ -133,7 +133,7 @@ pub(super) fn title_lines(title: &str, source: Option<&str>, width: usize) -> Ve
         title
     };
     let mut wrapped = wrap(text, width);
-    // Regular weight, like the TS pane: the border already names the slug,
+    // Regular weight: the border already names the slug,
     // and a bold title outshouts the status banner beneath it.
     let style = Style::new().fg(theme::FG_BRIGHT);
     let tag = source.map(|source| format!(" ({source})"));

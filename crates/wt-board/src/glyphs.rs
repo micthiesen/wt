@@ -69,7 +69,7 @@ pub const BOOK: &str = "\u{F405}"; // change guide
 pub const BOLT: &str = "\u{F0E7}"; // dev server running
 pub const BAN: &str = "\u{F05E}"; // environment not running
 pub const COMMENT: &str = "\u{F41F}"; // headless action running
-pub const REMOTE: &str = "\u{F233}"; // server: SSH host
+pub const REMOTE: &str = "\u{F233}"; // server: another repository's row
 pub const WATCH: &str = "\u{F0F3}"; // bell: wt will act when something holds
 
 // Harnesses.

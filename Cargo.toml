@@ -89,13 +89,29 @@ codegen-units = 1
 strip = "debuginfo"
 overflow-checks = true
 
+# An optimized build for this machine: `cargo build --profile fast -p wt-app -p
+# wt-launcher`. A rebuild after an edit takes 5 s where `release` takes 140 to
+# 198 (M5 Max), for a binary half again as large and about 0.2 ms more from key
+# to frame. Published builds use `release`.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
+# Measured on an M-series Mac, and left alone on purpose: `incremental` stays on
+# (an edit to wt-tui rebuilds in 16 CPU seconds, 80 without), and dependencies
+# keep opt-level 0 (level 1 took four times as long to compile, for tests that
+# wait on subprocesses rather than the CPU).
 [profile.dev]
 debug = "line-tables-only"
 # macOS defaults to "unpacked": every incremental rebuild leaves a new set of
 # per-codegen-unit object files beside each binary, and Cargo never deletes
 # them (14.6 GB in ten hours of agent work here). "off" keeps none (macOS
 # backtraces then show functions without line numbers) and is already the
-# default on Linux, which keeps its line tables.
+# default on Linux, which keeps its line tables. "packed" would bring the line
+# numbers back but runs dsymutil on every link: two minutes and 1.3 GB for one
+# pass over the test executables.
 split-debuginfo = "off"
 
 [profile.dev.package."*"]

@@ -595,8 +595,7 @@ pub fn evaluate_breaker_resets(
             if !eligible(row, context) {
                 continue;
             }
-            // A stale GitHub snapshot cannot prove a PR-backed conflict
-            // cleared. PR-less conflict probes are local and remain usable.
+            // A stale GitHub snapshot cannot prove a PR's conflict cleared.
             if rule.on == AutomationTrigger::PrConflict && row.pr.is_some() && !context.github_fresh
             {
                 continue;
@@ -654,8 +653,7 @@ pub fn fire_identity(fire: &AutomationFire) -> String {
 
 /// Whether a rule's fire for `row` is produced only on fresh GitHub
 /// evidence, and so vanishes when that evidence ages out without its
-/// condition having changed. A merge is final and read at any age; a
-/// conflict on a branch with no pull request is probed locally.
+/// condition having changed. A merge is final and read at any age.
 pub(crate) fn lapses_with_github_evidence(trigger: AutomationTrigger, row: &AutomationRow) -> bool {
     match trigger {
         AutomationTrigger::PrChecksFailed
@@ -810,6 +808,9 @@ fn evaluate_row(
             }
             let audience =
                 action_traits(rule, context).map_or(ActionAudience::None, |traits| traits.audience);
+            // Prompted with its own words, a session tends to answer by
+            // asserting the status again, which would prompt it again. An
+            // assertion nobody signed still fires: silence would lose it.
             if matches!(
                 (&audience, work.by.as_deref()),
                 (ActionAudience::Manager, Some("manager"))
@@ -1003,7 +1004,11 @@ fn evaluate_merged(
     let closes_issue = rule.run == "builtin:close-issue";
     let deletes_branch = rule.run == "builtin:delete-branch";
     let traits = action_traits(rule, context);
+    // A prompt action is never external in this sense, whatever it declares:
+    // its session needs the checkout.
     let external = traits.is_some_and(|traits| traits.shell && traits.external);
+    // A landed stack member is the restack's to clean. Only a run that never
+    // touches the checkout cannot race it.
     if row.stack.is_some() && !closes_issue && !deletes_branch && !external {
         return None;
     }
@@ -1274,6 +1279,9 @@ fn evaluate_stack(
     fires
 }
 
+/// A watched branch's tip moved. The fire belongs to the fleet because the
+/// worktrees whose work is in the range are usually removed by then. With no
+/// tip recorded nothing fires: the range would be the branch's whole history.
 fn evaluate_branch(
     rule: &AutomationDef,
     context: &AutomationEvalContext,
@@ -3549,8 +3557,8 @@ mod tests {
             )
             .is_empty()
         );
-        // Conflict observations on a PR-backed row also need fresh GitHub
-        // state, while PR-less probes remain locally observable.
+        // A conflict on a row with a pull request also needs fresh GitHub
+        // state; without one, nothing GitHub says is waited for.
         assert!(
             evaluate_breaker_resets(
                 std::slice::from_ref(&local),

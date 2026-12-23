@@ -248,8 +248,9 @@ collect, triage or relay theirs.
 ## Look up
 
 - a recurring action on a row condition (a timer or cron request) → propose an
-  `[[automations]]` rule first (wt's docs/automations.md; `wt automations`
-  shows what runs); a timer only for what it can't express
+  `[[automations]]` rule first (its fields are documented in wt's
+  `crates/wt-config/src/load.rs`; `wt automations` shows what runs); a timer
+  only for what it can't express
 - a one-off "when X, do Y" or "tell me when X" → `wt wake --slug`, never a
   timer
 - hold the fleet's automations for a while → `wt automations pause --until

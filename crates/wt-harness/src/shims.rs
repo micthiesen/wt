@@ -321,10 +321,8 @@ fn shim_body(command: &str, real: &str, shim_dir: &Path) -> String {
 /// Ubuntu 26.04's, lets two concurrent runs of `mkdir x` both succeed. A
 /// call that died holding the lock would end rotation for good, so a log
 /// that has reached twice the cap takes the lock away for the next call,
-/// including a directory lock an older shim left. A pull request aimed at another
-/// repository (`--repo`, `-R`, `GH_REPO`) is not this worktree's and is
-/// not asked about. The guard never sees stdin, which belongs to `gh`
-/// (`--body-file -`).
+/// including a directory lock an older shim left. The guard never sees
+/// stdin, which belongs to `gh` (`--body-file -`).
 fn gh_shim_body(
     real: &str,
     shim_dir: &Path,
@@ -438,7 +436,8 @@ exec "$real" "$@"
 /// lets it run. The pre-check is shell so every other call costs no `wt`
 /// process. A call from inside a Git hook (`GIT_DIR` or `GIT_INDEX_FILE`
 /// set, as lint-staged's stash backup runs) and wt's own calls (which carry
-/// [`wt_platform::process::GIT_GUARD_ENV`]) are not asked about.
+/// [`wt_platform::process::GIT_GUARD_ENV`]) are not asked about. A Git
+/// alias for one of the subcommands is not recognised.
 fn git_shim_body(real: &str, shim_dir: &Path, launcher: Option<&Path>) -> String {
     let real = sh_quote(real);
     let launcher = sh_quote(

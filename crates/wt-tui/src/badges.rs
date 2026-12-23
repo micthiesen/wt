@@ -597,7 +597,7 @@ pub(crate) fn session_state_color(harness: &str, state: &str) -> Color {
     )
 }
 
-/// The SSH-host glyph in its one hue. Callers dim it on rows being removed.
+/// The glyph of another repository's row, in its one hue. Callers dim it on rows being removed.
 pub(crate) const REMOTE_HOST: Badge = badge(glyphs::REMOTE, theme::REMOTE);
 
 /// Cells a prefix takes without IDs: the glyph and two blanks.
@@ -645,8 +645,9 @@ pub(crate) fn prefix(
 }
 
 /// [`prefix`] of a remote row: the ID its host gave it, in the ID's
-/// cells. A caller draws the host glyph after it, so the bare ID never
-/// stands alone as one of this host's.
+/// cells. Two repositories can issue the same ID, so a caller draws it in
+/// the remote colour or the host glyph after it: never as one of this
+/// host's.
 pub(crate) fn hosted_prefix(
     glyph: &str,
     glyph_style: ratatui::style::Style,
@@ -1082,6 +1083,8 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
     if row.action_running && shows(policy, "action") {
         push(2, glyphs::COMMENT, theme::OK, 2);
     }
+    // A landed row wears it too: its uncommitted files are why cleanup keeps
+    // the row, and a forced removal would lose them.
     if is_dirty(row) && shows(policy, "dirty") {
         push(3, glyphs::PENCIL, dim.unwrap_or(theme::WARN), 2);
     }

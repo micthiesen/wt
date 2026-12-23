@@ -56,7 +56,7 @@ pub async fn run(ctx: &AppContext, args: &FollowArgs) -> Result<i32> {
     let rules = follows::rules(&ctx.config).collect::<Vec<_>>();
     if rules.is_empty() {
         eprintln!(
-            "no automation follows links: an mcp.event rule needs an [automations.follow] table (docs/automations.md, \"Following a link\")"
+            "no automation follows links: an mcp.event rule needs an [automations.follow] table with link (what followed links start with) and where (the event fields that must match)"
         );
         return Ok(2);
     }

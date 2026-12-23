@@ -2,6 +2,10 @@
 //!
 //! No runtime read depends on the wt source checkout. All mutable paths,
 //! environment values, and process services are explicit inputs.
+//!
+//! Everything installed carries a hash of its own body. It tells an older copy
+//! nobody touched, which wt may replace unasked, from text a person wrote or
+//! edited, which wt replaces only after an explicit yes or `--force`.
 
 mod apply;
 mod bundle;

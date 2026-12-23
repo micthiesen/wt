@@ -14,8 +14,9 @@ pub struct HostService {
     pub sources: BoardSources,
 }
 
-/// How long stamp-only changes keep flowing after an accepted write; the
-/// longest pending deadline for an accepted or unconfirmed change.
+/// How long stamp-only changes keep flowing after an accepted write: the
+/// longest default deadline of an accepted or unconfirmed change
+/// (`wt_runtime::PendingLimits`), not the caps an accepted one stretches to.
 const SETTLEMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Complete an operation executed by this process, before scheduling its
@@ -330,7 +331,8 @@ impl HostService {
         let github = github.as_ref();
         // A GitHub write must also not act on a read from long ago (a lane
         // that has been failing, say): its PR and head checks need a recent
-        // read. Landing evidence for cleanup stays valid at any age.
+        // read. Landing evidence for cleanup stays valid at any age: a pull
+        // request merged at the checked head never un-merges.
         let github_for_writes = github.filter(|github| github.fresh_within(WRITE_EVIDENCE_AGE));
         let github_action = match &command {
             UiAction::GithubMarkReady { key, pin } => Some(GithubAction::MarkReady {

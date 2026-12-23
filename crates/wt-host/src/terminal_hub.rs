@@ -7,7 +7,8 @@
 //!
 //! The controller runs with any number of terminals attached, none included.
 //! A terminal's endpoint holds nothing of the controller but channels, so a
-//! socket server can hold one for a remote board (see docs/architecture.md).
+//! socket server can hold one for a board in another process
+//! (`crate::terminal_server`).
 
 use std::collections::BTreeMap;
 use std::fmt;

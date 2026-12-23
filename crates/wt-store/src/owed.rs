@@ -1151,8 +1151,9 @@ fn close_in(
 /// first recording on a check may be closed on either copy, and neither
 /// copy learns of the other's. A status not written since then therefore
 /// owes only what both still owe; without this the stale copy's legacy
-/// fields would bring a closed check back (normalize rule a). A status
-/// written since is a fresh assertion and replaces what was recorded.
+/// fields would bring a closed check back (rule 1 of
+/// [`wt_core::normalize_checks`]). A status written since is a fresh
+/// assertion and replaces what was recorded.
 pub(crate) fn settle_removed_checks(next: &mut Map<String, Value>, recorded: Option<&Value>) {
     let Ok(parsed) = serde_json::from_value::<RemovedWorktree>(Value::Object(next.clone())) else {
         return;

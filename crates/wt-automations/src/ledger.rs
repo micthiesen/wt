@@ -19,10 +19,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use wt_platform::lock::{FileLock, LockError};
 
+/// How long a handled key is remembered. A condition that still holds after
+/// this fires once more.
 const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// When this ledger first met a build that wakes sessions for due checks.
 const CHECK_WAKES_FROM: &str = "checkWakesFrom";
 
+/// Dispatches of one rule for one target, with its condition never seen
+/// false in between, after which the rule stops firing there.
 pub const BREAKER_LIMIT: u64 = 2;
 /// Coarsest file timestamp wt can meet (FAT stores two-second mtimes).
 const STAMP_SETTLE_SECS: i64 = 2;

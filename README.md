@@ -41,12 +41,10 @@ sh /tmp/wt-install.sh --path
 
 The installer verifies the release checksum and installs under
 `~/.local/share/wt`; `--path` creates `~/.local/bin/wt` when it is available.
-For development builds and bounded Cargo caches, see
-[development.md](docs/development.md).
 
 `wt update` installs the latest verified release. The launcher probes
 the candidate before it becomes current, and `wt rollback` restores a previously
-installed build. See [docs/updates.md](docs/updates.md). `wt version` prints the
+installed build. `wt version` prints the
 native build identity and target.
 
 ## Configure
@@ -80,38 +78,24 @@ Everything else is optional and section-gated: add `[issue_tracker]`, `[review_b
 
 For multiple repositories, put shared personal defaults in the user config and either list each repository there under `[repos.<name>]` or add a `.wt.toml` at each repository root. Each wt process resolves one merged configuration at startup. Repository-specific values override user defaults. Durable state lives in SQLite and is partitioned by repository identity; disposable caches and runtime files live under the repository cache root.
 
-The full reference — every option, default, the `[[actions]]` menu, and `[[automations]]` — is in **[docs/configuration.md](docs/configuration.md)**.
+Every key is documented on its field: the comments in **[schema.rs](crates/wt-config/src/schema.rs)** and on the types at the end of **[load.rs](crates/wt-config/src/load.rs)** (`[[actions]]`, `[[automations]]`, `[paths]`, `[harness]` and more). Search either file for a section name such as `[dev_server]`; [known_keys.rs](crates/wt-config/src/known_keys.rs) lists every section with its type. wt warns about a key it does not read, and `wt doctor` lists those warnings.
 
 ## Use
 
-`wt` with no arguments launches the TUI; press `n` to create a worktree and `?` for the full keymap and glyph legend. Each row starts with its status glyph and a two-character ID (`B4`), which every command accepts in place of the slug (`wt rm B4`). The board is a client of the repository's [wt service](docs/service.md), a background process it starts on first use that keeps wakes, watches and automations running after you quit it. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
+`wt` with no arguments launches the TUI; press `n` to create a worktree and `?` for the full keymap and glyph legend. Each row starts with its status glyph and a two-character ID (`B4`), which every command accepts in place of the slug (`wt rm B4`). The board is a client of the repository's wt service (`wt service --help`), a background process it starts on first use that keeps wakes, watches and automations running after you quit it. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
 
-The bottom pane is a curated **attention feed** (status transitions, needs-you signals, errors). `m` attaches the [manager session](docs/manager.md), the singleton fleet coordinator.
+The bottom pane is a curated **attention feed** (status transitions, needs-you signals, errors). `m` attaches the manager session, the singleton fleet coordinator.
 
-wt also distributes the agent skills and instructions that make all of that work: at startup it offers pending updates y/n (declines remembered per version), following your symlinks and rulesync/dotfiles setup to install them durably for every harness on the machine — see [docs/skills.md](docs/skills.md).
+wt also distributes the agent skills and instructions that make all of that work: at startup it offers pending updates y/n (declines remembered per version), following your symlinks and rulesync/dotfiles setup to install them durably for every harness on the machine (`wt skills --help`).
 
-State is push-based: filesystem watchers on git refs, worktree dirs, and wt's own state feed the UI, so it tracks commits, pushes, installs, and deploys without manual refreshing. An optional webhook listener extends that to GitHub-side events.
+State is push-based: filesystem watchers on git refs, worktree dirs, and wt's own state feed the UI, so it tracks commits, pushes, installs, and deploys without manual refreshing. An optional webhook listener extends that to GitHub-side events (`wt events --help`).
 
-## Docs
+## Learn more
 
-| doc | contents |
-|---|---|
-| [docs/tui.md](docs/tui.md) | TUI tour: layout, panes, badges, picker conventions (`?` in the board lists every key) |
-| [docs/configuration.md](docs/configuration.md) | complete config.toml reference |
-| [docs/automations.md](docs/automations.md) | the `[[automations]]` engine: triggers, settle windows, breaker |
-| [docs/philosophy.md](docs/philosophy.md) | why wt: how it decides what to take on, its boundary with the harness, what it is not, the health metric and review checklist |
-| [docs/fleet.md](docs/fleet.md) | minimal human work, work statuses, and the agency levels |
-| [docs/skills.md](docs/skills.md) | agent skills & instructions distribution: startup updates, rulesync/symlink awareness |
-| [docs/service.md](docs/service.md) | the wt service: the background engine boards share, start at login, troubleshooting |
-| [docs/updates.md](docs/updates.md) | self-updates: verified releases, boot probe, crash rollback, data migrations |
-| [docs/manager.md](docs/manager.md) | the manager session: the singleton fleet coordinator (`m` / `wt manager`) |
-| [docs/github-events.md](docs/github-events.md) | push-based PR/CI updates via a repo webhook |
-| [docs/stacked-prs.md](docs/stacked-prs.md) | stacked PRs: fork-base records, inferred stacks, `wt restack` |
-| [docs/worktrees.md](docs/worktrees.md) | worktree checkouts: creation, removal, trunk refs, AI-session trust |
-| [docs/architecture.md](docs/architecture.md) | internals: layers, freshness model, module conventions |
-| [docs/installation.md](docs/installation.md) | install, updates, rollback |
-| [docs/dev-servers.md](docs/dev-servers.md) | `wt dev`: supervised per-worktree dev servers |
-| [docs/development.md](docs/development.md) | contributor checks and the release workflow |
+- `?` in the board lists every key. `wt <command> --help` documents each command.
+- [docs/philosophy.md](docs/philosophy.md): what wt takes on, its boundary with the harness, and what it is not.
+- [docs/fleet.md](docs/fleet.md): minimal human work, work statuses, and who may do what.
+- How a part works is written in the code itself: start at the top of the crate's `lib.rs` under [`crates/`](crates).
 
 ## Logs
 

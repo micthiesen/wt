@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run the complete native end-to-end suite shared by local validation and CI."""
+"""Run the complete native end-to-end suite, as `cargo xtask preflight` does.
+
+Each check owns its temporary home, sockets and tmux server, so checks run side
+by side. One that needs a fixed path, port or global service is made isolated
+or marked exclusive.
+"""
 
 from __future__ import annotations
 
@@ -38,11 +43,15 @@ class Check:
     args: tuple[str, ...]
     env: dict[str, str] = field(default_factory=dict)
     # Asserts terminal responsiveness deadlines, so it runs after the shared
-    # checks, with at most one other: more load would make them flaky.
+    # checks, with at most one other: more load would make them flaky. Never
+    # lengthen a deadline to let a check run in parallel: it is what catches a
+    # slower terminal.
     exclusive: bool = False
 
 
 # native-service-check.py --part: one fixture each, so they run side by side.
+# The longest shared check sets the length of the parallel phase, and these
+# take 98 s in one piece, at most 38 s in three.
 SERVICE_PARTS = (
     ("boards", "start, share, restart, crash, stop, events listener"),
     ("update", "update in place and login unit"),

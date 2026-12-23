@@ -1,4 +1,5 @@
-//! A bounded, idle-free port of the TypeScript title-bar traveling wave.
+//! The title bar's traveling wave while sources refresh. Its timer stops at
+//! rest, so an idle board draws nothing.
 use std::time::Duration;
 
 pub(crate) const WIDTH: usize = 12;

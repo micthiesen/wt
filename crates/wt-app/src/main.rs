@@ -1,6 +1,6 @@
 //! The `wt` binary. It is the only crate compiled with the release version and
 //! build identity, so a release or new commit recompiles this shim alone and the
-//! application library comes from cache (docs/ci.md).
+//! application library comes from cache.
 
 fn main() {
     wt::main(wt::BuildInfo {

@@ -38,6 +38,7 @@ fn nextest_installed() -> bool {
 
 fn gate(package: Option<&str>) -> Result<()> {
     hygiene::report(&repo_root())?;
+    docs::check(&repo_root())?;
     cargo(&strings(["fmt", "--all", "--check"]))?;
     let mut clippy = strings(["clippy"]);
     if let Some(package) = package {
@@ -54,10 +55,6 @@ fn gate(package: Option<&str>) -> Result<()> {
     ]));
     cargo(&clippy)?;
     deps::check(&repo_root())?;
-    // A one-package gate builds only that package; these tests need three.
-    if package.is_none() {
-        docs::check(&repo_root())?;
-    }
 
     let mut tests = if nextest_installed() {
         strings(["nextest", "run"])

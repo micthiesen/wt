@@ -188,12 +188,12 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
     })
 }
 
-/// Closing idle sessions is one confirmation that may name sessions on
+/// Closing idle sessions is one request that may name sessions on
 /// several hosts. The host owning them all takes it as a session stop with
 /// no single checkout; the controller only routes each host its share,
 /// which that host's worker schedules in this lane on its own side.
 ///
-/// Restacking idle stacks is the same kind of confirmation. Its start only
+/// Restacking idle stacks is the same kind of request. Its start only
 /// queues one durable restack per stack, so it owns the stacks' checkouts
 /// (as a restack does) only while it queues them.
 fn idle_close_lane(action: &wt_board::UiAction, explicit: Option<&str>) -> Result<Option<Lane>> {

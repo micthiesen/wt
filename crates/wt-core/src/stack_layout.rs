@@ -248,7 +248,10 @@ pub struct SpineCell {
     pub trail: Vec<bool>,
 }
 
-/// Draw connector positions for one contiguous, currently visible row group.
+/// Draw connector positions for one contiguous, currently visible row group,
+/// not for the whole stack: a connector then always points at a row on screen.
+/// Siblings get no numbers, which would claim a merge order only merge edges
+/// record.
 pub fn spine_layout(group: &[SpineMember]) -> BTreeMap<String, SpineCell> {
     let mut index_by_branch = BTreeMap::new();
     for (i, member) in group.iter().enumerate() {

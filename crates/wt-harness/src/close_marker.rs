@@ -3,7 +3,7 @@
 //! named in the session's marker for as long as it waits; a marker whose
 //! lock nobody holds belongs to a process that ended (a wt service restart,
 //! even one in place, since the lock does not survive an exec; a board that
-//! quit; a remote connection that dropped) and counts for nothing.
+//! quit) and counts for nothing.
 
 use std::{
     fs,

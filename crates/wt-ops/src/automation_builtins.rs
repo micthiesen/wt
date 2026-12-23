@@ -333,6 +333,9 @@ pub(crate) async fn desktop_notify(ctx: &AppContext, title: &str, body: &str) ->
     }
 }
 
+/// For repositories whose pull requests merge into a branch other than the
+/// default one, where GitHub ignores `Closes #N`. Where GitHub does honour it,
+/// it may close the issue first, so a refusal here is only logged.
 async fn close_issue(ctx: &AppContext, fire: &AutomationFire) -> Result<BuiltinExecution> {
     let Some(issue) = fire.close_issue else {
         return Ok(BuiltinExecution::Completed {
@@ -897,6 +900,9 @@ async fn attention(ctx: &AppContext, level: &str, text: &str) -> Result<()> {
     .context("append automation report")?
 }
 
+/// Any open PR from the branch refuses: GitHub closes it with its head ref,
+/// and the branch may have been reused since the landing.
+///
 /// With no PR claimed, the row saw no PR when it landed, which can mean the
 /// board had not read that branch yet. A PR merged at the tip Git proved
 /// landed confirms the same commit, so it does not block the delete.

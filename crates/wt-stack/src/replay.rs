@@ -362,6 +362,10 @@ async fn anchor_parent_ref(
     Ok(parent.to_owned())
 }
 
+/// Where the step's own commits begin. The record wins over the merge base,
+/// which after a squash merge lies below the parent's commits and would replay
+/// them. A branch rebased by hand has left its record behind: then the merge
+/// base is newer, or the branch no longer holds the recorded commit.
 async fn resolve_anchor(
     runner: &ProcessRunner,
     step: &StackStep,
@@ -1082,6 +1086,10 @@ async fn retarget_if_needed(
             return Ok(());
         }
     };
+    // Deleting a branch by push or API (`gh pr merge --delete-branch`) closes
+    // the open PRs based on it, and GitHub lets such a PR be neither retargeted
+    // nor reopened. Its own "automatically delete head branches" setting
+    // retargets them instead.
     if pr.state == "CLOSED" && pr.base_ref_name != expected_base {
         if git_sha(
             runner,

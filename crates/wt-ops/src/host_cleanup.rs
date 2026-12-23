@@ -28,7 +28,8 @@ pub struct RemovalCleanup {
 }
 
 /// Cleanup's rule for one worktree's agents, read where they run, under
-/// the removal's slug lock (`docs/owed.md`, "What holds cleanup"). Every
+/// the removal's slug lock. `wt rm` and the board's remove key are a
+/// person's decision and do not ask. Every
 /// agent session is closed, or its turn is over with nothing pending,
 /// queued or scheduled (`wt_core::SessionState::cleanup_kept`, read by
 /// the restack check); no terminal is attached to one; no action runs.

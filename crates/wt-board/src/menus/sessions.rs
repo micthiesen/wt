@@ -48,7 +48,7 @@ pub fn sessions_menu(board: &Board, key: Option<&str>, target: SessionTarget) ->
         return LocalMenu::Notice(ROW_GONE.into());
     };
     if row.is_main {
-        return LocalMenu::Notice("the main checkout has its own session: press .".into());
+        return LocalMenu::Notice("the session palette requires a worktree".into());
     }
     if !board
         .session_menus

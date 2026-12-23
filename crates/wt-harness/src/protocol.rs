@@ -1,8 +1,13 @@
 //! The worker protocol: the standing rules for an agent working in a wt
-//! worktree. wt gives it to each worktree session it starts, through the
-//! harness's own system instructions, so it versions with this
+//! worktree. wt gives it to each Claude Code worktree session it starts,
+//! through the harness's own system instructions, so it versions with this
 //! binary rather than with a file installed into the person's global
-//! instructions; `wt protocol` prints it for a session wt did not start.
+//! instructions. `wt protocol` prints it for every other session: one wt did
+//! not start, and OpenCode's, which run in a shared per-home service.
+//!
+//! It is not a skill, because a skill loads only when invoked: too late for a
+//! rule about ending a session or waiting, and too late to correct a
+//! repository's own CLAUDE.md where that is wrong inside a worktree.
 
 use std::{
     fs, io,
@@ -39,10 +44,13 @@ mod tests {
     use super::*;
 
     /// The protocol reaches every worktree session as standing
-    /// instructions, so it is edited by replacement, not accretion
-    /// (docs/skills.md, "What belongs in the block"). It once grew to 2.5x
-    /// this budget one reasonable-looking addition at a time; raising the
-    /// number is a deliberate decision, not a formality.
+    /// instructions, so it is edited by replacement, not accretion. Without
+    /// this it grew to 2.5x the budget one reasonable-looking addition at a
+    /// time; raising the number is a deliberate decision, not a formality.
+    ///
+    /// Each line is a rule its reader can act on without knowing why: no
+    /// incident, date, measurement or reason, which belong beside the code.
+    /// A rule wt can refuse or print where it applies goes there instead.
     #[test]
     fn the_worker_protocol_stays_within_its_line_budget() {
         assert!(

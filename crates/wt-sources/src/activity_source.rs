@@ -629,7 +629,9 @@ fn parse_app_log_line(line: &str) -> Option<LogLine> {
 }
 
 /// wt's own errors reach the feeds; terminal-driver and dependency
-/// records are diagnostics for the log file only.
+/// records are diagnostics for the log file only. `wt` is the library crate
+/// of wt-cli and the explicit targets (`wt::removal`, `wt::origin`) that any
+/// crate logs under.
 fn is_user_facing_error_target(target: &str) -> bool {
     let crate_name = target.split("::").next().unwrap_or("");
     (crate_name == "wt" || crate_name.starts_with("wt_")) && !target.starts_with("wt_tui::terminal")

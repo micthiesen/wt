@@ -1,8 +1,10 @@
-//! The wt application: CLI commands, the terminal board and its host.
+//! The top application layer: the CLI commands, and [`main`], which loads the
+//! process's one configuration and composes a command, the engine (in the wt
+//! service or in a board) or a board that is the service's client. A command
+//! the host also runs lives in wt-ops.
 //!
 //! The `wt` binary in `crates/wt-app` is a shim that calls [`main`] with the
-//! identity it was compiled as; everything else lives here so a release
-//! rebuilds only that shim (docs/ci.md).
+//! identity it was compiled as, so a release rebuilds only that shim.
 
 mod commands;
 mod stale_build;
@@ -251,8 +253,14 @@ Examples:
         args: Vec<String>,
     },
     /// Install or inspect checked native releases.
+    #[command(
+        after_help = "Agent sessions keep the wt that started them until they are restarted. If GitHub answers with HTTP status 403, this network has spent its anonymous requests: set WT_UPDATE_GITHUB_TOKEN."
+    )]
     Update(commands::update::UpdateArgs),
     /// Activate a previously installed native version.
+    #[command(
+        after_help = "Repository state is not rolled back: what a newer wt migrated or wrote stays as it is."
+    )]
     Rollback(commands::rollback::RollbackArgs),
     /// Inspect and synchronize bundled coding-agent skills and instructions.
     Skills(commands::skills::SkillsArgs),
@@ -1035,10 +1043,6 @@ pub(crate) async fn drain_engine(
     }
 }
 
-/// The board as a client of the wt service: no database, sources,
-/// controller or maintenance in this process. It keeps what belongs to the
-/// person's terminal: the skills prompt, local display times, the palette
-/// probe and the sessions it runs.
 /// Show the other listed repositories on the primary's board: connect to
 /// each one's service, starting it when it does not run. One that cannot be
 /// reached is named on the board with the reason.
@@ -1096,6 +1100,10 @@ async fn join_repositories(
     )
 }
 
+/// The board as a client of the wt service: no database, sources,
+/// controller or maintenance in this process. It keeps what belongs to the
+/// person's terminal: the skills prompt, local display times, the palette
+/// probe and the sessions it runs.
 async fn run_service_board(
     connected: wt_host::terminal_client::Connected,
     options: LoadOptions,

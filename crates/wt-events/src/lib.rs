@@ -3,6 +3,9 @@
 //! The app owns repository/GitHub/remote facts and supplies them through
 //! [`EventSource`]. This crate owns the HTTP boundary, event relevance and
 //! debounce policy, and durable last-good snapshot files.
+//!
+//! A delivery is only a signal to read GitHub: its payload says which
+//! branches it concerns, never what their pull requests look like.
 
 use std::{collections::BTreeMap, future::Future, path::PathBuf, pin::Pin, sync::Arc};
 

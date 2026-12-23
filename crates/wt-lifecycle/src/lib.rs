@@ -1,4 +1,9 @@
-//! Cancellable, lock-scoped local worktree lifecycle operations.
+//! Creating, removing, restoring and cleaning up local worktrees, each under
+//! its slug's lock. What a removal was confirmed against is checked again
+//! under that lock, because the checkout may have changed since. Cleanup never
+//! forces, and a fact that could not be read is a reason to keep a worktree.
+//! Agent sessions are above this crate: callers install the checks and
+//! teardown that need them.
 
 mod copy_globs;
 mod creation_trace;

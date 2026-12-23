@@ -212,6 +212,8 @@ pub(crate) fn row_pane(
     frame(lead, title, extra, Some(host_status(model, host, domains)))
 }
 
+/// Square corners and a dim title, so a modal's rounded border and bright
+/// title stand apart from the panes behind it.
 fn frame(
     lead: Vec<Span<'static>>,
     title: String,

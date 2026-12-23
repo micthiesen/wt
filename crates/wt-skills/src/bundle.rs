@@ -135,9 +135,10 @@ mod tests {
 
     /// The instructions block is spliced into the reader's own always-loaded
     /// AGENTS.md/CLAUDE.md and loads in every session, wt's or not, so it
-    /// says what wt is and where the worker protocol comes from, and no more
-    /// (docs/skills.md, "What belongs in the block"). The protocol it points
-    /// to has its own budget beside it in `wt-harness`.
+    /// says what wt is and where the worker protocol comes from, and no more:
+    /// a rule belongs here only when it must hold outside any worktree. The
+    /// protocol's own budget test, in `wt_harness::protocol`, says how a line
+    /// of either is written.
     #[test]
     fn the_always_on_instructions_block_stays_within_its_line_budget() {
         let source = unit_source("instructions").expect("bundled instructions");

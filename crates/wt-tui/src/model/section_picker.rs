@@ -1,4 +1,4 @@
-//! The `l` picker's keys. It opens on the list, where the standard keys
+//! The `v` picker's keys. It opens on the list, where the standard keys
 //! move; `/` searches, and a name the search does not list is offered as a
 //! new section, the one row a miss leaves. Enter moves the row to the
 //! choice under the cursor; Esc leaves a search, then closes.
@@ -9,7 +9,7 @@ use super::list_keys::{self, ListSearch, SearchKey};
 use super::{InputResult, Interaction, Model, PickerPrompt, ToastTone};
 use crate::{PickerAction, UiAction};
 
-/// A picker's open search, and in the `l` picker whether the cursor is on
+/// A picker's open search, and in the `v` picker whether the cursor is on
 /// the new-name row rather than on a listed option.
 #[derive(Clone, Debug, Default)]
 pub struct PickerFilter {
@@ -186,7 +186,7 @@ impl Model {
         InputResult::Draw
     }
 
-    /// Paste into an open picker's search, starting one: in the `l` picker
+    /// Paste into an open picker's search, starting one: in the `v` picker
     /// a pasted name is a section to find or make.
     pub(super) fn paste_into_picker(&mut self, text: &str) -> bool {
         let Interaction::Picker(picker) = &mut self.interaction else {

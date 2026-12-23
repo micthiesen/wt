@@ -1,7 +1,8 @@
-//! `cargo xtask preflight`: everything CI runs that a local machine can, then
-//! a stamp naming the exact commit that passed. The pre-push hook refuses to
-//! send an unstamped commit to `main` or a release tag, so a failure that a
-//! local run would have caught never costs a release run.
+//! `cargo xtask preflight`: the release gate, then a stamp naming the exact
+//! commit that passed. No hosted run repeats it. The pre-push hook refuses to
+//! send an unstamped commit to `main` or a release tag, and `cargo xtask
+//! release` refuses to release one. The optimized build is not covered here:
+//! `cargo xtask release` builds and exercises it.
 
 use std::{
     path::{Path, PathBuf},
@@ -88,7 +89,7 @@ pub fn run(root: &Path, gate: impl FnOnce() -> Result<()>) -> Result<()> {
         &identity,
     )?;
     // The shared checks mostly wait on tmux and child processes; the timing
-    // checks run alone after them whatever this is.
+    // checks run after them, two at a time whatever this is.
     let jobs = std::env::var("WT_NATIVE_JOBS").unwrap_or_else(|_| "8".into());
     step(
         root,

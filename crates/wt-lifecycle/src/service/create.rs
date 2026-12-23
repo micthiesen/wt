@@ -644,6 +644,9 @@ impl LifecycleService {
             })
             .await?;
         } else if let Some(base) = base_ref {
+            // A trunk fork is recorded too. It is stacked on nothing, but the
+            // landed check counts the branch's own commits from this head, and
+            // a branch with none has not landed.
             let base_branch = logical_base_branch(base);
             self.mutate_store(cancellation, {
                 let slug = slug.to_owned();

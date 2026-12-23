@@ -69,6 +69,8 @@ impl OwedState {
 }
 
 /// Where a landed row stands with what it owes. Derived, never asserted.
+/// Not a [`WorkState`]: an older build reads a state it does not know as no
+/// status at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OwedPhase {

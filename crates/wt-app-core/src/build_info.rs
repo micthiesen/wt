@@ -3,8 +3,8 @@
 //! The `wt` binary (`crates/wt-app`) is the only crate compiled with these
 //! values; it installs them here before doing anything else. Library code reads
 //! them at runtime instead of through `env!`, so a release or a new commit
-//! recompiles that small binary crate alone and every library comes from cache
-//! (docs/ci.md). They are process constants, not configuration.
+//! recompiles that small binary crate alone and every library comes from cache.
+//! They are process constants, not configuration.
 
 use std::sync::OnceLock;
 

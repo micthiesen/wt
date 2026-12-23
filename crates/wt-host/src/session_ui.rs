@@ -1,9 +1,8 @@
 //! Host-owned session actions: terminal stop, live session stop and kill,
 //! a slot's fresh start and back step, the target's harness choice and
-//! permissions, and
-//! closing the idle sessions a board confirmation showed.
+//! permissions, and closing the sessions the board showed idle.
 //! Their pickers and confirmations are built from the board
-//! (`wt_tui::menus::sessions`) for local and remote rows alike; the host
+//! (`wt_board::menus::sessions`) for every repository's rows alike; the host
 //! compares what a commit says it was shown with tmux as it is now.
 use anyhow::Result;
 use wt_app_core::context::AppContext;

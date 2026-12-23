@@ -1,8 +1,8 @@
 //! A board's connection to the wt service. It presents what it hears as the
 //! same `SourceHandle<Board>` and `UiActions` an in-process board gets, so
 //! the terminal loop cannot tell the difference: a relay source that
-//! publishes every board frame, and actions pumped over the socket. See
-//! docs/architecture.md ("Terminal service").
+//! publishes every board frame, and actions pumped over the socket. Nothing
+//! on the terminal's input path may wait on the socket.
 //!
 //! The connection (`Link`) is separate from what the board is owed
 //! (`Session`): a reconnect hands the same session a new link, keeping the

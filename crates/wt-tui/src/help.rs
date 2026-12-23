@@ -7,6 +7,19 @@
 //!
 //! An entry may end with `// ` and words a person would search for that its
 //! meaning does not say (`/cleanup` finds `c` and `d`). They are never drawn.
+
+/// Choosing a new binding:
+/// - a lowercase letter acts on the row under the cursor, its capital is the
+///   same verb at a wider scope or that verb's palette (`d` / `D`, `w` /
+///   `W`). Capitals that do not follow this (`F`, `P`, `R`, `U` and more)
+///   are exceptions, not precedents;
+/// - a frequent action gets one unshifted key, a rare one a place in a
+///   palette (`a`, `;`, `M`);
+/// - one key per action, no aliases. `F12` stays beside Enter because it
+///   also leaves a session;
+/// - the key that opens a layer also confirms or closes it;
+/// - nothing destructive runs on one key without a confirmation;
+/// - no action needs a chord only the kitty keyboard protocol can send.
 pub(crate) const LINES: &[&str] = &[
     "Navigation",
     "  j / k, arrows      Move cursor",
@@ -68,7 +81,7 @@ pub(crate) const LINES: &[&str] = &[
     "  Shift+F10          Stop the shell session (confirmation) // terminal kill",
     "  F11                Enter the diff session",
     "  Shift+F11          Stop the diff session (confirmation)",
-    "  C                  Close idle agent sessions: s / C this section, a whole board (confirmation) // cleanup kill stop sessions",
+    "  C                  Close idle agent sessions: s / C this section, a whole board // cleanup kill stop sessions",
     "",
     "Organize",
     "  v                  Move to section: j/k pick, / searches or names a new one, Enter or v moves // group folder file new create",

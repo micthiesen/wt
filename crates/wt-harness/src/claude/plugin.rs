@@ -5,7 +5,9 @@
 //! the inbox; the mod claims it and submits it with `$.prompt.submit`
 //! (`asUser`) or runs it with `$.command.run`. Claude Code 2.1.339 and
 //! later are compiled ahead of time and ignore `BUN_INSPECT`, so this
-//! replaces the Inspector route for the sessions wt starts.
+//! replaces the Inspector route for the sessions wt starts. Claude Code's own
+//! messages between sessions are not used: they arrive marked as not typed by
+//! the user, and agents then asked again for approval already given.
 //!
 //! The protocol rests on `rename` being atomic: wt posts `new/<id>.json`,
 //! the mod claims it by renaming it into `cur/`, and wt withdraws one the

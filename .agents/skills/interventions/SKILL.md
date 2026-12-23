@@ -137,5 +137,4 @@ pattern recurred. A fix whose pattern did not drop after two runs is reopened,
 not counted as done.
 
 When a run changes what wt is for, or moves a row in the philosophy's
-duplicates table, update `docs/philosophy.md` and the docs that mirror the
-changed behaviour in the same change.
+duplicates table, update `docs/philosophy.md` in the same change.

@@ -80,7 +80,7 @@ pub(super) fn create(
 }
 
 /// The name prompt for a new worktree. The model names the host it opens
-/// for in the prompt's label.
+/// for in the prompt's label, which says in full what an empty field expects.
 pub fn new_worktree_prompt(initial: &str, placement: Option<crate::CreatePlacement>) -> UiModal {
     UiModal::Text {
         action: TextAction::Create { placement },

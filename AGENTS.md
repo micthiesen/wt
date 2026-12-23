@@ -12,30 +12,23 @@ the application library crates (`wt-app-core`, `wt-ops`, `wt-sources`,
 `wt-tui` over the board model and action protocol in `wt-board`. The engine (state database, sources, controller, automations,
 maintenance, events listener) runs in one wt service process
 per repository; the board is a client of it over a Unix socket, or composes
-the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
-`docs/architecture.md` "Terminal service").
+the same engine itself with `WT_SERVICE=off`.
 
 ## Working in this repository
 
 - Follow the current task and user authorization for branches, commits,
   releases, and external writes.
-- Read `docs/architecture.md` before changing composition, source scheduling,
-  host routing, or terminal interaction. Read `docs/fleet.md` before changing
-  status, manager, or automation agency, and `docs/philosophy.md` before
-  adding anything that re-implements a harness mechanic (delivery, session
-  lifecycle, idle detection, skills distribution) or grows the always-loaded
-  instructions block or worker protocol.
-- Keep the source of truth current: `docs/configuration.md` mirrors
-  `wt-config`, and `cargo xtask docs-check` (in the gate) fails when it
-  drifts. A command's behaviour lives in its Clap help and a key's in the
-  board's `?` table; `docs/tui.md` explains panes and concepts, not keys,
-  and a new binding follows its "Keys" section.
-  Feature semantics live in
-  `docs/automations.md`, `docs/github-events.md`, `docs/stacked-prs.md`,
-  `docs/owed.md` (what a worktree still owes), and `docs/manager.md`.
-- Changes to update/recovery, skills distribution, or worktree checkouts
-  also update `docs/updates.md`, `docs/skills.md`, or `docs/worktrees.md`,
-  respectively. Bundled skills are
+- Read the `//!` header of a crate's `lib.rs` and of the module you change
+  first: it holds the rules for the whole crate or module. Read
+  `docs/fleet.md` before changing status, manager, or automation agency, and
+  `docs/philosophy.md` before adding anything that re-implements a harness
+  mechanic (delivery, session lifecycle, idle detection, skills distribution)
+  or grows the always-loaded instructions block or worker protocol.
+- A command's behaviour is documented in its Clap help, a key in the board's
+  `?` table, and a configuration key in the doc comment on its field in
+  `crates/wt-config/src/schema.rs` or at the end of `load.rs`. These are what
+  users read, so change them with the behaviour.
+- Bundled skills are
   brand-neutral because wt is OSS. Edit bundled sources in this repository and
   distribute them with `wt skills sync`; do not edit installed copies. Replace
   the managed `instructions.md` block instead of appending; worktree rules go
@@ -43,11 +36,10 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   Both keep their enforced line budgets.
 - wt supports macOS only and has no CI test run: `cargo xtask preflight` is
   the gate, `cargo xtask release` builds releases on an Apple silicon Mac and
-  GitHub only publishes them (`docs/ci.md`). Only the `wt-app`
+  GitHub only publishes them. Only the `wt-app`
   shim carries the release version and build identity.
   Other crates stay at `0.0.0` and read identity through `wt::build_info`
-  (`cargo xtask deps-check` refuses a compile-time read). Update
-  `docs/ci.md` with any workflow change.
+  (`cargo xtask deps-check` refuses a compile-time read).
 - Claude Code keeps OAuth credentials in both `~/.claude/.credentials.json`
   and the macOS Keychain item `Claude Code-credentials`, and refreshes only
   the Keychain on macOS. Code that ever reads them must take the
@@ -67,7 +59,7 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   snapshot and action protocol (no rendering), `wt-vcs` Git operations,
   `wt-lifecycle` worktree safety, `wt-harness` agent adapters, and the
   application layers in order `wt-app-core`, `wt-ops`, `wt-sources`, `wt-host`,
-  `wt-cli` (see `docs/architecture.md`): move an item down a layer rather than
+  `wt-cli`: move an item down a layer rather than
   reach upward. Keep pure domain rules in `wt-core` or the owning domain crate.
 - When adding a faster or alternate path for an existing action, share the
   original's validation through one helper instead of copying or dropping it,
@@ -77,6 +69,9 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   prepared snapshots through `wt-runtime`; actions go through the host service
   and tracked controller. Use scoped cancellation and preserve accepted
   mutations through shutdown drains.
+- To try an optimized build locally, use `cargo build --profile fast -p wt-app
+  -p wt-launcher` (in `target/fast/`): `--release` links for minutes and is only
+  for published builds.
 - Run focused Cargo tests for changed crates, then the relevant workspace gate
   when shared contracts are stable. Before pushing to `main` or a release tag,
   commit and run `cargo xtask preflight` (about 3 minutes; the gate, packaging
@@ -84,6 +79,47 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   pre-push hook and `cargo xtask release` require (a version-only release
   commit inherits its parent's). Keep fixtures isolated from live worktrees,
   accounts, and agent sessions.
+
+## Knowledge lives in the code
+
+There are no documents beside the code: no guides, references, plans, progress
+notes, changelogs or package READMEs. They go stale while the code changes, and
+agents then trust the wrong one. The gate (`cargo xtask docs-check`) refuses
+every Markdown file except `README.md`, `AGENTS.md` files, skills, eval
+fixtures, and two pages that no code can hold: `docs/philosophy.md` (what wt is
+for and what it leaves to the harness) and `docs/fleet.md` (who may do what, and
+why). Those two record decisions, not mechanics; change one only when the
+decision changes. What the code cannot show goes in a comment next to it, a
+repeatable procedure in a skill, history in the commit message, and a plan in
+the conversation or an artifact.
+
+### Comments
+
+Write a comment only for what a reader cannot get from the code, its names and
+its types:
+
+- why it is this way, when another way looks better or simpler;
+- a rule from outside: a protocol, a quirk of Git, GitHub, tmux, macOS or a
+  harness, a limit, a stored format. Link the source when there is one;
+- a promise other code relies on, or an order that matters;
+- the failure it prevents, when whoever simplifies the code would not see it;
+- the unit, range or origin of a number: measured, required, or a guess.
+
+How to write it:
+
+- Put it at the narrowest place it governs: a line, a function, or the `//!`
+  header of the module or crate it holds for. State a fact once and refer to
+  that item by name elsewhere.
+- Be brief: usually one or two lines, in plain sentences and the present tense.
+- A `pub` item's doc comment says what a caller must know that the signature
+  does not. `///` on a Clap argument or command is help text for users.
+- Do not restate the code, narrate a change ("now", "no longer", "moved from"),
+  tell history, or leave commented-out code. Git has the history. An old format
+  that stored data still has is a present fact and stays.
+- If the comment explains confusing code, first try a better name or shape. If
+  a type, an assertion or a test can hold the rule, prefer that.
+- A comment is part of the change: read those near the code you touch and fix
+  or delete what is no longer true. A wrong comment is worse than none.
 
 ## Load-bearing contracts
 
@@ -228,7 +264,3 @@ the same engine itself with `WT_SERVICE=off` (`docs/service.md`,
   never declares a stack current from cached data.
 - Hold state is self-expiring and resource-scoped. Recheck the exact hold ID
   immediately before honoring it; an unknown or stale copy creates no freeze.
-
-See [docs/architecture.md](docs/architecture.md) for the module map and
-[docs/fleet.md](docs/fleet.md) for status and coordination policy, and
-[docs/philosophy.md](docs/philosophy.md) for wt's boundary with the harness.

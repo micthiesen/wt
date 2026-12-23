@@ -32,7 +32,7 @@ pub enum SkillsCommand {
         #[arg(long)]
         force: bool,
     },
-    /// Show the bundled content for one unit.
+    /// Show one unit's installed and bundled content at each place it goes.
     Diff {
         /// The unit, as `wt skills status` names it.
         unit: String,

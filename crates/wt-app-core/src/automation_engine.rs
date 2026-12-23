@@ -551,7 +551,8 @@ impl AutomationEngine {
     }
 
     /// The queue as of the latest pass, oldest first, without intents held
-    /// only by unmet requirements (docs/automations.md does not count those).
+    /// only by unmet requirements: a tracker action on a worktree with no
+    /// issue may never run, and would show as queued for good.
     pub fn queued(&self) -> Vec<QueuedFire> {
         let mut queued = self
             .intents
@@ -2073,8 +2074,6 @@ fn is_wake(fire: &AutomationFire) -> bool {
         || wt_automations::is_due_wake(fire)
 }
 
-/// The rule name a person reads: every watch fire runs under one implicit
-/// rule whose id says nothing.
 /// The attention line for a fire queued `waited_ms` without running.
 fn still_waiting(rule: &str, waited_ms: i64, reason: &str) -> FeedEvent {
     FeedEvent::Automation {
@@ -2086,6 +2085,8 @@ fn still_waiting(rule: &str, waited_ms: i64, reason: &str) -> FeedEvent {
     }
 }
 
+/// The rule name a person reads: every watch fire runs under one implicit
+/// rule whose id says nothing.
 fn shown_rule(fire: &AutomationFire) -> String {
     if fire.watch.is_some() {
         "watch".into()
@@ -2497,8 +2498,8 @@ mod tests {
                 fire.waiting_for.clone()
             }));
         }
-        // An unmet requirement is not reported as queued (docs/automations.md);
-        // once met, the fire waits visibly for the busy session.
+        // An unmet requirement is not reported as queued; once met, the fire
+        // waits visibly for the busy session.
         assert_eq!(
             waiting_for,
             [None, Some("session busy on worktree".to_owned())]

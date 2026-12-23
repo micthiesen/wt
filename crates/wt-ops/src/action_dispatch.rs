@@ -907,6 +907,9 @@ fn mcp_event_vars(events: &[&wt_automations::McpEvent]) -> Result<Vec<(String, S
     Ok(vars)
 }
 
+/// The fence helps the agent read the text as data. It is no security
+/// boundary: whoever can write to the event's source puts words in front of a
+/// session, which is why the loader allows no shell or headless action here.
 fn one_mcp_event_vars(event: &wt_automations::McpEvent) -> Vec<(String, String)> {
     let label = |text: &str| -> String {
         text.chars()

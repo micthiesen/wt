@@ -64,6 +64,8 @@ impl ClaudePaths {
     pub fn config_file(&self) -> PathBuf {
         self.home.join(".claude.json")
     }
+    /// Claude's rate-limit windows, written by the user's own statusline
+    /// script. wt only reads it; without that script there is no reading.
     pub fn usage_file(&self) -> PathBuf {
         self.home.join(".cache/claude-statusline-usage.json")
     }

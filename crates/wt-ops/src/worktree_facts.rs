@@ -242,7 +242,9 @@ async fn unpushed(
 }
 
 /// The revision `ahead_of_base` counts from: the recorded base, or the
-/// trunk as the main clone last fetched it.
+/// trunk as the main clone last fetched it. A trunk fork records the bare
+/// branch name, but the local branch of that name can be far behind origin's
+/// and would count hundreds of the base's commits as the row's.
 async fn base_ref(context: &AppContext, path: &Path, base: &str) -> String {
     let trunk = &context.config.branch.base;
     let requested = if base.is_empty() {

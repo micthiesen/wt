@@ -32,7 +32,9 @@ pub struct RefreshPolicy {
 pub enum Persistence<T> {
     /// Restored at start as `Provenance::Restored`, saved after live fetches.
     Disk(DiskCache<T>),
-    /// Never restored; the reason is part of the declaration.
+    /// Never restored; the reason is part of the declaration. For whatever
+    /// reads SQLite, logs or live process state: the original is at hand, and
+    /// a saved copy could only disagree with it.
     Never(&'static str),
 }
 
@@ -1025,8 +1027,9 @@ where
 }
 
 /// A source whose fetch may decline to observe anything, e.g. because its key
-/// set comes from another source that is not yet confirmed. `Ok(None)` keeps
-/// the current data, provenance and state; a later invalidation retries.
+/// set comes from another source that is not yet confirmed: a read of
+/// restored keys would be published as live. `Ok(None)` keeps the current
+/// data, provenance and state; a later invalidation retries.
 pub fn start_skippable_source<T, E, F, Fut>(
     scope: &TaskScope,
     spec: SourceSpec<T>,

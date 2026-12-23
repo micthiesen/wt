@@ -157,7 +157,8 @@ pub enum WorktreeEventKind {
     /// A message sent to this worktree's agent with `wt agent send`,
     /// `wt agent start` or the manager.
     Message {
-        /// The sending worktree's slug, `manager`, or `None` for the person.
+        /// The sending worktree's slug, `manager`, `wt` for a prompt wt sent
+        /// itself, or `None` for the person.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
         /// First line of the text.

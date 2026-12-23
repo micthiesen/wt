@@ -613,7 +613,7 @@ pub async fn stop_managed_session(
     }
 }
 
-/// What became of one session an idle-close confirmation showed.
+/// What became of one session an idle close named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdleClose {
     /// Closed, in the state a fresh read found it in.
@@ -764,8 +764,8 @@ async fn background_work(
     )
 }
 
-/// Close one live worktree agent session that a board confirmation showed
-/// as idle, gracefully as `; d` does, and only while it is still the session
+/// Close one live worktree agent session that the board showed as idle,
+/// gracefully as `; d` does, and only while it is still the session
 /// shown, in the kind shown (`seen`), no terminal is attached, nothing is
 /// being delivered to it, and its own live status still says no turn is in
 /// progress. Claude Code is checked under its session and send locks (see
@@ -970,7 +970,7 @@ async fn close_idle_session_with(
     if selection.managed_name.as_deref() == Some(wt_board::IDLE_MANAGER_NAME) {
         bail!("the manager session is never closed as idle");
     }
-    // Only a finished turn is closable, whatever the confirmation carried.
+    // Only a finished turn is closable, whatever the request carried.
     if !seen.is_idle() {
         return Ok(IdleClose::Kept(seen.kept_reason().into()));
     }
@@ -1017,6 +1017,8 @@ async fn close_idle_session_with(
             None
         };
         let request = wt_harness::IdleCloseRequest {
+            // No instructions, so no date in the summary, for the reason
+            // `MANAGER_IDLE_COMPACT_ARGS` gives.
             compact: owner.as_ref().map(|_| String::new()),
             owner: owner.as_ref().map(|owner| owner.id().to_owned()),
             after_compaction: None,
@@ -1149,8 +1151,7 @@ const COMPACTION_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 /// session's locks (`wt_core::compact_close::PendingClose`). A session that
 /// does anything but compact and settle is left open, its close taken
 /// back. This runs in the process that asked, holding `owner` throughout:
-/// the wt service, a board running the engine itself, or on a remote host
-/// the `wt _host` of that connection. If that process ends first, the
+/// the wt service, or a board running the engine itself. If it ends first, the
 /// session's mark names an owner that is gone and stops counting at once
 /// (`wt_harness::close_marker`): it stays open, compacted.
 async fn close_after_compaction(

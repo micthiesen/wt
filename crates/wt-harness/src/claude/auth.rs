@@ -261,8 +261,8 @@ impl Window {
     }
 }
 
-/// One settings file's windows: per model (\`modelSettings\`, which
-/// \`/autocompact\` writes) and for every model.
+/// One settings file's windows: per model (`modelSettings`, which
+/// `/autocompact` writes) and for every model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct FileWindows {
     per_model: Vec<(String, Window)>,
@@ -271,19 +271,19 @@ struct FileWindows {
 
 /// What Claude Code's settings say about when it compacts, read the way
 /// it reads them, so wt counts context against the same window and waits
-/// on the same idle compaction. A window passed with \`--autocompact\` is
+/// on the same idle compaction. A window passed with `--autocompact` is
 /// not seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompactionSettings {
-    /// \`CLAUDE_CODE_AUTO_COMPACT_WINDOW\`, which beats every setting.
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which beats every setting.
     env_window: Option<Window>,
     /// In precedence order, lowest first.
     files: Vec<FileWindows>,
-    /// \`CLAUDE_CODE_DISABLE_1M_CONTEXT\`: every model runs at 200K.
+    /// `CLAUDE_CODE_DISABLE_1M_CONTEXT`: every model runs at 200K.
     no_1m: bool,
-    /// \`idleCompaction\`, off too under \`DISABLE_AUTO_COMPACT\`.
+    /// `idleCompaction`, off too under `DISABLE_AUTO_COMPACT`.
     pub idle_compaction: bool,
-    /// \`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS\`: the context size from which
+    /// `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`: the context size from which
     /// Claude Code compacts a conversation left idle.
     pub idle_min_tokens: u64,
 }
@@ -292,11 +292,11 @@ pub struct CompactionSettings {
 const LEAST_WINDOW: u64 = 100_000;
 /// Claude Code's idle threshold when none is set.
 const IDLE_MIN_DEFAULT: u64 = 200_000;
-/// \`auto\` on a model with a native 1M window.
+/// `auto` on a model with a native 1M window.
 const AUTO_ON_1M: u64 = 400_000;
 
 impl CompactionSettings {
-    /// From \`files\` (\`settings_files\`, later beats earlier) and this
+    /// From `files` (`settings_files`, later beats earlier) and this
     /// process's environment, which the sessions wt starts inherit.
     pub fn read(files: &[PathBuf]) -> Self {
         Self::read_with(files, |name| std::env::var(name).ok())
@@ -322,7 +322,7 @@ impl CompactionSettings {
             else {
                 continue;
             };
-            // A settings file's \`env\` is set in the session over what it
+            // A settings file's `env` is set in the session over what it
             // inherited.
             for name in NAMES {
                 if let Some(value) = settings.get("env").and_then(|block| block.get(name)) {
@@ -383,7 +383,7 @@ impl CompactionSettings {
         }
     }
 
-    /// The context window of \`model\` (a transcript's model id) as Claude
+    /// The context window of `model` (a transcript's model id) as Claude
     /// Code sizes it.
     pub fn model_window(&self, model: Option<&str>) -> u64 {
         if self.no_1m {
@@ -392,13 +392,13 @@ impl CompactionSettings {
         model.map_or(1_000_000, model_window)
     }
 
-    /// The tokens at which \`model\`'s conversation compacts, which Claude
+    /// The tokens at which `model`'s conversation compacts, which Claude
     /// Code's own status line counts context against: the environment
     /// beats a window saved for the model, which beats one for every
-    /// model, and a later file beats an earlier one. \`auto\`, or nothing
+    /// model, and a later file beats an earlier one. `auto`, or nothing
     /// set, is 400K on a model with a native 1M window and the model's
     /// window otherwise. Claude Code keeps it between 100K and the model's
-    /// window. (\`auto\` runs past 400K in a few cases wt does not see, such
+    /// window. (`auto` runs past 400K in a few cases wt does not see, such
     /// as a session resumed already past it.)
     pub fn window(&self, model: Option<&str>) -> u64 {
         let model_window = self.model_window(model);
@@ -424,8 +424,8 @@ impl CompactionSettings {
     }
 }
 
-/// Whether a \`modelSettings\` key names \`model\`: the same id, with or
-/// without a \`[1m]\` suffix or a date.
+/// Whether a `modelSettings` key names `model`: the same id, with or
+/// without a `[1m]` suffix or a date.
 fn names_model(key: &str, model: &str) -> bool {
     let bare = |id: &str| id.trim_end_matches("[1m]").to_owned();
     let (key, model) = (bare(key), bare(model));
@@ -436,7 +436,7 @@ fn names_model(key: &str, model: &str) -> bool {
 }
 
 /// A model's context window from its id: 1M for the Fable models, Sonnet 5
-/// and later, Haiku 5.5 and Opus 4.7 and later, or any \`[1m]\` variant;
+/// and later, Haiku 5.5 and Opus 4.7 and later, or any `[1m]` variant;
 /// 200K for earlier ones. An id of no known family is taken as a current
 /// model.
 fn model_window(model: &str) -> u64 {
@@ -451,8 +451,8 @@ fn model_window(model: &str) -> u64 {
     else {
         return 1_000_000;
     };
-    // \`claude-opus-4-7\` names its version after the family,
-    // \`claude-3-5-sonnet-20241022\` before it. A date is no version.
+    // `claude-opus-4-7` names its version after the family,
+    // `claude-3-5-sonnet-20241022` before it. A date is no version.
     let version: Vec<u32> = parts[at + 1..]
         .iter()
         .take_while(|part| part.len() < 8)

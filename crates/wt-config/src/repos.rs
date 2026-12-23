@@ -1,6 +1,36 @@
 //! `[repos.<name>]`: the repositories one user configuration manages. Each
 //! table is that repository's settings, merged over the shared ones the way
 //! a repository file is. With the table present no repository file is read.
+//!
+//! ```toml
+//! [branch]
+//! prefix = "yourname" # shared
+//!
+//! [repos.app]
+//! primary = true
+//! [repos.app.paths]
+//! main_clone = "~/Code/app"
+//! worktree_root = "~/Code/app-wt"
+//!
+//! [repos.relay]
+//! inherit = ["branch", "harness"]
+//! [repos.relay.paths]
+//! main_clone = "~/Code/relay"
+//! worktree_root = "~/Code/relay-wt"
+//! ```
+//!
+//! Beside the ordinary sections a table takes two keys. `primary` marks the
+//! one repository a board opens on, which commands outside every repository
+//! are for; a lone repository needs no mark. `inherit` lists the only shared
+//! sections it takes; without it, it takes them all. A name is lowercase
+//! letters, digits, `-` and `_`.
+//!
+//! `[paths]` and `[tmux] socket` are never shared, so each repository sets its
+//! own paths. `wt --repo <name>` or `$WT_REPO` picks a repository; otherwise
+//! the current directory does. A setup that had `[paths]` only in the user
+//! configuration kept its files in the common places; to keep them after
+//! listing it here, set `state_db`, `cache_db` and `[tmux] socket` to the old
+//! values in its table.
 
 use std::collections::BTreeSet;
 use std::fs;

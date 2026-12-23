@@ -1,6 +1,6 @@
 [package]
 name = "wt-cli"
-# Fixed: only the shipped binary carries the release version (docs/ci.md).
+# Fixed: only the shipped binary carries the release version (see crates/xtask/src/deps.rs).
 version = "0.0.0"
 publish = false
 edition.workspace = true
