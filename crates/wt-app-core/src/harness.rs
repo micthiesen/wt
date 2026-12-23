@@ -1870,6 +1870,23 @@ pub async fn read_primary(path: &Path, fallback: HarnessId) -> HarnessId {
         .unwrap_or(fallback)
 }
 
+/// Answer Claude's folder trust question for this repository, where the next
+/// session nobody watches is a Claude one.
+pub async fn trust_repository(ctx: &AppContext) -> Result<()> {
+    let primary = read_primary(
+        &ctx.config.paths.cache_root.join("harness.json"),
+        ctx.config.harness.primary,
+    )
+    .await;
+    if primary != HarnessId::Claude {
+        return Ok(());
+    }
+    let settings = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map_or_else(|| ctx.home.clone(), PathBuf::from)
+        .join(".claude.json");
+    Ok(wt_harness::trust_repository(&settings, &ctx.config.paths.main_clone).await?)
+}
+
 pub fn persist_primary(cache_root: &Path, id: HarnessId) -> Result<()> {
     let path = cache_root.join("harness.json");
     let mut root = match fs::read(&path) {

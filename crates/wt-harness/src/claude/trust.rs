@@ -1,7 +1,7 @@
 use std::{
-    collections::BTreeSet,
     fs,
     io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -25,6 +25,8 @@ pub enum TrustError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("{clone} is not trusted in {path}: open claude there once and accept the question")]
+    Lost { path: PathBuf, clone: PathBuf },
 }
 
 fn lock(path: &Path) -> Result<fs::File, TrustError> {
@@ -81,9 +83,12 @@ fn read_projects(path: &Path) -> Result<(Value, Map<String, Value>), TrustError>
 fn write_atomic(path: &Path, value: &Value) -> Result<(), TrustError> {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("wt-{}-{seq}.tmp", std::process::id()));
+    // It holds account details, so the copy is never readable more widely.
+    let mode = fs::metadata(path).map_or(0o600, |found| found.permissions().mode() & 0o777);
     let mut f = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
+        .mode(mode)
         .open(&tmp)
         .map_err(|source| TrustError::Io {
             path: tmp.clone(),
@@ -107,82 +112,54 @@ fn write_atomic(path: &Path, value: &Value) -> Result<(), TrustError> {
     })
 }
 
-/// Mark only requested paths trusted, preserving every unrelated Claude JSON
-/// field. Callers choose the settings file explicitly; no real-user path is
-/// consulted by this helper.
-pub fn ensure_trusted_paths(path: &Path, wanted: &[PathBuf]) -> Result<Vec<PathBuf>, TrustError> {
-    let _guard = lock(path)?;
-    if !path.exists() {
-        return Ok(wanted.to_vec());
-    }
-    let (mut data, mut projects) = read_projects(path)?;
-    for project_path in wanted {
-        let key = project_path.to_string_lossy().into_owned();
-        let mut project = projects
-            .get(&key)
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        project.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
-        projects.insert(key, Value::Object(project));
-    }
-    let Some(root) = data.as_object_mut() else {
-        return Ok(wanted.to_vec());
+const TRUSTED: &str = "hasTrustDialogAccepted";
+
+fn trusted(projects: &Map<String, Value>, key: &str) -> bool {
+    projects.get(key).and_then(|project| project.get(TRUSTED)) == Some(&Value::Bool(true))
+}
+
+/// Answer Claude's folder trust question for a repository, as accepting it
+/// once in any of its checkouts would: Claude (measured with 2.1.357) records
+/// the answer under the main clone, for every worktree of it. Without an
+/// answer an unattended session waits at the question forever. Nothing is
+/// written when it was answered, or when Claude never ran for this user.
+///
+/// Claude rewrites the whole file from a snapshot it read seconds earlier, so
+/// a write of ours can be gone a moment later; it is read back and repeated.
+pub async fn trust_repository(settings: &Path, main_clone: &Path) -> Result<(), TrustError> {
+    // The file may be a symlink into someone's dotfiles, which stays one.
+    let Ok(file) = settings.canonicalize() else {
+        return Ok(());
     };
-    root.insert("projects".into(), Value::Object(projects));
-    write_atomic(path, &data)?;
-    let (_, after) = read_projects(path)?;
-    let untrusted = wanted
-        .iter()
-        .filter(|p| {
-            after
-                .get(p.to_string_lossy().as_ref())
-                .and_then(|p| p.get("hasTrustDialogAccepted"))
-                != Some(&Value::Bool(true))
-        })
-        .cloned()
-        .collect();
-    Ok(untrusted)
-}
-
-/// [`ensure_trusted_paths`], tried again when the write did not stick.
-/// Claude Code rewrites the whole file from a snapshot it read seconds
-/// earlier, so a complete, atomic write of ours can be gone a moment later.
-pub async fn ensure_trusted_paths_retry(
-    path: &Path,
-    wanted: &[PathBuf],
-) -> Result<Vec<PathBuf>, TrustError> {
-    for (attempt, delay) in [0, 60, 200].into_iter().enumerate() {
-        if delay != 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    let clone = main_clone
+        .canonicalize()
+        .unwrap_or_else(|_| main_clone.to_owned());
+    let key = clone.to_string_lossy();
+    for delay in [60, 200, 400] {
+        {
+            let _guard = lock(&file)?;
+            let (mut data, mut projects) = read_projects(&file)?;
+            if trusted(&projects, &key) {
+                return Ok(());
+            }
+            let project = projects
+                .entry(key.as_ref())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let (Some(project), true) = (project.as_object_mut(), data.is_object()) {
+                project.insert(TRUSTED.into(), Value::Bool(true));
+                data["projects"] = Value::Object(projects);
+                write_atomic(&file, &data)?;
+            }
         }
-        let remaining = ensure_trusted_paths(path, wanted)?;
-        if remaining.is_empty() {
-            return Ok(Vec::new());
-        }
-        if attempt == 2 {
-            return Ok(remaining);
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
-    unreachable!("fixed trust retry loop always returns")
-}
-
-/// `current` and the worktrees beside it that Claude already has an entry
-/// for (`known`). A stale flush loses every entry written since its
-/// snapshot, not one, so trusting only `current` would leave the others lost.
-pub fn sibling_paths_to_repair(
-    current: &Path,
-    known: impl IntoIterator<Item = PathBuf>,
-) -> Vec<PathBuf> {
-    let base = current.parent();
-    let known: BTreeSet<_> = known.into_iter().collect();
-    std::iter::once(current.to_owned())
-        .chain(
-            known
-                .into_iter()
-                .filter(|p| p.parent() == base && p != current),
-        )
-        .collect()
+    if trusted(&read_projects(&file)?.1, &key) {
+        return Ok(());
+    }
+    Err(TrustError::Lost {
+        path: file,
+        clone: clone.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -190,23 +167,35 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    #[test]
-    fn trust_write_is_atomic_and_preserves_extensions() {
+    #[tokio::test]
+    async fn trust_is_recorded_once_beside_everything_else_the_file_holds() {
         let tmp = tempdir().unwrap();
-        let path = tmp.path().join("claude.json");
-        fs::write(
-            &path,
-            r#"{"future":7,"projects":{"/tmp/wt":{"other":true}}}"#,
-        )
-        .unwrap();
-        assert!(
-            ensure_trusted_paths(&path, &[PathBuf::from("/tmp/wt")])
-                .unwrap()
-                .is_empty()
-        );
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let clone = tmp.path().canonicalize().unwrap().join("repo");
+        fs::create_dir(&clone).unwrap();
+        let key = clone.to_str().unwrap();
+        let real = tmp.path().join("real.json");
+        let link = tmp.path().join("claude.json");
+        let start = serde_json::json!({"future": 7, "projects": {key: {"other": true}}});
+        fs::write(&real, start.to_string()).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        trust_repository(&link, &clone).await.unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&real).unwrap()).unwrap();
         assert_eq!(saved["future"], 7);
-        assert_eq!(saved["projects"]["/tmp/wt"]["other"], true);
-        assert_eq!(saved["projects"]["/tmp/wt"]["hasTrustDialogAccepted"], true);
+        assert_eq!(saved["projects"][key]["other"], true);
+        assert_eq!(saved["projects"][key][TRUSTED], true);
+        assert!(link.is_symlink());
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // An answer already there is left alone, byte for byte.
+        fs::write(&real, saved.to_string()).unwrap();
+        trust_repository(&link, &clone).await.unwrap();
+        assert_eq!(fs::read_to_string(&real).unwrap(), saved.to_string());
+
+        let absent = tmp.path().join("absent.json");
+        trust_repository(&absent, &clone).await.unwrap();
+        assert!(!absent.exists());
     }
 }
