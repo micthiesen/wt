@@ -27,7 +27,7 @@ pub use mainline::{
 pub use origin::{FetchOriginOptions, FetchOriginReport, FetchedRefs};
 pub use repository::{
     FleetScan, GitRepository, RepositoryConfig, RepositoryError, WorktreeRecord, WorktreeSnapshot,
-    operation_in_progress, stack_parent_refs,
+    git_metadata_paths, operation_in_progress, stack_parent_refs,
 };
 pub use status::GitStatus;
 pub use unpushed::{origin_base_refs, origin_moved_past, unpushed_beyond};

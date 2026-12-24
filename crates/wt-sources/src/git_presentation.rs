@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use wt_board::{Board, GitPresentation, LandingKind};
 use wt_core::Domain;
 use wt_github::{GithubData, PullRequest};
-use wt_platform::process::CommandSpec;
+use wt_platform::process::{CommandSpec, ProcessError, ProcessOutput};
 use wt_runtime::{
     DiskCache, Persistence, RefreshPolicy, SourceHandle, SourceSnapshot, SourceSpec, SourceState,
     Stamp, TaskScope, derived_channel, leaf_channel,
@@ -55,7 +55,7 @@ const MAX_UNTRACKED_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 pub type PresentationMap = BTreeMap<String, GitFact>;
 
 /// `merge-tree` results keyed on the exact `(HEAD sha, base sha)` pair, so the
-/// probe (which can write tree objects) runs once per pair. `None` values are
+/// probe runs once per pair. `None` values are
 /// a known-unknown result, such as a Git without `merge-tree --write-tree`.
 type ConflictCache = std::sync::Mutex<HashMap<(String, String), Option<Vec<String>>>>;
 
@@ -70,28 +70,31 @@ struct ActivityAnchors {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitFact {
-    identity: FactIdentity,
-    presentation: GitPresentation,
+    pub(crate) identity: FactIdentity,
+    pub(crate) presentation: GitPresentation,
+    /// Where the row's own work starts: its merge base with its base branch.
+    #[serde(default)]
+    pub(crate) merge_base: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct FactIdentity {
-    path: String,
-    branch: String,
-    head: Option<String>,
-    base_branch: String,
-    base_sha: Option<String>,
-    pr: Option<PrIdentity>,
+pub(crate) struct FactIdentity {
+    pub(crate) path: String,
+    pub(crate) branch: String,
+    pub(crate) head: Option<String>,
+    pub(crate) base_branch: String,
+    pub(crate) base_sha: Option<String>,
+    pub(crate) pr: Option<PrIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct PrIdentity {
-    number: u64,
-    title: String,
-    head_oid: Option<String>,
-    state: String,
-    base: String,
-    merge_oid: Option<String>,
+pub(crate) struct PrIdentity {
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) head_oid: Option<String>,
+    pub(crate) state: String,
+    pub(crate) base: String,
+    pub(crate) merge_oid: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -154,6 +157,16 @@ struct CachedRow {
     /// the row was clean.
     activity_epoch: Option<u64>,
     anchors: ActivityAnchors,
+}
+
+impl CachedRow {
+    fn fact(&self) -> GitFact {
+        GitFact {
+            identity: self.identity.clone(),
+            presentation: self.presentation.clone(),
+            merge_base: self.anchors.merge_base.clone(),
+        }
+    }
 }
 
 /// A row whose facts must be read in full: its key, signature, identity,
@@ -230,10 +243,7 @@ impl PartialFacts {
         self.remaining = self.remaining.saturating_sub(1);
         let shown = self.shown.as_mut()?;
         if let Some(cached) = cache.get(&key) {
-            let fact = GitFact {
-                identity: cached.identity.clone(),
-                presentation: cached.presentation.clone(),
-            };
+            let fact = cached.fact();
             self.unpublished |= shown.get(&key) != Some(&fact);
             shown.insert(key, fact);
         }
@@ -732,15 +742,7 @@ fn scanned_live(git: &SourceSnapshot<Vec<WorktreeSnapshot>>) -> bool {
 fn presentation_map(cache: &HashMap<String, CachedRow>) -> PresentationMap {
     cache
         .iter()
-        .map(|(key, cached)| {
-            (
-                key.clone(),
-                GitFact {
-                    identity: cached.identity.clone(),
-                    presentation: cached.presentation.clone(),
-                },
-            )
-        })
+        .map(|(key, cached)| (key.clone(), cached.fact()))
         .collect()
 }
 
@@ -1435,15 +1437,17 @@ async fn read_activity(
             Some(known) => known,
             // A base already in HEAD's history rebases trivially.
             None if result.base_behind == Some(0) => Some(Vec::new()),
-            None => match base_conflicts(context, path, &pair.1, &pair.0, cancel).await {
-                ConflictProbe::Settled(value) => {
-                    if let Ok(mut cache) = conflicts.lock() {
-                        cache.insert(pair.clone(), value.clone());
+            None => {
+                match merge_conflicts(context, path, &pair.1, &pair.0, GIT_TIMEOUT, cancel).await {
+                    ConflictProbe::Settled(value) => {
+                        if let Ok(mut cache) = conflicts.lock() {
+                            cache.insert(pair.clone(), value.clone());
+                        }
+                        value
                     }
-                    value
+                    ConflictProbe::Failed { .. } => None,
                 }
-                ConflictProbe::Unknown => None,
-            },
+            }
         };
         anchors.conflict_pair = Some(pair);
     }
@@ -1468,65 +1472,79 @@ async fn diff_stat(
     Some(stat)
 }
 
-enum ConflictProbe {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ConflictProbe {
     /// A result that holds for this exact commit pair, including a
     /// known-unknown one from a Git that cannot run the probe.
     Settled(Option<Vec<String>>),
-    /// A transient failure; probe again next time.
-    Unknown,
+    /// No answer this time; the pair may be probed again.
+    Failed { timed_out: bool },
 }
 
-/// `merge-tree --write-tree` (Git 2.38+) between two commits. A `--quiet`
-/// pass first answers clean merges without writing tree objects; only a
-/// conflicting pair, or a Git without `--quiet`, runs the listing pass that
-/// writes them. Exit 129 from the listing means `--write-tree` itself is
-/// unsupported.
-async fn base_conflicts(
+impl From<ProcessError> for ConflictProbe {
+    fn from(error: ProcessError) -> Self {
+        Self::Failed {
+            timed_out: matches!(error, ProcessError::Timeout { .. }),
+        }
+    }
+}
+
+/// `merge-tree --write-tree` (Git 2.38+) between two commits. Exit 129 means
+/// that Git does not have it.
+///
+/// Not `--quiet`: Git 2.55 then exits 0 for a merge that conflicts in one
+/// directory when both sides changed a file in another that merges cleanly. The trees and
+/// files this writes instead go to a directory that is thrown away, or every
+/// commit and base move would leave some in the repository.
+pub(crate) async fn merge_conflicts(
     context: &AppContext,
     path: &Path,
-    base_sha: &str,
-    head_sha: &str,
+    ours: &str,
+    theirs: &str,
+    timeout: Duration,
     cancel: &CancellationToken,
 ) -> ConflictProbe {
-    let Some(quiet) = run_git(
-        context,
-        path,
-        ["merge-tree", "--write-tree", "--quiet", base_sha, head_sha],
-        cancel,
-    )
-    .await
-    else {
-        return ConflictProbe::Unknown;
+    const FAILED: ConflictProbe = ConflictProbe::Failed { timed_out: false };
+    let (_, Some(common)) = wt_vcs::git_metadata_paths(path).await else {
+        return FAILED;
     };
-    match quiet.status.code() {
-        Some(0) => return ConflictProbe::Settled(Some(Vec::new())),
-        Some(1 | 129) => {}
-        _ => return ConflictProbe::Unknown,
+    let Ok(Ok(scratch)) = tokio::task::spawn_blocking(tempfile::tempdir).await else {
+        return FAILED;
+    };
+    let args = [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        ours,
+        theirs,
+    ];
+    let mut spec = git_spec(path, args, timeout);
+    spec.env.extend([
+        ("GIT_OBJECT_DIRECTORY".into(), Some(scratch.path().into())),
+        (
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
+            Some(common.join("objects").into()),
+        ),
+        ("GIT_NO_LAZY_FETCH".into(), Some("1".into())),
+    ]);
+    let mut output = context.processes.run(spec, cancel).await;
+    if matches!(&output, Ok(output) if !matches!(output.status.code(), Some(0 | 1 | 129))) {
+        // A partial clone fetches the files it lacks, and has to keep them.
+        output = try_git(context, path, args, timeout, cancel).await;
     }
-    let Some(output) = run_git(
-        context,
-        path,
-        [
-            "merge-tree",
-            "--write-tree",
-            "--name-only",
-            "--no-messages",
-            "-z",
-            base_sha,
-            head_sha,
-        ],
-        cancel,
-    )
-    .await
-    .filter(|output| !output.stdout_truncated) else {
-        return ConflictProbe::Unknown;
+    let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;
+    let output = match output {
+        Ok(output) if output.stdout_truncated => return FAILED,
+        Ok(output) => output,
+        Err(error) => return error.into(),
     };
     if output.status.code() == Some(129) {
         return ConflictProbe::Settled(None);
     }
-    parse_merge_tree(output.status.code(), &output.stdout).map_or(ConflictProbe::Unknown, |files| {
-        ConflictProbe::Settled(Some(files))
-    })
+    parse_merge_tree(output.status.code(), &output.stdout)
+        .map_or(FAILED, |files| ConflictProbe::Settled(Some(files)))
 }
 
 /// The ref a branch name resolves to in this checkout: the local branch,
@@ -1889,7 +1907,32 @@ async fn run_git<I, S>(
     path: &Path,
     args: I,
     cancel: &CancellationToken,
-) -> Option<wt_platform::process::ProcessOutput>
+) -> Option<ProcessOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
+    try_git(context, path, args, GIT_TIMEOUT, cancel).await.ok()
+}
+
+/// [`run_git`] for a caller that treats a timeout apart from other failures,
+/// or allows less time.
+pub(crate) async fn try_git<I, S>(
+    context: &AppContext,
+    path: &Path,
+    args: I,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<ProcessOutput, ProcessError>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
+    let spec = git_spec(path, args, timeout);
+    context.processes.run(spec, cancel).await
+}
+
+fn git_spec<I, S>(path: &Path, args: I, timeout: Duration) -> CommandSpec
 where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString>,
@@ -1901,9 +1944,9 @@ where
         ("GIT_TERMINAL_PROMPT".into(), Some("0".into())),
         ("LC_ALL".into(), Some("C".into())),
     ];
-    spec.timeout = GIT_TIMEOUT;
+    spec.timeout = timeout;
     spec.output_limit = GIT_OUTPUT_LIMIT;
-    context.processes.run(spec, cancel).await.ok()
+    spec
 }
 
 fn parse_unmerged_paths(bytes: &[u8]) -> Vec<String> {
@@ -1932,6 +1975,31 @@ fn parse_unmerged_paths(bytes: &[u8]) -> Vec<String> {
     paths.sort();
     paths.dedup();
     paths
+}
+
+/// Every local row's facts read once, as the lane reads them.
+#[cfg(test)]
+pub(crate) async fn read_facts(context: &AppContext, state: &Value) -> PresentationMap {
+    let rows = context
+        .repository
+        .inventory_status(&context.cancellation)
+        .await
+        .unwrap();
+    let mut facts = PresentationMap::new();
+    for row in rows.iter().filter(|row| !row.worktree.is_main) {
+        let cache = ConflictCache::default();
+        let (presentation, _, anchors) =
+            enrich(context, row, state, None, &cache, &context.cancellation).await;
+        facts.insert(
+            wt_core::worktree_target_key(&row.worktree.target),
+            GitFact {
+                identity: fact_identity(row, state, None, &context.config.branch.base),
+                presentation,
+                merge_base: anchors.merge_base,
+            },
+        );
+    }
+    facts
 }
 
 #[cfg(test)]
@@ -1996,6 +2064,7 @@ mod tests {
                 GitFact {
                     identity: identity.clone(),
                     presentation: GitPresentation::default(),
+                    merge_base: None,
                 },
             )]),
             Domain::Presentation,
@@ -2171,6 +2240,7 @@ mod tests {
                     pr_title: Some("enriched title".into()),
                     ..GitPresentation::default()
                 },
+                merge_base: None,
             },
         )]);
         let mut board = Board {
@@ -3132,23 +3202,25 @@ mod tests {
 
         // An unresolvable commit is unknown, never clean, and is not cached.
         assert!(matches!(
-            base_conflicts(
+            merge_conflicts(
                 &fixture.ctx,
                 &worktree,
                 "0000000000000000000000000000000000000001",
                 &pair.0,
+                GIT_TIMEOUT,
                 &fixture.ctx.cancellation,
             )
             .await,
-            ConflictProbe::Unknown
+            ConflictProbe::Failed { timed_out: false }
         ));
         // A clean pair settles without listing.
         assert!(matches!(
-            base_conflicts(
+            merge_conflicts(
                 &fixture.ctx,
                 &worktree,
                 &pair.0,
                 &pair.0,
+                GIT_TIMEOUT,
                 &fixture.ctx.cancellation,
             )
             .await,
@@ -3306,6 +3378,7 @@ mod tests {
                     base_behind: Some(1),
                     ..GitPresentation::default()
                 },
+                merge_base: None,
             },
         )]);
         wt_runtime::conformance::persisted_source("git-presentation", Domain::Presentation, sample)

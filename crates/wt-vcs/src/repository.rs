@@ -416,7 +416,9 @@ fn parse_worktree_list(
     Ok(records)
 }
 
-pub(crate) async fn git_metadata_paths(path: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+/// The Git directory of the checkout at `path`, and the one it shares with
+/// the repository's other worktrees.
+pub async fn git_metadata_paths(path: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || git_metadata_paths_blocking(&path))
         .await
