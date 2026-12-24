@@ -93,6 +93,12 @@ fn busy_row(index: usize) -> BoardRow {
             base_conflicts: Some(vec!["src/login.rs".into(), "src/session/refresh.rs".into()]),
             ..Default::default()
         },
+        pair_conflicts: vec![crate::PairConflictView {
+            slug: "eng-1-session-refresh".into(),
+            id: wt_core::WorktreeId::parse("B4"),
+            files: vec!["src/session/refresh.rs".into()],
+            file_count: 1,
+        }],
         pr: Some(PrPresentation {
             number: Some(3000 + index as u64),
             state: Some("OPEN".into()),

@@ -176,6 +176,13 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
             moved: local_sources.diff.moved.clone(),
         },
     );
+    let pair_conflicts = crate::pair_conflicts::start(
+        scope,
+        context,
+        git_facts.clone(),
+        local_sources.git.view(),
+        local_sources.metadata.view(),
+    );
     let board = crate::git_presentation::overlay(
         scope,
         board,
@@ -200,6 +207,7 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         local_sources.metadata.clone(),
         row_history.view(),
     );
+    let board = crate::pair_conflicts::overlay(scope, board, pair_conflicts);
     let board = crate::titles::overlay(scope, board);
     let board = crate::session_board::overlay(
         scope,
@@ -536,6 +544,7 @@ mod tests {
         "dev-status",
         "session-discoveries",
         "git-presentation",
+        "pair-conflicts",
     ];
 
     /// Sources that read durable SQLite; it is authoritative and never cached.

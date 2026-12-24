@@ -98,6 +98,9 @@ fn add(board: &mut Board, host: &str, theirs: &Board, error: Option<&str>) {
             .id
             .take()
             .map(|id| wt_core::HostedWorktreeId::new(id, host));
+        for other in &mut row.pair_conflicts {
+            other.id = None;
+        }
         row.details.insert(0, format!("Repository: {host}"));
         if let Some(error) = error {
             row.details.insert(1, format!("Unavailable: {error}"));
@@ -285,6 +288,11 @@ mod tests {
         };
         let mut child = row("child", "C7");
         child.stack_parent = Some("one".into());
+        child.pair_conflicts = vec![crate::PairConflictView {
+            slug: "shipped".into(),
+            id: wt_core::WorktreeId::parse("F3"),
+            ..Default::default()
+        }];
         let theirs = Board {
             rows: vec![row("one", "B4"), child, row("shipped", "F3")],
             sections: vec![
@@ -365,6 +373,8 @@ mod tests {
         let child = &merged.rows[4];
         assert_eq!(child.host.as_deref(), Some("relay"));
         assert_eq!(child.id, None);
+        assert_eq!(child.pair_conflicts[0].slug, "shipped");
+        assert_eq!(child.pair_conflicts[0].id, None);
         assert_eq!(child.hosted_id.as_ref().unwrap().to_string(), "C7@relay");
         assert_eq!(child.stack_parent.as_deref(), Some("@remote/relay/one"));
         assert!(merged.row_history.contains_key("@remote/relay/one"));

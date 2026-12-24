@@ -1024,6 +1024,18 @@ pub struct GitPresentation {
     pub base_behind: Option<u32>,
 }
 
+/// Another worktree this row's commits will conflict with, whichever of the
+/// two merges second.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PairConflictView {
+    pub slug: String,
+    pub id: Option<wt_core::WorktreeId>,
+    /// The first of the conflicting files; `file_count` counts them all.
+    pub files: Vec<String>,
+    pub file_count: usize,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DiffStat {
@@ -1570,6 +1582,10 @@ pub struct BoardRow {
     pub work: Option<WorkPresentation>,
     #[serde(default)]
     pub git: GitPresentation,
+    /// The live worktrees whose commits will not merge with this row's.
+    /// Empty also when that is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pair_conflicts: Vec<PairConflictView>,
     #[serde(default)]
     pub pr: Option<PrPresentation>,
     #[serde(default)]

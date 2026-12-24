@@ -269,8 +269,8 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Whether some process holds the writer lock now.
-fn writer_alive(dir: &Path) -> bool {
+/// Whether some process holds the writer lock now, as a running engine does.
+pub fn writer_alive(dir: &Path) -> bool {
     use std::os::fd::AsRawFd;
     let Ok(file) = File::open(lock_path(dir)) else {
         return false;
