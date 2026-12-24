@@ -59,8 +59,8 @@ the same engine itself with `WT_SERVICE=off`.
   snapshot and action protocol (no rendering), `wt-vcs` Git operations,
   `wt-lifecycle` worktree safety, `wt-harness` agent adapters, and the
   application layers in order `wt-app-core`, `wt-ops`, `wt-sources`, `wt-host`,
-  `wt-cli`: move an item down a layer rather than
-  reach upward. Keep pure domain rules in `wt-core` or the owning domain crate.
+  `wt-cli` (`wt-web`, the phone page, sits beside `wt-host`): move an item
+  down a layer rather than reach upward. Keep pure domain rules in `wt-core` or the owning domain crate.
 - When adding a faster or alternate path for an existing action, share the
   original's validation through one helper instead of copying or dropping it,
   and keep action-specific logic in the action's owning module rather than as

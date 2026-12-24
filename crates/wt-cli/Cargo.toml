@@ -49,6 +49,7 @@ wt-tui.workspace = true
 wt-tmux.workspace = true
 wt-update.workspace = true
 wt-vcs.workspace = true
+wt-web.workspace = true
 
 [dev-dependencies]
 wt-app-core = { workspace = true, features = ["testing"] }

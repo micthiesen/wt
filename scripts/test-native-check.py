@@ -137,7 +137,7 @@ class NativeCheckTests(unittest.TestCase):
         checks = runner.plan(Path("/candidate/wt"), Path("/diagnostics"), "Darwin")
         expected = ["install", "ui", "ui", "ui", "session", "opencode", "lifecycle", "cleanup", "resource-cleanup", "dev",
                     "actions", "service", "service", "service", "command",
-                    "ui", "ui", "events"]
+                    "ui", "ui", "web", "events"]
         self.assertEqual([check.args[1] for check in checks],
                          [f"scripts/native-{name}-check.py" for name in expected])
         self.assertEqual(checks[-1].args[1:], ("scripts/native-events-check.py", "--binary", "/candidate/wt"))
@@ -151,8 +151,8 @@ class NativeCheckTests(unittest.TestCase):
         self.assertEqual(checks[7].env["WT_NATIVE_BIN"], "/candidate path/wt")
         self.assertIn("--sections", checks[1].args)
         self.assertIn("--feeds", checks[1].args)
-        self.assertIn("--create", checks[-3].args)
-        self.assertIn("--removal", checks[-2].args)
+        self.assertIn("--create", checks[-4].args)
+        self.assertIn("--removal", checks[-3].args)
         self.assertEqual(checks[3].args[-4:], ("--exit-signal", "TERM", "--output", "/diagnostic path/wt-native-signal"))
         for index, leaf in [(1, "ui"), (2, "ui-in-process"), (4, "session"), (5, "opencode"),
                             (10, "actions"), (15, "create"), (16, "removal")]:

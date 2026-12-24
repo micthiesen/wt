@@ -1262,6 +1262,38 @@ pub struct ServiceConfig {
     /// Unset: never.
     pub keep_awake: Option<wt_core::watch::Delay>,
 }
+/// `[web]`: a page for the person's phone that shows the manager session's
+/// conversation and sends it messages. Whoever is signed in there can make
+/// an agent run anything on this machine, so it is off until `enabled` is
+/// set, and shows nothing to a phone that has not signed in with a code from
+/// `wt web pair`. The wt service of the primary repository serves it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WebConfig {
+    /// Serve the page. Default: false.
+    pub enabled: bool,
+    /// The address to listen on. Default: `0.0.0.0`, so the phone and a
+    /// reverse proxy can reach it; `127.0.0.1` keeps it to this machine.
+    pub host: std::net::IpAddr,
+    /// The port, HTTPS only, with a certificate wt makes for itself.
+    /// Default: 8790.
+    pub port: u16,
+    /// The only addresses that may connect, such as a reverse proxy's.
+    /// This machine always may. Default: empty, which is any address.
+    pub allow: Vec<std::net::IpAddr>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: std::net::Ipv4Addr::UNSPECIFIED.into(),
+            port: 8790,
+            allow: Vec::new(),
+        }
+    }
+}
+
 /// What the pass that removes leftover files may do unasked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaintenanceConfig {
@@ -1320,6 +1352,7 @@ pub struct Config {
     /// `[service]`: whether boards run the engine in the wt service, and
     /// whether that service outlives its last board.
     pub service: ServiceConfig,
+    pub web: WebConfig,
     /// Problems that skip part of the configuration instead of rejecting it,
     /// such as an automation whose trigger this build does not know, or a key
     /// no section reads.

@@ -136,6 +136,7 @@ pub struct ClaudeMessenger {
     injector: ClaudeInjector,
     human_wait: Duration,
     queue_wait: Duration,
+    persons_words: bool,
 }
 
 impl ClaudeMessenger {
@@ -145,7 +146,16 @@ impl ClaudeMessenger {
             injector,
             human_wait: SEND_TURN_MAX,
             queue_wait: SEND_TURN_MAX,
+            persons_words: false,
         }
+    }
+
+    /// What this sends is what a person wrote, so the prompt hook treats it
+    /// as typed: a link in it is one they shared. They also see what became of
+    /// it, so the mod does not submit it again after a Stop.
+    pub fn with_persons_words(mut self) -> Self {
+        self.persons_words = true;
+        self
     }
 
     /// Bound a send for a caller that cannot wait out a person. `human` is
@@ -180,11 +190,13 @@ impl ClaudeMessenger {
                 maybe_submitted: false,
             });
         }
-        // So the hook command knows this prompt is wt's, not a person's.
-        super::hooks::mark_sent(
-            &super::hooks::sent_dir(&self.sessions.paths().cache_dir),
-            text,
-        );
+        if !self.persons_words {
+            // So the hook command knows this prompt is wt's, not a person's.
+            super::hooks::mark_sent(
+                &super::hooks::sent_dir(&self.sessions.paths().cache_dir),
+                text,
+            );
+        }
         let tmux_name = self.sessions.tmux_name(target);
         let Some(_gate) =
             crate::locks::CheckoutGate::enter(&self.sessions.paths().lock_dir, &target.slug)?
@@ -561,7 +573,12 @@ impl ClaudeMessenger {
         };
         let steered = matches!(message, InboxMessage::Steer(_));
         let since_ms = now_ms();
-        let posted = match super::plugin::post(&dir, &message) {
+        let post = if self.persons_words {
+            super::plugin::post_unheld
+        } else {
+            super::plugin::post
+        };
+        let posted = match post(&dir, &message) {
             Ok(posted) => posted,
             Err(error) => {
                 return skip(
@@ -1127,10 +1144,7 @@ fn received_prompt(entry: &Value) -> Option<String> {
             if entry.pointer("/attachment/type").and_then(Value::as_str)
                 == Some("queued_command") =>
         {
-            entry
-                .pointer("/attachment/prompt")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
+            body_text(entry.pointer("/attachment/prompt")?)
         }
         "queue-operation" if entry.get("operation").and_then(Value::as_str) == Some("enqueue") => {
             entry
@@ -1151,13 +1165,18 @@ fn received_prompt(entry: &Value) -> Option<String> {
 /// never matched: every such send to an idle session was reported as not
 /// observed. The record is compared as it stands too, so a message that
 /// only mentions the tag still matches.
-fn pasted(body: &str) -> Option<&str> {
+pub(super) fn pasted(body: &str) -> Option<&str> {
     let (_, tag) = body.split_once("<pasted_content")?;
     Some(tag.split_once('>')?.1)
 }
 
 fn user_body(entry: &Value) -> Option<String> {
-    match entry.pointer("/message/content")? {
+    body_text(entry.pointer("/message/content")?)
+}
+
+/// A prompt's text: Claude Code writes it as a string or as content blocks.
+fn body_text(body: &Value) -> Option<String> {
+    match body {
         Value::String(text) => Some(text.clone()),
         Value::Array(blocks) => Some(
             blocks

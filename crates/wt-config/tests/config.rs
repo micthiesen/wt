@@ -994,7 +994,7 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
     let home = root.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let text = format!(
-        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[issue_tracker]\nprefix = 'acme'\nurl_template = 'https://tracker.example/{{id}}'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = true\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\norganize_new = true\n[update]\nstartup_check = false\n",
+        "[paths]\nmain_clone = {:?}\nworktree_root = {:?}\n\n[branch]\nprefix='m'\n\n[backend]\nkind = 'rift'\n\n[issue_tracker]\nprefix = 'acme'\nurl_template = 'https://tracker.example/{{id}}'\n\n[dev_server]\ncommand = 'pnpm dev'\nmax_concurrent = 3\nstop_command = 'stop'\nreset_command = 'reset'\nhealth_command = 'check'\n\n[naming]\nharness = 'codex'\nreasoning_effort = 'xhigh'\nmodels = {{ codex = 'gpt' }}\n\n[github]\nreviewers = true\nignored_checks = ['bot']\n[github.events]\nsecret_file = '~/secret'\n\n[editor]\ncommand = 'code {{{{path}}}}'\n[tmux]\nsocket = 'override'\nterminal_config = ''\n[skills]\nstartup_check = false\n[manager]\norganize_new = true\n[update]\nstartup_check = false\n[web]\nenabled = true\nallow = ['192.0.2.7']\n",
         root.path().join("main").display().to_string(),
         root.path().join("worktrees").display().to_string()
     );
@@ -1043,6 +1043,13 @@ fn optional_sections_keep_their_typed_values_and_defaults() {
     assert!(!config.skills.startup_check);
     assert!(config.manager.organize_new);
     assert!(!config.update.startup_check);
+    assert!(config.web.enabled);
+    assert_eq!(config.web.port, 8790);
+    assert_eq!(
+        config.web.allow,
+        ["192.0.2.7".parse::<std::net::IpAddr>().unwrap()]
+    );
+    assert!(!wt_config::WebConfig::default().enabled);
 }
 
 #[test]

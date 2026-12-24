@@ -50,6 +50,7 @@ pub(super) fn sections() -> Vec<(&'static str, Shape, BTreeSet<String>)> {
         ("update", Table, keys::<StartupCheckSection>()),
         ("maintenance", Table, keys::<MaintenanceSection>()),
         ("service", Table, keys::<ServiceSection>()),
+        ("web", Table, keys::<WebConfig>()),
         ("actions", Array, keys::<RawAction>()),
         ("mcp_servers", Named, keys::<McpServerConfig>()),
         ("automations", Array, keys::<RawAutomation>()),

@@ -378,6 +378,65 @@ async fn deliver_prompt(
     }
 }
 
+/// How handing the manager a person's message ended.
+#[derive(Debug)]
+pub enum ManagerSend {
+    /// The session's harness took it. `unsteered` says why one asked to
+    /// join the running turn was queued behind it instead.
+    HandedOver { unsteered: Option<String> },
+    /// Provably nothing was sent; it may be sent again.
+    NotSent(String),
+    /// It may have been submitted; it must not be sent again.
+    Uncertain(String),
+}
+
+/// Hand the manager session a message in the person's own words, starting
+/// the session when none runs. Gives up, with nothing sent, on a session that
+/// stays waiting on a person. Claude Code only.
+pub async fn send_to_manager(context: &AppContext, text: &str, steer: bool) -> ManagerSend {
+    let harness = AppHarness::new(context)
+        .with_claude_turn_limits(ATTENDED_HUMAN_WAIT, ATTENDED_QUEUE_WAIT)
+        .with_persons_words();
+    let route = match delivery_route(
+        context,
+        &harness,
+        "manager".into(),
+        context.config.paths.main_clone.clone(),
+        None,
+        Some("manager".into()),
+        None,
+    )
+    .await
+    {
+        Ok(route) => route,
+        Err(error) => return ManagerSend::NotSent(format!("{error:#}")),
+    };
+    if route
+        .choice
+        .selected
+        .is_some_and(|id| id != HarnessId::Claude)
+    {
+        return ManagerSend::NotSent("The manager does not run on Claude Code".into());
+    }
+    match harness.send_with(&route, text, None, steer, context).await {
+        Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent { unsteered, .. })) => {
+            ManagerSend::HandedOver { unsteered }
+        }
+        Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
+            reason,
+            maybe_submitted: false,
+        })) => ManagerSend::NotSent(reason),
+        Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed { reason, .. })) => {
+            ManagerSend::Uncertain(reason)
+        }
+        Ok(HarnessMessageOutcome::OpenCode(_)) => ManagerSend::HandedOver { unsteered: None },
+        Err(error) if error.is::<wt_app_core::harness::NotSent>() => {
+            ManagerSend::NotSent(format!("{error:#}"))
+        }
+        Err(error) => ManagerSend::Uncertain(format!("{error:#}")),
+    }
+}
+
 /// Send a watch's wake-up prompt to its worktree's session. A session that
 /// cannot be reached now defers the fire to the engine's backoff: nothing was
 /// sent, and trying again on every pass would only spin.

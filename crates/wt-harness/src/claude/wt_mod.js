@@ -131,7 +131,9 @@ async function deliver($, id, message, again) {
   }
   // A first refusal after a Stop queued nothing and is wt's to send another
   // way; once held, either refusal only means the person has not typed yet.
-  const refusal = typeof message.text === 'string' && typeof result.dropped === 'string' ? result.dropped : ''
+  // A message with hold: false has a sender who sees that it was removed and
+  // sends it again, so holding it would submit it twice.
+  const refusal = message.hold !== false && typeof message.text === 'string' && typeof result.dropped === 'string' ? result.dropped : ''
   if (again ? STOPPED.some((text) => refusal.includes(text)) : refusal.includes(REMOVED)) {
     if (held.length === 0) lastRetry = await $.clock.now()
     held.push({ id, message })

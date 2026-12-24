@@ -1,5 +1,6 @@
 mod activity;
 mod auth;
+pub mod conversation;
 pub mod hooks;
 mod identity;
 mod injection;
@@ -31,7 +32,7 @@ pub use injection::{
 pub use inspector::{InspectorClient, InspectorError, inspector_socket_path};
 pub use lifecycle::{
     ClaudeLaunchArgs, ClaudeSessionInfo, ClaudeSessionManager, ClaudeSessionManagerError,
-    ClaudeSessionTarget, FULL_PERMISSIONS_ARGS,
+    ClaudeSessionTarget, FULL_PERMISSIONS_ARGS, SlotConversation,
 };
 pub use messaging::{
     ClaudeMessageOutcome, ClaudeMessageTransport, ClaudeMessenger, ClaudeModSkip, ClaudeModSkipKind,

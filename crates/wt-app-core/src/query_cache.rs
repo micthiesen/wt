@@ -79,6 +79,7 @@ fn config_parts(config: &Config) -> Vec<(&'static str, String)> {
         update: _,
         maintenance: _,
         service: _,
+        web: _,
         warnings: _,
         // The repository's id and paths say what is read; its name in the
         // list, and the other repositories, do not.

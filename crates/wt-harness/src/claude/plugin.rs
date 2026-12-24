@@ -386,9 +386,22 @@ pub struct Posted {
 /// Post `message`: written whole under `tmp/`, then renamed into `new/`,
 /// so the mod never reads a partial file.
 pub fn post(dir: &Path, message: &InboxMessage) -> io::Result<Posted> {
+    post_json(dir, &message.to_json())
+}
+
+/// [`post`] for a message the mod must not submit again on its own when a
+/// person takes it out of Claude Code's queue. A mod from before this flag
+/// holds it as it does any other.
+pub fn post_unheld(dir: &Path, message: &InboxMessage) -> io::Result<Posted> {
+    let mut json = message.to_json();
+    json["hold"] = false.into();
+    post_json(dir, &json)
+}
+
+fn post_json(dir: &Path, message: &Value) -> io::Result<Posted> {
     let id = format!("{:013}-{}-{}", now_ms(), std::process::id(), unique());
     let staged = dir.join("tmp").join(format!("{id}.json"));
-    fs::write(&staged, message.to_json().to_string())?;
+    fs::write(&staged, message.to_string())?;
     if let Err(error) = fs::rename(&staged, dir.join("new").join(format!("{id}.json"))) {
         let _ = fs::remove_file(&staged);
         return Err(error);

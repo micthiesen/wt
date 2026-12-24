@@ -85,7 +85,7 @@ Every key is documented on its field: the comments in **[schema.rs](crates/wt-co
 
 `wt` with no arguments launches the TUI; press `n` to create a worktree and `?` for the full keymap and glyph legend. Each row starts with its status glyph and a two-character ID (`B4`), which every command accepts in place of the slug (`wt rm B4`). The board is a client of the repository's wt service (`wt service --help`), a background process it starts on first use that keeps wakes, watches and automations running after you quit it. Subcommands (`wt new`, `wt rm`, `wt clean`, `wt status`, `wt restack`, `wt manager`, …) run the same operations one-shot from a shell — `wt status` in particular is built for coding agents to call from inside their worktrees, and prints next-step guidance when they do.
 
-The bottom pane is a curated **attention feed** (status transitions, needs-you signals, errors). `m` attaches the manager session, the singleton fleet coordinator.
+The bottom pane is a curated **attention feed** (status transitions, needs-you signals, errors). `m` attaches the manager session, the singleton fleet coordinator. `[web]` (off by default) serves a page that shows its conversation on your phone and sends it messages: `wt web --help` has the setup.
 
 wt also distributes the agent skills and instructions that make all of that work: at startup it offers pending updates y/n (declines remembered per version), following your symlinks and rulesync/dotfiles setup to install them durably for every harness on the machine (`wt skills --help`).
 

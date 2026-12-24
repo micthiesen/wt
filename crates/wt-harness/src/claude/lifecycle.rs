@@ -102,6 +102,15 @@ pub struct ClaudeSessionInfo {
     pub updated_at: i64,
 }
 
+#[derive(Clone, Debug)]
+pub struct SlotConversation {
+    pub session_id: String,
+    /// `None` until Claude Code writes it, at the first prompt.
+    pub transcript: Option<PathBuf>,
+    /// `None` while the slot has no live process.
+    pub process: Option<ClaudeSessionInfo>,
+}
+
 #[derive(Debug, Error)]
 pub enum ClaudeSessionManagerError {
     #[error("Claude session {operation}: {detail}")]
@@ -242,6 +251,25 @@ impl ClaudeSessionManager {
             .collect();
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         sessions
+    }
+
+    /// The conversation the slot shows: the one its live process holds, or
+    /// the one its next start resumes. Blocking.
+    pub fn conversation(
+        &self,
+        target: &ClaudeSessionTarget,
+    ) -> Result<SlotConversation, ClaudeSessionManagerError> {
+        let process = self.find(target)?;
+        let (cwd, session_id) = match &process {
+            Some(process) => (process.cwd.clone(), process.session_id.clone()),
+            None => (canonical(&target.cwd), self.resumed_conversation(target)),
+        };
+        let lookup = super::identity::locate_transcript(&self.paths.config_dir, &cwd, &session_id);
+        Ok(SlotConversation {
+            session_id,
+            transcript: lookup.path().map(Path::to_owned),
+            process,
+        })
     }
 
     /// The conversation the slot's next start resumes: its own, or the

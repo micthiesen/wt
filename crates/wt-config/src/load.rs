@@ -630,6 +630,10 @@ impl Config {
         let update_raw: StartupCheckSection = section(&raw, "update", &mut errors);
         let maintenance_raw: MaintenanceSection = section(&raw, "maintenance", &mut errors);
         let service_raw: ServiceSection = section(&raw, "service", &mut errors);
+        let web: WebConfig = section(&raw, "web", &mut errors);
+        if web.port == 0 {
+            errors.push("web.port must be a port number (1-65535)".into());
+        }
         let keep_awake = service_raw.keep_awake.as_deref().and_then(|text| {
             let window = wt_core::watch::Delay::parse(text.trim());
             if window.is_none() {
@@ -714,6 +718,7 @@ impl Config {
                 keep_running: service_raw.keep_running,
                 keep_awake,
             },
+            web,
             warnings,
         })
     }

@@ -1,7 +1,8 @@
 //! Durable, repository-scoped state storage for wt: statuses, sections, fork
-//! bases, removals, worktree IDs, watches and each worktree's history. It is
-//! the authority for these, so nothing rebuildable (a query cache, a source
-//! snapshot, an event observation) belongs here, and no refresh clears it.
+//! bases, removals, worktree IDs, watches, each worktree's history and what
+//! the phone page holds (`web`). It is the authority for these, so nothing
+//! rebuildable (a query cache, a source snapshot, an event observation)
+//! belongs here, and no refresh clears it.
 //!
 //! `Store` is synchronous and owns its SQLite connection. Callers that need
 //! asynchronous behavior should move it to a dedicated database thread rather
@@ -23,6 +24,7 @@ mod store;
 mod titles;
 mod types;
 mod watches;
+mod web;
 
 pub use babysat::{BabysatRecord, stored_babysat};
 pub use events::{
@@ -61,6 +63,9 @@ pub use types::{
 pub use watches::{
     MoveRefusal, NewWatch, UnblockDelivery, WatchRefusal, WatchSelector, cleared_gate,
     stored_watches,
+};
+pub use web::{
+    WEB_DEVICE_IDLE_MS, WEB_PAIRING_TRIES, WebAccept, WebDevice, WebMessage, WebMessageState,
 };
 
 #[cfg(test)]

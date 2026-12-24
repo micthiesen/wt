@@ -276,6 +276,8 @@ Examples:
     Automations(commands::automations::AutomationsArgs),
     /// List the scheduled routines, and run, pause or resume one.
     Routines(commands::routines::RoutinesArgs),
+    /// Show whether the manager's page for your phone is on; sign phones in and out.
+    Web(commands::web::WebArgs),
     /// Initialize repository configuration without an existing wt installation.
     Init(commands::init::InitArgs),
     /// List your open pull requests that no worktree row tracks.
@@ -995,6 +997,7 @@ pub(crate) fn start_engine(
         commands,
     ));
     let board = host.sources.board.clone();
+    scope.spawn(wt_web::run(context.clone(), board.clone(), scope.token()));
     let controller = wt_host::controller::start(scope, context.clone(), host);
     Engine { board, controller }
 }
@@ -1165,6 +1168,7 @@ async fn dispatch_command(
         Command::Hold(args) => wt_ops::commands::hold::run(context, args).await,
         Command::Automations(args) => commands::automations::run(context, args).await,
         Command::Routines(args) => commands::routines::run(context, args).await,
+        Command::Web(args) => commands::web::run(context, args).await,
         Command::Destroy(args) => wt_ops::commands::_destroy::run_worker(context, args).await,
         Command::InstallDependencies(args) => {
             wt_ops::commands::new::run_install_worker(context, args).await

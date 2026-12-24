@@ -39,6 +39,7 @@ pub mod title;
 pub mod update;
 pub mod wait;
 pub mod watch;
+pub mod web;
 
 pub mod _action_worker;
 pub mod _claude_hook;

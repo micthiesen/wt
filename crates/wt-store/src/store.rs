@@ -112,6 +112,20 @@ impl Store {
         &self.path
     }
 
+    /// The connection and repository for the phone page's tables; `None`
+    /// before the database exists.
+    pub(crate) fn web_reader(&self) -> Option<(&Connection, &str)> {
+        Some((self.db.as_ref()?, &self.identity.id))
+    }
+
+    pub(crate) fn web_writer(&mut self) -> Result<(&mut Connection, String), StoreError> {
+        if self.read_only {
+            return Err(StoreError::ReadOnly);
+        }
+        let db = self.db.as_mut().ok_or(StoreError::ReadOnly)?;
+        Ok((db, self.identity.id.clone()))
+    }
+
     pub fn identity(&self) -> &RepositoryIdentity {
         &self.identity
     }
@@ -339,7 +353,9 @@ mod wal_tests;
 /// The table stays so older builds still open the database; emptied, an
 /// older build run after a rollback does not show a recreated slug as
 /// archived.
-pub(crate) const MIGRATIONS: [&str; 3] = [
+///
+/// Version 4 only adds the phone page's tables, as version 2 did.
+pub(crate) const MIGRATIONS: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS repositories (
          repo_id TEXT PRIMARY KEY,
          repo_path TEXT NOT NULL UNIQUE,
@@ -359,6 +375,7 @@ pub(crate) const MIGRATIONS: [&str; 3] = [
      );",
     crate::events::EVENTS_SCHEMA,
     "DELETE FROM archived_worktrees;",
+    crate::web::WEB_SCHEMA,
 ];
 
 /// Whether every migration this build knows is applied, by plain reads that

@@ -85,6 +85,7 @@ binary; the global instructions files carry a short pointer to it.
 | the Claude Code mod | embedded in the binary, loaded with `--plugin-dir`, checked by `wt claude selftest` | the three rows above |
 | restart onto updates | `[harness] restart_idle_on_update` | harnesses that update in place between turns |
 | compacting before a close, and while idle | `[harness] compact_before_close` and `compact_idle`: wt asks Claude Code to run its own `/compact` and reads its hooks for the end; wt summarizes nothing itself. `compact_idle` exists because Claude Code's idle compaction left out 12 of 40 large idle sessions measured over six days | a harness that compacts a conversation as its session ends, or resumes a large one cheaply on its own |
+| the manager on a phone | `wt web`: one page that shows the manager's conversation and sends it messages through the delivery above; it answers no question or approval | the harness's own remote control, for a phone signed in to a different account than the machine |
 | skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block, the worker protocol given at launch | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
 
 What stays wt's even then: which session belongs to which worktree, and the

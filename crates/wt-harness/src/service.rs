@@ -60,6 +60,7 @@ pub struct HarnessService {
     claude_sessions: ClaudeSessionManager,
     claude_messenger: ClaudeMessenger,
     claude_turn_limits: Option<(std::time::Duration, std::time::Duration)>,
+    persons_words: bool,
     opencode: OpenCodeHarness,
 }
 
@@ -81,6 +82,7 @@ impl HarnessService {
             claude_sessions,
             claude_messenger,
             claude_turn_limits: None,
+            persons_words: false,
             opencode: OpenCodeHarness::new(opencode_paths, runner, tmux),
         }
     }
@@ -143,6 +145,12 @@ impl HarnessService {
         self.rebuild_claude_messenger()
     }
 
+    /// Send Claude what a person wrote ([`ClaudeMessenger::with_persons_words`]).
+    pub fn with_persons_words(mut self) -> Self {
+        self.persons_words = true;
+        self.rebuild_claude_messenger()
+    }
+
     /// The messenger cold-starts through its own manager copy, so it must
     /// see every launch setting applied to `claude_sessions`.
     fn rebuild_claude_messenger(mut self) -> Self {
@@ -154,6 +162,9 @@ impl HarnessService {
             Some((human, queue)) => messenger.with_turn_limits(human, queue),
             None => messenger,
         };
+        if self.persons_words {
+            self.claude_messenger = self.claude_messenger.with_persons_words();
+        }
         self
     }
 

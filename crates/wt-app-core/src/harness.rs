@@ -881,6 +881,32 @@ impl AppHarness {
         self
     }
 
+    /// Send Claude what a person wrote, not a prompt of wt's: a link in it
+    /// is one they shared.
+    pub fn with_persons_words(mut self) -> Self {
+        self.service = self.service.with_persons_words();
+        self
+    }
+
+    /// The conversation a slot agent shows when it runs on Claude.
+    pub async fn claude_conversation(
+        &self,
+        target: &AgentTarget,
+        context: &AppContext,
+    ) -> Result<wt_harness::SlotConversation> {
+        let mut target = target.clone();
+        load_target_sessions(context, std::slice::from_mut(&mut target)).await?;
+        let sessions = self.claude_sessions.clone();
+        let target = ClaudeSessionTarget {
+            generation: target.claude_generation(),
+            slug: target.slug,
+            cwd: target.cwd,
+            managed_name: target.managed_name,
+            full_permissions: false,
+        };
+        Ok(tokio::task::spawn_blocking(move || sessions.conversation(&target)).await??)
+    }
+
     /// The live slots: a session whose every pane is dead runs nothing and
     /// is not listed, as on the board (`session_overrides::running_sessions`).
     pub async fn session_inventory(&self, context: &AppContext) -> Result<Vec<SessionInfo>> {

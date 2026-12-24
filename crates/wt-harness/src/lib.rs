@@ -9,7 +9,9 @@
 
 mod claude;
 pub mod close_marker;
-pub use claude::{hooks as claude_hooks, state as claude_state};
+pub use claude::{
+    conversation as claude_conversation, hooks as claude_hooks, state as claude_state,
+};
 pub mod locks;
 mod message;
 mod opencode;
@@ -34,7 +36,7 @@ pub use claude::{
     ClaudeSessionTarget, ClaudeStatus, ClaudeUsage, FULL_PERMISSIONS_ARGS, GH_GUARD_REFUSED,
     GIT_GUARD_REFUSED, InboxLiveness, InspectorClient, InspectorError, LAUNCH_AUTH_OPTION,
     LastEntryKind, OVERRIDING_AUTH_ENV, RegistrySession, RegistryStatus, SessionContextUsage,
-    SessionTail, TOKEN_HELPER_TIMEOUT, TrustError, UsagePeriod, add_claude_name,
+    SessionTail, SlotConversation, TOKEN_HELPER_TIMEOUT, TrustError, UsagePeriod, add_claude_name,
     build_claude_session_entries, claude_conversation_id, claude_inbox_dir, claude_names_by_slug,
     claude_session_id, claude_tmux_name, forget_claude_slugs, inbox_liveness_now,
     inspector_socket_path, list_claude_names, next_auto_name, parse_claude_tmux_name,

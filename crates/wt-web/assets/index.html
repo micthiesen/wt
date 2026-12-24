@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Manager</title>
+<meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12141d" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Manager">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="app" data-state="unknown">
+  <header>
+    <span class="cursor" aria-hidden="true"></span>
+    <div class="who">
+      <h1>Manager</h1>
+      <p id="state" role="status">Connecting</p>
+    </div>
+    <button id="menu-open" class="plain" aria-label="More" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+  </header>
+
+  <main id="scroll" tabindex="-1">
+    <button id="older" class="quiet" hidden>Show earlier</button>
+    <p id="older-end" class="end" hidden>Earlier messages are in the terminal</p>
+    <div id="log" role="log" aria-label="Conversation"></div>
+  </main>
+
+  <button id="jump" aria-label="Go to the newest message" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v13M6 12.5l6 6 6-6"/></svg>
+    <span id="jump-text"></span>
+  </button>
+
+  <form id="composer">
+    <div id="mode" role="radiogroup" aria-label="When to deliver" hidden>
+      <button type="button" role="radio" data-steer="0" aria-checked="true">When it is done</button>
+      <button type="button" role="radio" data-steer="1" aria-checked="false">At the next step</button>
+    </div>
+    <div class="field">
+      <textarea id="text" rows="1" placeholder="Message the manager" aria-label="Message" autocapitalize="sentences" enterkeyhint="enter"></textarea>
+      <button id="send" aria-label="Send" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6 11.5l6-6 6 6"/></svg>
+      </button>
+    </div>
+    <p id="problem" role="alert" hidden></p>
+  </form>
+</div>
+
+<dialog id="menu" aria-label="More">
+  <div class="sheet">
+    <div class="usage">
+      <p><b id="usage-share"></b><span id="usage-of"></span></p>
+      <div class="bar"><i id="usage-bar"></i></div>
+    </div>
+    <button id="compact">Compact the conversation</button>
+    <button id="sign-out" class="danger">Sign out this phone</button>
+    <button id="menu-close" class="close">Close</button>
+  </div>
+</dialog>
+
+<form id="sign-in" hidden>
+  <span class="cursor" aria-hidden="true"></span>
+  <h1>Sign in to the manager</h1>
+  <p id="install" hidden>First add this page to your Home Screen (Share, then Add to Home Screen) and open it there. The installed app keeps its own sign-in.</p>
+  <p>On the laptop, run <code>wt web pair</code> and type the code it prints.</p>
+  <input id="code" aria-label="Code" placeholder="XXXX-XXXX" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" maxlength="12">
+  <p id="code-problem" role="alert"></p>
+  <button id="code-send">Sign in</button>
+  <p id="kept" class="end" hidden></p>
+</form>
+</body>
+</html>

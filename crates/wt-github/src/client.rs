@@ -2336,6 +2336,7 @@ pub const ROLES: &[&str] = &[
     "wait",
     "wake",
     "watch",
+    "web",
 ];
 
 /// The first argument that is a subcommand; `tui` when there are no
