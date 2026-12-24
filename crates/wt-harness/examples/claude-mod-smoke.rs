@@ -225,6 +225,7 @@ async fn compact_close(
     let wt_harness::IdleCloseOutcome::Compacting {
         requested_ms,
         conversation,
+        command,
     } = asked
     else {
         return Ok(());
@@ -234,7 +235,14 @@ async fn compact_close(
     let step = loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let seen = manager
-            .compaction_progress(&target, &witness, requested_ms, &conversation, cancel)
+            .compaction_progress(
+                &target,
+                &witness,
+                requested_ms,
+                &conversation,
+                &command,
+                cancel,
+            )
             .await
             .unwrap_or(Seen::Unknown);
         if last.as_ref() != Some(&seen) {

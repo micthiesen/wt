@@ -455,9 +455,20 @@ impl Posted {
         let _ = fs::remove_file(self.result_path());
     }
 
-    #[cfg(test)]
     pub fn id(&self) -> &str {
         &self.id
+    }
+}
+
+/// Why the mod did not run message `id`, once it has said so.
+pub fn refusal(dir: &Path, id: &str) -> Option<String> {
+    let posted = Posted {
+        dir: dir.to_owned(),
+        id: id.to_owned(),
+    };
+    match posted.result()? {
+        InboxResult::Refused(why) | InboxResult::Dropped(why) => Some(why),
+        _ => None,
     }
 }
 

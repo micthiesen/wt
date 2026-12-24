@@ -887,11 +887,12 @@ impl ClaudeSessionManager {
                 .ask_compact(&name, decided.started_at, args, cancel)
                 .await
             {
-                Ok(()) => {
+                Ok(command) => {
                     close("compact first");
                     return Ok(Outcome::Compacting {
                         requested_ms: now,
                         conversation: decided.conversation,
+                        command,
                     });
                 }
                 Err(why) => {
@@ -998,7 +999,7 @@ impl ClaudeSessionManager {
                     .ask_compact(&name, decided.started_at, args, cancel)
                     .await
                 {
-                    Ok(()) => Ok(Outcome::Asked {
+                    Ok(_) => Ok(Outcome::Asked {
                         context_tokens: facts.context_tokens.unwrap_or_default(),
                         cache_age_ms: facts.cache_age_ms().unwrap_or_default(),
                     }),
@@ -1010,17 +1011,17 @@ impl ClaudeSessionManager {
     }
 
     /// Ask the slot's mod to run `/compact args` in the process that
-    /// registered at `started_at_ms`. `Ok` once the mod has taken the
-    /// command, or may have: a command it took is never asked again, and
-    /// the compaction it runs is what `compaction_progress` watches. `Err`
-    /// only when the mod will not run it.
+    /// registered at `started_at_ms`. `Ok` with the message's id once the mod
+    /// has taken the command, or may have: a command it took is never asked
+    /// again, and the compaction it runs is what `compaction_progress`
+    /// watches. `Err` only when the mod will not run it.
     async fn ask_compact(
         &self,
         name: &str,
         started_at_ms: i64,
         args: &str,
         cancel: &CancellationToken,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         use super::plugin::{InboxLiveness, InboxMessage, InboxResult};
         let dir = super::plugin::inbox_dir(&self.paths.cache_dir, name);
         match super::plugin::inbox_liveness(&dir, started_at_ms, super::plugin::now_ms()) {
@@ -1038,20 +1039,22 @@ impl ClaudeSessionManager {
         let end = tokio::time::Instant::now() + self.mod_settings_wait;
         loop {
             // The mod answers a command once it has run, which for a
-            // compaction is when it ends; refused and dropped answer at once.
+            // compaction is when it ends. It takes one before it knows
+            // whether it can run it, so a refusal may follow the taking:
+            // `compaction_progress` reads that.
+            let taken = posted.claimed();
             match posted.result() {
                 Some(InboxResult::Refused(why) | InboxResult::Dropped(why)) => {
                     posted.finish();
                     return Err(why);
                 }
-                Some(_) => return Ok(()),
-                None if posted.claimed() => return Ok(()),
-                None => {}
+                None if !taken => {}
+                _ => return Ok(posted.id().to_owned()),
             }
             if tokio::time::Instant::now() >= end || cancel.is_cancelled() {
                 return match posted.withdraw() {
                     Ok(true) => Err("wt's mod did not take the command".to_owned()),
-                    Ok(false) | Err(_) => Ok(()),
+                    Ok(false) | Err(_) => Ok(posted.id().to_owned()),
                 };
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1068,6 +1071,7 @@ impl ClaudeSessionManager {
         witness: &crate::LiveWitness,
         requested_ms: i64,
         conversation: &str,
+        command: &str,
         cancel: &CancellationToken,
     ) -> Result<wt_core::compact_close::Seen, ClaudeSessionManagerError> {
         use wt_core::compact_close::Seen;
@@ -1124,7 +1128,10 @@ impl ClaudeSessionManager {
                     Activity::Working { .. } | Activity::Starting
                 ),
             },
-            Activity::Finished => Seen::Waiting,
+            Activity::Finished => {
+                let inbox = super::plugin::inbox_dir(&self.paths.cache_dir, &name);
+                super::plugin::refusal(&inbox, command).map_or(Seen::Waiting, Seen::Refused)
+            }
             Activity::Working { .. } => Seen::Changed("it started another turn".to_owned()),
             Activity::Starting | Activity::Unknown { .. } => Seen::Unknown,
             _ => Seen::Changed(
@@ -4561,12 +4568,17 @@ done
     /// asked. `$HOME/draft` and `$HOME/grants` hold the counts. With
     /// `$HOME/old-mod` it is a mod from before settings reads (it does not
     /// advertise them); with `$HOME/mute` it advertises them and never
-    /// answers.
+    /// answers. It records a command in `$HOME/commands`, and with
+    /// `$HOME/refuse-commands` refuses it, before it takes it, so whoever
+    /// sees it taken finds both.
     #[cfg(unix)]
     const FAKE_MOD: &str = r#"
 pid=$$; mode=; model=; prev=
 for a do case "$prev" in --permission-mode) mode=$a ;; --model) model=$a ;; esac; prev=$a; done
 inbox=$WT_CLAUDE_INBOX
+refuse() {
+  printf '{"refused":"this session has no /compact command"}' > "$inbox/cur/$1.tmp" && mv "$inbox/cur/$1.tmp" "$inbox/cur/$1.result"
+}
 [ -n "$inbox" ] && ( (
   while kill -0 $pid 2>/dev/null; do
     caps=',"settings":true'; [ -e "$HOME/old-mod" ] && caps=
@@ -4575,12 +4587,13 @@ inbox=$WT_CLAUDE_INBOX
       [ -e "$f" ] || continue
       { [ -e "$HOME/old-mod" ] || [ -e "$HOME/mute" ]; } && continue
       b=${f##*/}; b=${b%.json}
-      mv "$f" "$inbox/cur/$b.json" 2>/dev/null || continue
-      if grep -q '"command"' "$inbox/cur/$b.json"; then
-        cat "$inbox/cur/$b.json" >> "$HOME/commands"; echo >> "$HOME/commands"
-        [ -e "$HOME/refuse-commands" ] && printf '{"refused":"this session has no /compact command"}' > "$inbox/cur/$b.result"
+      if grep -q '"command"' "$f"; then
+        cat "$f" >> "$HOME/commands"; echo >> "$HOME/commands"
+        [ -e "$HOME/refuse-commands" ] && refuse "$b"
+        mv "$f" "$inbox/cur/$b.json"
         continue
       fi
+      mv "$f" "$inbox/cur/$b.json" 2>/dev/null || continue
       m=${mode:-$(cat "$HOME/mode" 2>/dev/null || echo default)}
       [ -n "$build" ] && grep -qx "$build" "$HOME/ignores-flags" 2>/dev/null && m=default
       printf '{"settings":{"draftChars":%s,"mode":"%s","model":"%s","sessionGrants":%s}}' "$(cat "$HOME/draft" 2>/dev/null || echo 0)" "$m" "${model:-fake-model}" "$(cat "$HOME/grants" 2>/dev/null || echo 0)" > "$inbox/cur/$b.tmp" && mv "$inbox/cur/$b.tmp" "$inbox/cur/$b.result"
@@ -4761,13 +4774,24 @@ inbox=$WT_CLAUDE_INBOX
         let restart = manager
             .restart_if_outdated(&target, &witness, "2.1.9", &runner, &cancel)
             .await;
-        let requested_ms = match &asked {
-            Ok(crate::IdleCloseOutcome::Compacting { requested_ms, .. }) => *requested_ms,
-            _ => 0,
+        let (requested_ms, command) = match &asked {
+            Ok(crate::IdleCloseOutcome::Compacting {
+                requested_ms,
+                command,
+                ..
+            }) => (*requested_ms, command.clone()),
+            _ => (0, String::new()),
         };
         let progress = async || {
             manager
-                .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+                .compaction_progress(
+                    &target,
+                    &witness,
+                    requested_ms,
+                    &entry.session_id,
+                    &command,
+                    &cancel,
+                )
                 .await
                 .unwrap()
         };
@@ -4801,6 +4825,7 @@ inbox=$WT_CLAUDE_INBOX
             crate::IdleCloseOutcome::Compacting {
                 requested_ms,
                 conversation: entry.session_id.clone(),
+                command,
             }
         );
         assert!(
@@ -4875,18 +4900,36 @@ inbox=$WT_CLAUDE_INBOX
         let asked = manager
             .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
             .await;
-        let requested_ms = match &asked {
-            Ok(crate::IdleCloseOutcome::Compacting { requested_ms, .. }) => *requested_ms,
-            _ => 0,
+        let (requested_ms, command) = match &asked {
+            Ok(crate::IdleCloseOutcome::Compacting {
+                requested_ms,
+                command,
+                ..
+            }) => (*requested_ms, command.clone()),
+            _ => (0, String::new()),
         };
         // A new turn instead of the compaction.
         set_status(&paths, &entry, "busy");
         write_hooks(&paths, &entry, |hooks| hooks.turn_open = true);
         let turned = manager
-            .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+            .compaction_progress(
+                &target,
+                &witness,
+                requested_ms,
+                &entry.session_id,
+                &command,
+                &cancel,
+            )
             .await;
         let other = manager
-            .compaction_progress(&target, &witness, requested_ms, "another", &cancel)
+            .compaction_progress(
+                &target,
+                &witness,
+                requested_ms,
+                "another",
+                &command,
+                &cancel,
+            )
             .await;
         set_status(&paths, &entry, "idle");
         write_hooks(&paths, &entry, |_| {});
@@ -4894,7 +4937,14 @@ inbox=$WT_CLAUDE_INBOX
             .forget_close(&target, &witness, requested_ms, &cancel)
             .await;
         let taken_back = manager
-            .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+            .compaction_progress(
+                &target,
+                &witness,
+                requested_ms,
+                &entry.session_id,
+                &command,
+                &cancel,
+            )
             .await;
         let commands = fs::read_to_string(paths.home.join("commands")).unwrap_or_default();
         let plain = manager
@@ -4931,6 +4981,70 @@ inbox=$WT_CLAUDE_INBOX
         );
     }
 
+    /// The mod takes a command before it finds that it cannot run it. A
+    /// refusal that comes after the close began to wait ends the wait, and
+    /// the session closes without compacting.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_compaction_refused_after_it_was_taken_is_not_waited_for() {
+        use wt_core::compact_close::Seen;
+        let tmp = tempdir().unwrap();
+        let (manager, tmux, paths, _) = update_fixture(tmp.path(), &[("2.1.1", "2.1.1")]);
+        let cwd = fs::canonicalize(tmp.path()).unwrap();
+        let cancel = CancellationToken::new();
+        let runner = ProcessRunner::new(NonZeroUsize::new(4).unwrap());
+        let owner = crate::close_marker::CloseOwner::take(&paths.lock_dir).unwrap();
+        let (target, _) = hooked_slot(&manager, &paths, &cwd, 150_000, 60_000).await;
+        let witness = witness_of(&tmux, "repo").await;
+        let asked = manager
+            .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
+            .await
+            .unwrap();
+        let crate::IdleCloseOutcome::Compacting {
+            requested_ms,
+            conversation,
+            command,
+        } = asked
+        else {
+            panic!("{asked:?}");
+        };
+        let progress = async || {
+            manager
+                .compaction_progress(
+                    &target,
+                    &witness,
+                    requested_ms,
+                    &conversation,
+                    &command,
+                    &cancel,
+                )
+                .await
+                .unwrap()
+        };
+        let before = progress().await;
+        let inbox = super::super::plugin::inbox_dir(&paths.cache_dir, "repo");
+        fs::write(
+            inbox.join("cur").join(format!("{command}.result")),
+            r#"{"refused":"no /compact"}"#,
+        )
+        .unwrap();
+        let after = progress().await;
+        manager
+            .forget_close(&target, &witness, requested_ms, &cancel)
+            .await
+            .unwrap();
+        let closed = manager
+            .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
+            .await;
+        let _ = tmux.kill_server(&cancel).await;
+        assert_eq!(before, Seen::Waiting);
+        assert_eq!(after, Seen::Refused("no /compact".into()));
+        assert_eq!(
+            closed.unwrap(),
+            crate::IdleCloseOutcome::Closed { asking: false }
+        );
+    }
+
     /// A short turn someone starts after the compaction, written before the
     /// wait sees the registry settle, cancels the close: the wait sees a
     /// reply newer than the compaction, and so does the final close.
@@ -4946,17 +5060,28 @@ inbox=$WT_CLAUDE_INBOX
         let owner = crate::close_marker::CloseOwner::take(&paths.lock_dir).unwrap();
         let (target, entry) = hooked_slot(&manager, &paths, &cwd, 150_000, 5 * 60_000).await;
         let witness = witness_of(&tmux, "repo").await;
-        let requested_ms = match manager
+        let (requested_ms, command) = match manager
             .close_if_idle(&target, &witness, &compact_first(&owner), &runner, &cancel)
             .await
             .unwrap()
         {
-            crate::IdleCloseOutcome::Compacting { requested_ms, .. } => requested_ms,
+            crate::IdleCloseOutcome::Compacting {
+                requested_ms,
+                command,
+                ..
+            } => (requested_ms, command),
             other => panic!("{other:?}"),
         };
         let progress = async || {
             manager
-                .compaction_progress(&target, &witness, requested_ms, &entry.session_id, &cancel)
+                .compaction_progress(
+                    &target,
+                    &witness,
+                    requested_ms,
+                    &entry.session_id,
+                    &command,
+                    &cancel,
+                )
                 .await
                 .unwrap()
         };

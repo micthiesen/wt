@@ -250,6 +250,8 @@ pub enum Seen {
     Compacted { settled: bool },
     /// Neither compacting nor compacted since the request.
     Waiting,
+    /// As `Waiting`, and it has answered that it will not compact, and why.
+    Refused(String),
 }
 
 /// What the host does next.
@@ -258,6 +260,9 @@ pub enum Step {
     Wait,
     /// Run the ordinary idle close, which checks everything again.
     Close,
+    /// It will not compact, for this reason: run the ordinary idle close
+    /// without that.
+    CloseUncompacted(String),
     /// It ended on its own; nothing to do.
     Gone,
     /// Leave it open, for this reason.
@@ -305,13 +310,14 @@ impl PendingClose {
                     Step::Wait
                 }
             }
-            Seen::Waiting if self.started => {
+            Seen::Waiting | Seen::Refused(_) if self.started => {
                 Step::Cancel("its compaction ended without finishing".into())
             }
             Seen::Waiting if waited >= COMPACT_START_MS => {
                 Step::Cancel("its compaction did not start".into())
             }
             Seen::Waiting => Step::Wait,
+            Seen::Refused(why) => Step::CloseUncompacted(why),
             Seen::Unknown if waited >= COMPACT_WAIT_MS => Step::GiveUp,
             Seen::Unknown => Step::Wait,
         }
@@ -475,6 +481,16 @@ mod tests {
         assert_eq!(
             started().step(Seen::Waiting, NOW + 2_000),
             Step::Cancel("its compaction ended without finishing".into())
+        );
+        // Stopped once it ran, which its mod reports as not taken.
+        assert_eq!(
+            started().step(Seen::Refused("stopped".into()), NOW + 2_000),
+            Step::Cancel("its compaction ended without finishing".into())
+        );
+        // It will never start: nothing to wait for, and no reason to stay.
+        assert_eq!(
+            PendingClose::new(NOW).step(Seen::Refused("no /compact".into()), NOW + 1_000),
+            Step::CloseUncompacted("no /compact".into())
         );
         // Never started.
         let mut idle = PendingClose::new(NOW);

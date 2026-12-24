@@ -101,6 +101,8 @@ pub enum IdleCloseOutcome {
         requested_ms: i64,
         /// The conversation asked to compact.
         conversation: String,
+        /// The message its mod took, which it may still refuse.
+        command: String,
     },
 }
 

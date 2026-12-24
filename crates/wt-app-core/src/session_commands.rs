@@ -646,6 +646,14 @@ impl CloseCause {
             }
         }
     }
+
+    fn closed_uncompacted(&self, label: &str, why: &str) -> String {
+        let after = match self {
+            Self::Person => String::new(),
+            Self::Landed(after) => format!(" after {after} idle in Landed"),
+        };
+        format!("closed the {label} session{after} without compacting it: {why}")
+    }
 }
 
 /// Whether a session in this state has no turn in progress, and why. The
@@ -1052,6 +1060,7 @@ async fn close_idle_session_with(
             wt_harness::IdleCloseOutcome::Compacting {
                 requested_ms,
                 conversation,
+                command,
             } => {
                 let context = context.clone();
                 let owner =
@@ -1064,6 +1073,7 @@ async fn close_idle_session_with(
                             witness,
                             requested_ms,
                             conversation,
+                            command,
                             cause,
                         },
                         owner,
@@ -1147,6 +1157,7 @@ struct PendingCompaction {
     witness: wt_harness::LiveWitness,
     requested_ms: i64,
     conversation: String,
+    command: String,
     cause: CloseCause,
 }
 
@@ -1198,6 +1209,8 @@ trait CompactionHost {
     async fn progress(&self) -> Result<wt_core::compact_close::Seen>;
     /// The idle close that finishes it (`after_compaction`).
     async fn close(&self) -> Result<wt_harness::IdleCloseOutcome>;
+    /// The idle close of a session that will not compact.
+    async fn close_uncompacted(&self) -> Result<wt_harness::IdleCloseOutcome>;
     /// Take the close back (`forget_close`).
     async fn forget(&self) -> Result<()>;
 }
@@ -1206,6 +1219,24 @@ struct ClaudeCompaction<'a> {
     sessions: wt_harness::ClaudeSessionManager,
     context: &'a AppContext,
     pending: &'a PendingCompaction,
+}
+
+impl ClaudeCompaction<'_> {
+    async fn close_with(
+        &self,
+        request: &wt_harness::IdleCloseRequest,
+    ) -> Result<wt_harness::IdleCloseOutcome> {
+        Ok(self
+            .sessions
+            .close_if_idle(
+                &self.pending.target,
+                &self.pending.witness,
+                request,
+                &self.context.processes,
+                &self.context.cancellation,
+            )
+            .await?)
+    }
 }
 
 impl CompactionHost for ClaudeCompaction<'_> {
@@ -1217,6 +1248,7 @@ impl CompactionHost for ClaudeCompaction<'_> {
                 &self.pending.witness,
                 self.pending.requested_ms,
                 &self.pending.conversation,
+                &self.pending.command,
                 &self.context.cancellation,
             )
             .await?)
@@ -1228,16 +1260,13 @@ impl CompactionHost for ClaudeCompaction<'_> {
             owner: None,
             after_compaction: Some(self.pending.requested_ms),
         };
-        Ok(self
-            .sessions
-            .close_if_idle(
-                &self.pending.target,
-                &self.pending.witness,
-                &request,
-                &self.context.processes,
-                &self.context.cancellation,
-            )
-            .await?)
+        self.close_with(&request).await
+    }
+
+    async fn close_uncompacted(&self) -> Result<wt_harness::IdleCloseOutcome> {
+        // An idle close leaves a session alone while another waits on it.
+        self.forget().await?;
+        self.close_with(&Default::default()).await
     }
 
     async fn forget(&self) -> Result<()> {
@@ -1294,6 +1323,16 @@ async fn drive_close(
                 "after compacting it: it was asked to compact again".to_owned()
             }
             Err(error) => format!("after compacting it: {error:#}"),
+        },
+        Step::CloseUncompacted(refused) => match host.close_uncompacted().await {
+            Ok(wt_harness::IdleCloseOutcome::Closed { .. }) => {
+                feed(cause.closed_uncompacted(label, &refused));
+                return;
+            }
+            Ok(wt_harness::IdleCloseOutcome::Gone) => return,
+            Ok(wt_harness::IdleCloseOutcome::Kept(why)) => why,
+            Ok(wt_harness::IdleCloseOutcome::Compacting { .. }) => refused,
+            Err(error) => format!("{error:#}"),
         },
         Step::Cancel(why) => why,
         Step::GiveUp => format!(
@@ -1882,6 +1921,10 @@ mod tests {
             self.close.lock().unwrap().take().expect("closed once")
         }
 
+        async fn close_uncompacted(&self) -> Result<wt_harness::IdleCloseOutcome> {
+            self.close().await
+        }
+
         async fn forget(&self) -> Result<()> {
             *self.forgets.lock().unwrap() += 1;
             Ok(())
@@ -1937,6 +1980,27 @@ mod tests {
                 0,
             ),
             (
+                "refused after it was taken",
+                vec![Seen::Waiting, Seen::Refused("no /compact command".into())],
+                Ok(Outcome::Closed { asking: false }),
+                &landed,
+                vec![
+                    "closed the Claude Code session after 1h idle in Landed without compacting it: no /compact command"
+                        .into(),
+                ],
+                1,
+                0,
+            ),
+            (
+                "refused, and kept",
+                vec![Seen::Refused("no /compact command".into())],
+                Ok(Outcome::Kept("a terminal is attached".into())),
+                &CloseCause::Person,
+                vec![kept("a terminal is attached")],
+                1,
+                1,
+            ),
+            (
                 "kept by the final close",
                 vec![settled.clone()],
                 Ok(Outcome::Kept(
@@ -1955,6 +2019,7 @@ mod tests {
                 Ok(Outcome::Compacting {
                     requested_ms: 1,
                     conversation: "c".into(),
+                    command: "m".into(),
                 }),
                 &CloseCause::Person,
                 vec![kept("after compacting it: it was asked to compact again")],
