@@ -6,6 +6,17 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.92"
+date = "2026-12-24"
+title = "Worktrees that will conflict, and sturdier routines and phone page"
+highlights = [
+  "An amber conflict mark shows which worktrees will conflict with each other",
+  "A routine run goes on after a reboot, and a long merge queue no longer ends it",
+  "The phone page recovers from lost connections and picks up new releases",
+  "Also fixed: missed conflicts with main, and service restarts that could hang",
+]
+
+[[release]]
 version = "0.2.91"
 date = "2026-12-23"
 title = "The manager on your phone: read it live and send messages"

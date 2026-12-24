@@ -3138,7 +3138,7 @@ dependencies = [
 
 [[package]]
 name = "wt-app"
-version = "0.2.91"
+version = "0.2.92"
 dependencies = [
  "wt-cli",
 ]
