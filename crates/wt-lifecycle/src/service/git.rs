@@ -36,6 +36,11 @@ pub(super) enum GitOp {
     Probe,
 }
 
+/// Such a write takes milliseconds; a lock that stays is a dead command's,
+/// which the error then names.
+const CONFIG_LOCK_WAIT: Duration = Duration::from_secs(5);
+const CONFIG_LOCK_POLL: Duration = Duration::from_millis(50);
+
 /// Which handle on the service's runner a Git command takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GitLane {
@@ -95,6 +100,12 @@ impl GitOp {
             Self::CreateGitWorktree => WORKTREE_ADD_TIMEOUT,
             _ => PROCESS_TIMEOUT,
         }
+    }
+
+    /// Whether it only sets keys in the repository's configuration, so that
+    /// running it again does no harm.
+    const fn sets_config(self) -> bool {
+        matches!(self, Self::SetBranchUpstream | Self::SetGitHubMergeBase)
     }
 
     pub(super) const fn phase(self) -> Option<TracePhase> {
@@ -161,7 +172,22 @@ impl LifecycleService {
         cancellation: &CancellationToken,
         operation: GitOp,
     ) -> Result<Vec<u8>, LifecycleError> {
-        let output = self.run_git_raw(cwd, args, cancellation, operation).await?;
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        // Git gives up at once on a configuration another command is writing,
+        // as when two worktrees are created together.
+        let deadline = tokio::time::Instant::now() + CONFIG_LOCK_WAIT;
+        let output = loop {
+            let output = self
+                .run_git_raw(cwd, args.clone(), cancellation, operation)
+                .await?;
+            let locked = !output.status.success()
+                && operation.sets_config()
+                && output.stderr_text().contains("could not lock config file");
+            if !locked || tokio::time::Instant::now() >= deadline {
+                break output;
+            }
+            tokio::time::sleep(CONFIG_LOCK_POLL).await;
+        };
         output
             .checked("git")
             .map(|output| output.stdout)

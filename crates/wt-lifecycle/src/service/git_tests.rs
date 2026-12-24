@@ -51,6 +51,27 @@ async fn a_failed_git_command_is_an_answer_raw_and_an_error_checked() {
     assert!(valid_object_id(&head), "{head:?}");
 }
 
+#[tokio::test]
+async fn setting_a_key_waits_for_the_command_that_holds_the_configuration() {
+    let (_scratch, service, _runner, main, _root) = setup().await;
+    let lock = main.join(".git/config.lock");
+    std::fs::write(&lock, "").unwrap();
+    let released = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::remove_file(lock).unwrap();
+    });
+    service
+        .run_git(
+            &main,
+            ["config", "branch.one.gh-merge-base", "main"],
+            &CancellationToken::new(),
+            GitOp::SetGitHubMergeBase,
+        )
+        .await
+        .unwrap();
+    released.await.unwrap();
+}
+
 /// The lane, timeout and trace phase each operation had when they were
 /// chosen by matching its wording, kept as that match was written.
 fn chosen_by_wording(operation: &str) -> (GitLane, Duration, Option<TracePhase>) {
