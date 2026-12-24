@@ -101,6 +101,7 @@ def plan(binary: Path, output: Path, system: str) -> list[Check]:
         check("overlapping removal and prompt responsiveness", "ui", "--binary", binary, "--removal",
               "--output", str(output / "wt-native-removal"), exclusive=True),
         check("the phone page: sign-in, other sites, sends", "web", "--binary", binary),
+        check("routines: sleep, kills, a GitHub that fails", "routines", "--binary", binary),
         check("webhooks and service ownership", "events", "--binary", binary),
     ]
     return checks

@@ -63,7 +63,7 @@ case "$cmd" in
       -e "WT_SERVICE=${WT_SERVICE:-off}"
       -e "WT_REPO_CONFIG=${WT_REPO_CONFIG:-}" -e "PATH=$PATH"
     )
-    for variable in WT_CONFIG WT_TMUX_SOCKET HOME; do
+    for variable in WT_CONFIG WT_TMUX_SOCKET HOME FAKE_GH_STATE; do
       if [ "${!variable+x}" ]; then environment+=(-e "$variable=${!variable}"); fi
     done
     T kill-session -t "$name" 2>/dev/null || true
