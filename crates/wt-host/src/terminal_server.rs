@@ -252,7 +252,9 @@ impl TerminalServer {
         ControlStatus {
             boards: *self.inner.boards.borrow(),
             in_flight: self.in_flight(),
-            stopping: *self.inner.stopping.borrow(),
+            // Asked to stop is enough: whoever sees none takes this for the
+            // next service.
+            stopping: self.stopping().or(*self.inner.requested.borrow()),
             install_root: self.inner.install_root.clone(),
             environment: self.inner.environment.clone(),
             ..ControlStatus::of(&self.inner.hello, wt_app_core::build_info::version())

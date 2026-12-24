@@ -1646,7 +1646,7 @@ async fn restart_in_place(paths: &ServicePaths, reason: &str) -> Result<Option<C
         AskedRestart::Restarting(before) => wait_for_successor(paths, &before).await,
         // Someone stopped it meanwhile: it will not come back by itself.
         AskedRestart::Stopping => {
-            wait_released(paths).await?;
+            wait_left(paths).await?;
             Ok(None)
         }
         AskedRestart::NotAnswering | AskedRestart::Refused => Ok(None),
@@ -1768,8 +1768,9 @@ async fn stop_with(paths: &ServicePaths, control: Control) -> Result<()> {
         }
         tracing::info!(answer = ?asked, "the wt service did not take a stop request; signalling it");
         signal_holder(paths, libc::SIGTERM)?;
+        return wait_released(paths).await;
     }
-    wait_released(paths).await
+    wait_left(paths).await
 }
 
 /// Send a stop request; a service that does not know `Replace` is asked
@@ -1807,10 +1808,22 @@ async fn wait_serving(paths: &ServicePaths) -> bool {
 /// status answers; a holder whose status does not answer for
 /// [`STOP_WAIT`] is reported.
 async fn wait_released(paths: &ServicePaths) -> Result<()> {
+    wait_free(paths, |_| false).await
+}
+
+/// [`wait_released`] for a service known to be stopping, which its status
+/// says from then on. One that answers and is not stopping is the next one,
+/// started by another command, and its lock is not waited for.
+async fn wait_left(paths: &ServicePaths) -> Result<()> {
+    wait_free(paths, |status| status.stopping.is_none()).await
+}
+
+async fn wait_free(paths: &ServicePaths, left: impl Fn(&ControlStatus) -> bool) -> Result<()> {
     let mut unanswered_since: Option<Instant> = None;
     let mut said = None;
     while lock_held(paths).await {
         match terminal_client::control(&paths.socket, Control::Status).await {
+            Ok(ControlReply::Status(status)) if left(&status) => return Ok(()),
             Ok(ControlReply::Status(status)) => {
                 unanswered_since = None;
                 if status.in_flight > 0 && said != Some(status.in_flight) {
@@ -2106,7 +2119,7 @@ pub(crate) async fn command(
                     }
                 } else {
                     // On its way out: start the next one once it is gone.
-                    wait_released(&paths).await?;
+                    wait_left(&paths).await?;
                 }
             }
             start_and_wait(options, config, &paths).await
