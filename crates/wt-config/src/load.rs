@@ -2683,8 +2683,10 @@ struct RawAction {
 /// new worktree, in the board's `Routines` section. One run of a routine is
 /// open at a time: while a worktree waits to be merged or dropped, the next
 /// run waits too. A run that finds nothing to do, or that merged, has its
-/// worktree removed. Three failed runs in a row stop the routine. `wt routines`
-/// lists, runs and pauses them. Three to start from:
+/// worktree removed. Three failed runs in a row stop the routine. An agent that
+/// stops before its run ended (a restart of the Mac, a crash, `/exit`) is
+/// started again; to take a run over, close its session from the board. `wt
+/// routines` lists, runs and pauses them. Three to start from:
 ///
 /// ```toml
 /// [[automations]]

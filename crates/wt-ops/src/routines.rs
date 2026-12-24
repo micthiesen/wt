@@ -12,6 +12,7 @@ use wt_app_core::{context::AppContext, feeds, harness::AppHarness};
 use wt_board::{RoutineChange, RoutineSeen};
 use wt_config::{AutomationDef, RoutineDef};
 use wt_core::{
+    WorkState,
     feed::FeedEvent,
     routine::{DueRun, MAX_FAILURES, RoutineOutcome, RoutineRecord, RoutineRun, run_name},
     schedule::{Offset, iso_day},
@@ -107,6 +108,14 @@ pub async fn set(
     .await?
 }
 
+/// Added to the brief of a run whose worktree exists already.
+const GOES_ON: &str = "
+## This run was interrupted
+
+An earlier session of this run stopped before the run ended. Look at what it left in this
+worktree (commits, uncommitted changes, a pull request, `wt status`) and go on from there.
+";
+
 /// Begin or resume the run `due` names, and record how that went. A failed
 /// try is recorded with the run, which says when the next may begin.
 pub async fn start(ctx: &AppContext, rule: &AutomationDef, due: &DueRun) -> Result<()> {
@@ -142,6 +151,17 @@ pub async fn start(ctx: &AppContext, rule: &AutomationDef, due: &DueRun) -> Resu
             })
             .await?;
             if over {
+                if run.started_ms.is_some()
+                    && let Err(error) = hand_over(
+                        ctx,
+                        &rule.id,
+                        &run.slug,
+                        "its agent stopped and could not be started again",
+                    )
+                    .await
+                {
+                    tracing::warn!(slug = %run.slug, %error, "cannot mark a routine run as needing a person");
+                }
                 told_failed(
                     ctx,
                     &rule.id,
@@ -221,12 +241,15 @@ async fn launch(
             return Ok(());
         }
         let path = std::path::Path::new(&row.target.path).join("prompt.txt");
-        tokio::fs::write(&path, &brief)
+        tokio::fs::write(&path, format!("{brief}{GOES_ON}"))
             .await
             .with_context(|| format!("write {}", path.display()))?;
         let mut args = vec!["agent".to_owned(), "start".into(), run.slug.clone()];
         args.extend(model);
         return wt(ctx, args, None).await;
+    }
+    if run.started_ms.is_some() {
+        bail!("its worktree is gone");
     }
     let mut args = vec![
         "new".to_owned(),
@@ -260,16 +283,18 @@ async fn agent_lives(ctx: &AppContext, slug: &str) -> Result<bool> {
 }
 
 async fn sessions(ctx: &AppContext, slug: &str) -> Result<Vec<wt_tmux::SessionInfo>> {
-    let named = format!("{slug}~");
-    let opencode = format!("{slug}-opencode");
     Ok(AppHarness::new(ctx)
         .session_inventory(ctx)
         .await?
         .into_iter()
-        .filter(|session| {
-            session.name == slug || session.name == opencode || session.name.starts_with(&named)
-        })
+        .filter(|session| is_session_of(&session.name, slug))
         .collect())
+}
+
+/// Whether a tmux session is one of the worktree's agent sessions.
+pub fn is_session_of(name: &str, slug: &str) -> bool {
+    name.strip_prefix(slug)
+        .is_some_and(|rest| rest.is_empty() || rest == "-opencode" || rest.starts_with('~'))
 }
 
 /// Run this wt on the repository, as from its main clone with no session.
@@ -452,6 +477,34 @@ async fn told_failed(ctx: &AppContext, id: &str, slug: &str, what: &str) -> Resu
     Ok(())
 }
 
+/// Have a run whose agent stopped on its own go on with a new session, or end
+/// it once its tries are used up.
+pub async fn agent_lost(ctx: &AppContext, id: &str, slug: &str) -> Result<()> {
+    if agent_lives(ctx, slug).await? {
+        return Ok(());
+    }
+    let name = slug.to_owned();
+    match change(ctx, id, move |record| record.agent_lost(&name, now_ms())).await? {
+        None => Ok(()),
+        Some(false) => {
+            tracing::warn!(rule = %id, slug = %slug, "the agent of a routine run stopped; starting it again");
+            feeds::record(
+                slug,
+                None,
+                FeedEvent::notice(
+                    "WARN",
+                    format!("routine {id}: its agent stopped; starting it again"),
+                ),
+            );
+            Ok(())
+        }
+        Some(true) => {
+            let reason = "its agent stopped before it finished, again and again".to_owned();
+            give_up(ctx, id, slug, RoutineOutcome::Failed, reason, "").await
+        }
+    }
+}
+
 /// End a run that worked past its limit: close its session, mark its worktree
 /// as needing a person, and count a failure. A session with a terminal
 /// attached is left alone and `false` returned, since a person is there.
@@ -467,18 +520,52 @@ pub async fn time_out(ctx: &AppContext, id: &str, slug: &str, max_hours: f64) ->
         return Ok(false);
     }
     let reason = format!("worked for {} without finishing", limit(max_hours));
-    let args = [
-        "status",
-        slug,
-        "needs-human",
-        "-m",
-        &format!(
-            "Routine {id} {reason}, so wt closed its session. Look at what it did, then drop or continue it."
-        ),
-    ];
-    wt(ctx, args.map(str::to_owned).to_vec(), None).await?;
-    end(ctx, id, slug, RoutineOutcome::TimedOut, Some(reason)).await?;
+    let closed = ", so wt closed its session";
+    give_up(ctx, id, slug, RoutineOutcome::TimedOut, reason, closed).await?;
     Ok(true)
+}
+
+/// End a run that failed after it began, and leave its worktree to a person.
+async fn give_up(
+    ctx: &AppContext,
+    id: &str,
+    slug: &str,
+    outcome: RoutineOutcome,
+    reason: String,
+    then: &str,
+) -> Result<()> {
+    hand_over(ctx, id, slug, &format!("{reason}{then}")).await?;
+    end(ctx, id, slug, outcome, Some(reason)).await
+}
+
+/// Mark a run's worktree as needing a person, and say why.
+async fn hand_over(ctx: &AppContext, id: &str, slug: &str, why: &str) -> Result<()> {
+    let note = format!("Routine {id}: {why}. Look at what it did, then drop or continue it.");
+    let args = ["status", slug, "needs-human", "-m", &note];
+    wt(ctx, args.map(str::to_owned).to_vec(), None).await
+}
+
+/// A person closed the session of `slug`: a run whose agent was not done is
+/// theirs now. Its agent would otherwise count as lost and be started again.
+pub async fn closed_by_person(ctx: &AppContext, slug: &str) -> Result<()> {
+    let state = ctx
+        .database
+        .call(|store| Ok(store.read_wt_state()?))
+        .await?;
+    let Some((id, _)) = wt_store::stored_routine_run(&state, slug)
+        .filter(|(_, run)| run.open() && run.started_ms.is_some())
+    else {
+        return Ok(());
+    };
+    let work = wt_store::stored_work_status(&state, slug).and_then(|work| work.to_core());
+    let unfinished = matches!(
+        work.map(|work| work.state),
+        None | Some(WorkState::Todo | WorkState::Working | WorkState::Review)
+    );
+    if unfinished {
+        hand_over(ctx, &id, slug, "you closed its session").await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

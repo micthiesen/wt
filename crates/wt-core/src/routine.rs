@@ -70,7 +70,7 @@ impl RoutineOutcome {
             Self::Rejected => "PR closed",
             Self::Dropped => "dropped",
             Self::TimedOut => "timed out",
-            Self::Failed => "did not start",
+            Self::Failed => "failed",
             Self::Unknown => "ended",
         }
     }
@@ -110,6 +110,12 @@ pub struct RoutineRun {
 impl RoutineRun {
     pub fn open(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    /// Whether its agent is still to be started, for the first time or, with
+    /// `started_ms` set, again.
+    pub fn starting(&self) -> bool {
+        self.started_ms.is_none() || self.retry_at_ms.is_some()
     }
 }
 
@@ -174,6 +180,10 @@ pub struct RunRow {
     pub pr_closed: bool,
     /// Its agent holds the merge (`wt babysit`).
     pub merging: bool,
+    /// Its pull request is in a merge queue, which nobody has to attend.
+    pub queued: bool,
+    /// Whether the branch holds work is still being read.
+    pub work_unread: bool,
 }
 
 impl RunRow {
@@ -183,9 +193,13 @@ impl RunRow {
     pub fn at_work(&self) -> bool {
         match self.state {
             None | Some(WorkState::Todo | WorkState::Working | WorkState::Review) => true,
-            Some(WorkState::Ready) => self.merging,
+            Some(WorkState::Ready) => self.merging && !self.queued,
             _ => false,
         }
+    }
+
+    fn merges_itself(&self) -> bool {
+        self.state == Some(WorkState::Ready) && self.queued
     }
 }
 
@@ -219,10 +233,10 @@ impl RoutineRecord {
     /// configuration, and its place must not stay taken.
     pub fn occupies(&self, row: Option<&RunRow>, now_ms: i64) -> bool {
         self.open_run().is_some_and(|run| {
-            if run.started_ms.is_some() {
-                row.is_none_or(RunRow::at_work)
-            } else {
+            if run.starting() {
                 run.retry_at_ms.is_some_and(|at| at > now_ms)
+            } else {
+                row.is_none_or(RunRow::at_work)
             }
         })
     }
@@ -272,7 +286,7 @@ impl RoutineRecord {
             due_ms,
             attempt,
         };
-        if let Some(run) = self.open_run().filter(|run| run.started_ms.is_none()) {
+        if let Some(run) = self.open_run().filter(|run| run.starting()) {
             if self.paused && !run.by_hand {
                 standing.waiting = Some("paused while starting".to_owned());
             } else if run.retry_at_ms.is_none_or(|at| at <= now_ms) {
@@ -311,7 +325,7 @@ impl RoutineRecord {
         let lease = Some(now_ms + START_LEASE_MS);
         if let Some(index) = self.runs.iter().position(RoutineRun::open) {
             let run = &mut self.runs[index];
-            if run.started_ms.is_some() || run.due_ms != due.due_ms || run.attempt >= due.attempt {
+            if !run.starting() || run.due_ms != due.due_ms || run.attempt >= due.attempt {
                 return None;
             }
             run.attempt = due.attempt;
@@ -341,24 +355,35 @@ impl RoutineRecord {
     }
 
     pub fn started(&mut self, slug: &str, now_ms: i64) -> bool {
-        let Some(run) = self
-            .open_run_mut(slug)
-            .filter(|run| run.started_ms.is_none())
-        else {
+        let Some(run) = self.open_run_mut(slug).filter(|run| run.starting()) else {
             return false;
         };
-        run.started_ms = Some(now_ms);
+        run.started_ms.get_or_insert(now_ms);
         run.retry_at_ms = None;
         true
+    }
+
+    /// The agent of a started run is gone before the run ended, as after a
+    /// reboot: have it started again, as one more try. Returns whether the
+    /// tries are used up instead, or `None` when this is not such a run or a
+    /// pause keeps it from starting.
+    pub fn agent_lost(&mut self, slug: &str, now_ms: i64) -> Option<bool> {
+        let paused = self.paused;
+        let run = self
+            .open_run_mut(slug)
+            .filter(|run| !run.starting() && (run.by_hand || !paused))?;
+        if run.attempt >= MAX_ATTEMPTS {
+            return Some(true);
+        }
+        run.retry_at_ms = Some(now_ms);
+        run.reason = Some("its agent stopped".to_owned());
+        Some(false)
     }
 
     /// A try to start the run failed. After the last one the run is over.
     /// Returns whether it is.
     pub fn start_failed(&mut self, slug: &str, reason: &str, now_ms: i64) -> bool {
-        let Some(run) = self
-            .open_run_mut(slug)
-            .filter(|run| run.started_ms.is_none())
-        else {
+        let Some(run) = self.open_run_mut(slug).filter(|run| run.starting()) else {
             return false;
         };
         run.reason = Some(reason.to_owned());
@@ -490,7 +515,7 @@ pub fn describe(
     let mut detail = Vec::new();
     let mut state = match record.open_run() {
         Some(run) => {
-            let started = run.started_ms.is_some();
+            let started = !run.starting();
             let mut name = run.slug.clone();
             if let Some(pr) = run.pr {
                 name.push_str(&format!(" (#{pr})"));
@@ -504,7 +529,9 @@ pub fn describe(
             }
             match (started, row) {
                 (false, _) => RoutineState::Starting,
-                (true, Some(row)) if !row.at_work() => RoutineState::NeedsYou,
+                (true, Some(row)) if !row.at_work() && !row.merges_itself() => {
+                    RoutineState::NeedsYou
+                }
                 (true, _) => RoutineState::Working,
             }
         }
@@ -558,7 +585,7 @@ pub fn ending(run: &RoutineRun, sight: &Sight) -> Option<(RoutineOutcome, Option
                 Some((RoutineOutcome::Nothing, note))
             } else if row.pr_closed {
                 Some((RoutineOutcome::Rejected, note))
-            } else if row.state == Some(WorkState::Dropped) {
+            } else if row.state == Some(WorkState::Dropped) && !row.work_unread {
                 Some((RoutineOutcome::Dropped, note))
             } else {
                 None

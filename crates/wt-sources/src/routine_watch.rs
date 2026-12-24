@@ -26,6 +26,9 @@ const GAP_MS: i64 = 90_000;
 /// How often counted work is written down: at most this much is lost when the
 /// engine stops.
 const WRITE_EVERY_MS: i64 = 5 * MINUTE_MS;
+/// How long the session of a run at work may be gone before its agent counts
+/// as lost: wt itself ends a session to start it on a newer build.
+const AGENT_LOST_MS: i64 = 2 * MINUTE_MS;
 /// How long a started run may go unseen before its worktree counts as gone.
 const UNSEEN_MS: i64 = 10 * MINUTE_MS;
 
@@ -42,6 +45,10 @@ pub(crate) enum Step {
         id: String,
         slug: String,
         max_hours: f64,
+    },
+    Restart {
+        id: String,
+        slug: String,
     },
     Observe {
         id: String,
@@ -73,6 +80,8 @@ pub(crate) struct Look<'a> {
     pub board: Option<&'a Board>,
     /// The worktrees a confirmed listing holds; `None` without one.
     pub listed: Option<&'a BTreeSet<String>>,
+    /// The names of the running sessions; `None` without a confirmed reading.
+    pub sessions: Option<&'a BTreeSet<String>>,
     pub now_ms: i64,
     pub offset: Offset<'a>,
 }
@@ -90,6 +99,8 @@ pub(crate) struct RoutineWatch {
     /// Per open run: the last pass, and work not yet written down.
     clocks: HashMap<String, (i64, i64)>,
     timed_out_at: HashMap<String, i64>,
+    /// Per open run: since when its session is gone while it is at work.
+    agent_gone: HashMap<String, i64>,
 }
 
 impl RoutineWatch {
@@ -117,7 +128,12 @@ impl RoutineWatch {
                     }),
                     None => {
                         if let Sight::Row(row) = sight {
-                            pass.steps.extend(self.follow(look, id, run, &row));
+                            if !run.starting() {
+                                let step = self
+                                    .lost(look, id, record, run, &row)
+                                    .or_else(|| self.follow(look, id, run, &row));
+                                pass.steps.extend(step);
+                            }
                             rows.insert(id.as_str(), row);
                         }
                     }
@@ -131,6 +147,8 @@ impl RoutineWatch {
             .collect();
         self.clocks.retain(|slug, _| open.contains(slug.as_str()));
         self.timed_out_at
+            .retain(|slug, _| open.contains(slug.as_str()));
+        self.agent_gone
             .retain(|slug, _| open.contains(slug.as_str()));
 
         let mut at_work = records
@@ -163,6 +181,48 @@ impl RoutineWatch {
             pass.views.push(view(id, &record, &standing, row, asks));
         }
         pass
+    }
+
+    /// Notice that the session of a run at work is gone: the machine
+    /// restarted, or its agent crashed. Nothing else would start it again.
+    fn lost(
+        &mut self,
+        look: &Look<'_>,
+        id: &str,
+        record: &RoutineRecord,
+        run: &RoutineRun,
+        row: &RunRow,
+    ) -> Option<Step> {
+        let sessions = look.sessions?;
+        let gone = row.at_work()
+            && !sessions
+                .iter()
+                .any(|name| wt_ops::routines::is_session_of(name, &run.slug));
+        // A wake starts the session it is for.
+        let woken = || {
+            wt_store::stored_watches(look.state)
+                .iter()
+                .any(|watch| watch.slug == run.slug && watch.then.wake.is_some())
+        };
+        if !gone
+            || (record.paused && !run.by_hand)
+            || !look.routines().any(|(rule, _)| rule == id)
+            || woken()
+        {
+            self.agent_gone.remove(&run.slug);
+            return None;
+        }
+        let since = *self
+            .agent_gone
+            .entry(run.slug.clone())
+            .or_insert(look.now_ms);
+        (look.now_ms - since >= AGENT_LOST_MS).then(|| {
+            self.agent_gone.remove(&run.slug);
+            Step::Restart {
+                id: id.to_owned(),
+                slug: run.slug.clone(),
+            }
+        })
     }
 
     /// Count the time a run's agent works, and what follows from it.
@@ -251,6 +311,8 @@ fn run_row(row: &BoardRow) -> RunRow {
         pr: pr.and_then(|pr| pr.number),
         pr_closed: pr.is_some_and(|pr| pr.state.as_deref() == Some("CLOSED")),
         merging: row.babysat,
+        queued: pr.is_some_and(|pr| pr.merge_queue.is_some()),
+        work_unread: row.git.base_ahead.is_none() || row.git.tracked_changes.is_none(),
     }
 }
 
@@ -326,6 +388,7 @@ pub(crate) async fn carry_out(context: AppContext, steps: Vec<Step>) {
             } => wt_ops::routines::time_out(&context, &id, &slug, max_hours)
                 .await
                 .map(|_| ()),
+            Step::Restart { id, slug } => wt_ops::routines::agent_lost(&context, &id, &slug).await,
             Step::Observe {
                 id,
                 slug,
@@ -434,6 +497,7 @@ mod tests {
             state,
             board,
             listed: Some(&listed),
+            sessions: None,
             now_ms,
             offset: &|_| 0,
         })
@@ -531,6 +595,90 @@ mod tests {
     }
 
     #[test]
+    fn a_run_whose_session_stays_gone_is_started_again() {
+        let rules = rules(&["a"]);
+        let shown = board("a-1", |_| {});
+        let listed = BTreeSet::from(["a-1".to_owned()]);
+        // Passes a minute apart; whether the last one starts it again.
+        let restarts = |state: &serde_json::Value,
+                        minutes: i64,
+                        sessions: &dyn Fn(i64) -> Option<&'static str>| {
+            let mut watch = RoutineWatch::default();
+            let mut steps = Vec::new();
+            for minute in 0..=minutes {
+                let running = sessions(minute).map(|name| BTreeSet::from([name.to_owned()]));
+                steps = watch
+                    .pass(&Look {
+                        rules: &rules,
+                        separate_production: false,
+                        state,
+                        board: Some(&shown),
+                        listed: Some(&listed),
+                        sessions: running.as_ref(),
+                        now_ms: NINE + minute * MINUTE_MS,
+                        offset: &|_| 0,
+                    })
+                    .steps;
+            }
+            steps
+                .iter()
+                .any(|step| matches!(step, Step::Restart { .. }))
+        };
+        let stored = state(&[("a", record(vec![open("a-1")]))]);
+        assert!(!restarts(&stored, 1, &|_| Some("else")));
+        assert!(restarts(&stored, 2, &|_| Some("else")));
+        assert!(!restarts(&stored, 9, &|_| Some("a-1")));
+        assert!(!restarts(&stored, 9, &|_| Some("a-1~2")));
+        assert!(!restarts(&stored, 9, &|_| None), "nothing is known");
+        // Gone twice, for a minute each, as when wt moves it to a newer build.
+        assert!(!restarts(&stored, 4, &|minute| {
+            Some(if minute == 2 { "a-1" } else { "else" })
+        }));
+
+        let mut paused = record(vec![open("a-1")]);
+        paused.paused = true;
+        assert!(!restarts(&state(&[("a", paused)]), 9, &|_| Some("else")));
+        let mut by_hand = record(vec![RoutineRun {
+            by_hand: true,
+            ..open("a-1")
+        }]);
+        by_hand.paused = true;
+        assert!(restarts(&state(&[("a", by_hand)]), 2, &|_| Some("else")));
+        let mut woken = stored.clone();
+        woken["watches"] = json!([{
+            "id": "w1", "slug": "a-1", "by": "a-1", "createdAtMs": NINE,
+            "when": [], "then": { "wake": "go on" }
+        }]);
+        assert_eq!(wt_store::stored_watches(&woken).len(), 1);
+        assert!(!restarts(&woken, 9, &|_| Some("else")));
+    }
+
+    #[test]
+    fn a_run_whose_agent_is_being_started_again_can_still_end() {
+        let rules = rules(&["a"]);
+        let again = RoutineRun {
+            retry_at_ms: Some(NINE + 20 * MINUTE_MS),
+            ..open("a-1")
+        };
+        let stored = state(&[("a", record(vec![again]))]);
+        let merged = board("a-1", |row| row.git.landed_on = Some(LandingKind::Base));
+        let pass = run(
+            &mut RoutineWatch::default(),
+            &rules,
+            &stored,
+            Some(&merged),
+            NINE,
+        );
+        assert!(matches!(
+            pass.steps[..],
+            [Step::End {
+                outcome: RoutineOutcome::Merged,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
     fn a_run_ends_with_its_worktree_and_never_on_a_missing_answer() {
         let rules = rules(&["a"]);
         let stored = state(&[("a", record(vec![open("a-1")]))]);
@@ -580,6 +728,7 @@ mod tests {
             state: &removed,
             board: None,
             listed: None,
+            sessions: None,
             now_ms: NINE + 5 * HOUR,
             offset: &|_| 0,
         });

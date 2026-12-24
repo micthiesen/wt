@@ -620,12 +620,16 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
             let mut routine_next = None;
             if let Some(state) = confirmed_metadata.as_deref() {
                 let listed = facts.state_ready.then(|| facts.rows.iter().map(|row| row.slug.clone()).collect::<BTreeSet<_>>());
+                let running_sessions = confirmed_inventory
+                    .as_ref()
+                    .map(|inventory| inventory.live_sessions().into_iter().map(|session| session.name).collect::<BTreeSet<_>>());
                 let pass = routine_watch.pass(&crate::routine_watch::Look {
                     rules: &context.config.automations,
                     separate_production: context.config.branch.separate_production(),
                     state,
                     board: base_board.data().map(|board| &**board),
                     listed: listed.as_ref(),
+                    sessions: running_sessions.as_ref(),
                     now_ms: facts.context.now_ms,
                     offset: &wt_ops::routines::local_offset,
                 });

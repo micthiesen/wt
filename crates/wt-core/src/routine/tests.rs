@@ -262,6 +262,15 @@ fn a_run_ends_by_what_its_worktree_shows() {
             row(|row| row.state = Some(WorkState::Dropped)),
             Some(O::Dropped),
         ),
+        // It may turn out to have left nothing.
+        (
+            None,
+            row(|row| {
+                row.state = Some(WorkState::Dropped);
+                row.work_unread = true;
+            }),
+            None,
+        ),
         (Some(1), removed(true, None), Some(O::Merged)),
         (Some(1), removed(false, None), Some(O::Rejected)),
         (
@@ -299,6 +308,43 @@ fn only_an_agent_with_work_left_counts_as_at_work() {
     assert!(at_work(Some(WorkState::Ready), true));
     assert!(!at_work(Some(WorkState::Ready), false));
     assert!(!at_work(Some(WorkState::NeedsHuman), false));
+    let queued = RunRow {
+        state: Some(WorkState::Ready),
+        merging: true,
+        queued: true,
+        ..RunRow::default()
+    };
+    assert!(!queued.at_work(), "GitHub is at work, not the agent");
+}
+
+#[test]
+fn a_run_whose_agent_is_lost_starts_again_until_its_tries_are_used_up() {
+    let mut world = World::new("0 9 * * *", WED);
+    world.now = WED + 9 * HOUR;
+    let slug = world.run();
+    for attempt in 2..=MAX_ATTEMPTS {
+        assert_eq!(
+            world.change(|record, now| record.agent_lost(&slug, now)),
+            Some(false)
+        );
+        let run = world.begin().expect("it is due at once");
+        assert_eq!((run.slug.as_str(), run.attempt), (slug.as_str(), attempt));
+        assert!(world.change(|record, now| record.started(&slug, now)));
+    }
+    assert_eq!(
+        world.change(|record, now| record.agent_lost(&slug, now)),
+        Some(true)
+    );
+    assert!(world.record().open_run().is_some(), "the caller ends it");
+
+    let mut paused = World::new("0 9 * * *", WED);
+    paused.now = WED + 9 * HOUR;
+    let slug = paused.run();
+    paused.change(|record, _| record.paused = true);
+    assert_eq!(
+        paused.change(|record, now| record.agent_lost(&slug, now)),
+        None
+    );
 }
 
 #[test]

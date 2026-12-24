@@ -9,6 +9,17 @@ use wt_app_core::context::AppContext;
 use wt_app_core::harness::IdleClose;
 use wt_tui::{UiAction, UiReply};
 
+/// The session is closed whether or not this succeeds.
+async fn hand_over_routine_run(context: &AppContext, selection: &wt_board::SessionSelection) {
+    if selection.target != wt_board::SessionTarget::Harness {
+        return;
+    }
+    let Some(slug) = &selection.key else { return };
+    if let Err(error) = wt_ops::routines::closed_by_person(context, slug).await {
+        tracing::warn!(%slug, error = %format!("{error:#}"), "cannot mark a closed routine run as needing a person");
+    }
+}
+
 pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> {
     let action_swap = matches!(action, UiAction::FreshSession { .. });
     match action {
@@ -37,6 +48,9 @@ pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> 
         UiAction::StopSession { selection } => {
             let label = wt_tui::harness_label(selection.harness);
             let closed = wt_app_core::harness::stop_session(context, &selection).await?;
+            if closed != Some(false) {
+                hand_over_routine_run(context, &selection).await;
+            }
             Ok(UiReply {
                 message: match closed {
                     Some(true) => format!("Closed {label} session"),
@@ -57,6 +71,9 @@ pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> 
                     wt_app_core::harness::SessionEnd::Kill,
                 )
                 .await?;
+                if killed {
+                    hand_over_routine_run(context, &selection).await;
+                }
                 return Ok(UiReply {
                     message: if killed {
                         format!("Killed {label} session")
@@ -82,14 +99,17 @@ pub async fn execute(context: &AppContext, action: UiAction) -> Result<UiReply> 
             let mut report = IdleReport::default();
             for session in sessions {
                 let name = session_label(&session.selection);
-                match wt_app_core::harness::close_idle_session(
+                let closed = wt_app_core::harness::close_idle_session(
                     context,
                     &session.selection,
                     session.seen.0,
                     wt_app_core::harness::CloseCause::Person,
                 )
-                .await
-                {
+                .await;
+                if matches!(closed, Ok(IdleClose::Closed(_) | IdleClose::Compacting)) {
+                    hand_over_routine_run(context, &session.selection).await;
+                }
+                match closed {
                     Ok(IdleClose::Closed(kind)) => report.closed.push(kind),
                     Ok(IdleClose::Compacting) => report.compacting += 1,
                     Ok(IdleClose::Gone) => report.gone += 1,
