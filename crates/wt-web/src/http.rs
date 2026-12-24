@@ -53,8 +53,8 @@ const CONNECTIONS: usize = 128;
 const CONNECTIONS_EACH: usize = 24;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const HEADERS: Duration = Duration::from_secs(20);
-/// Reading a request's body.
-const BODY: Duration = Duration::from_secs(30);
+/// Reading a request's body. The page gives its longest message 65 s.
+const BODY: Duration = Duration::from_secs(90);
 const BODY_BYTES: usize = 512 * 1024;
 /// The longest message taken, in characters. Far past anything typed, and
 /// small enough for every way into a session.
@@ -82,8 +82,8 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
      form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
      trusted-types wt";
 
-/// The page's files: path, type, contents.
-const FILES: [(&str, &str, &[u8]); 9] = [
+/// The page's files: path, type, contents. `BUILD` in a text is filled in.
+const FILES: [(&str, &str, &[u8]); 10] = [
     (
         "/",
         "text/html; charset=utf-8",
@@ -98,6 +98,11 @@ const FILES: [(&str, &str, &[u8]); 9] = [
         "/md.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/md.js"),
+    ),
+    (
+        "/sw.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/sw.js"),
     ),
     (
         "/app.css",
@@ -130,6 +135,9 @@ const FILES: [(&str, &str, &[u8]); 9] = [
         include_bytes!("../assets/icon-maskable-512.png"),
     ),
 ];
+
+/// Stands in the page's files for the hash of them all.
+const BUILD: &str = "__BUILD__";
 
 /// The page's port, held by one process at a time.
 pub struct Listener {
@@ -281,7 +289,6 @@ fn router(hub: Arc<Hub>, token: CancellationToken) -> Router {
     let files: Vec<u8> = FILES
         .iter()
         .flat_map(|(_, _, contents)| contents.iter().copied())
-        .chain(include_bytes!("../assets/sw.js").iter().copied())
         .collect();
     let app = App {
         hub,
@@ -343,10 +350,6 @@ async fn file(State(app): State<App>, request: Request) -> Response {
             (header::ETAG, tag.clone()),
         ]
     };
-    if path == "/sw.js" {
-        let script = include_str!("../assets/sw.js").replace("__BUILD__", &app.build);
-        return (headers("text/javascript; charset=utf-8"), script).into_response();
-    }
     let Some((_, kind, contents)) = FILES.iter().find(|(file, _, _)| *file == path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -357,7 +360,10 @@ async fn file(State(app): State<App>, request: Request) -> Response {
     {
         return (StatusCode::NOT_MODIFIED, headers(kind)).into_response();
     }
-    (headers(kind), *contents).into_response()
+    match std::str::from_utf8(contents) {
+        Ok(text) => (headers(kind), text.replace(BUILD, &app.build)).into_response(),
+        Err(_) => (headers(kind), *contents).into_response(),
+    }
 }
 
 /// What a browser says about where a request comes from must be this page.
@@ -401,14 +407,17 @@ async fn from_the_page(request: Request, next: Next) -> Response {
 #[derive(Clone)]
 struct Credential(String);
 
-fn credential(headers: &HeaderMap) -> Option<Credential> {
+fn token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|cookies| cookies.to_str().ok())
         .flat_map(|cookies| cookies.split(';'))
         .find_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='))
-        .map(|token| Credential(auth::digest(token)))
+}
+
+fn credential(headers: &HeaderMap) -> Option<Credential> {
+    token(headers).map(|token| Credential(auth::digest(token)))
 }
 
 fn cookie(token: &str, seconds: i64) -> [(HeaderName, String); 1] {
@@ -686,7 +695,10 @@ struct Sent {
 /// which it appears in the conversation.
 fn frame(sent: &mut Sent, view: &Arc<View>) -> Option<Value> {
     let mut frame = serde_json::Map::new();
-    let reset = sent.epoch != view.epoch;
+    let new = |item: &&Arc<Item>| item.rev > sent.rev;
+    // A page that was away for long starts over: what it lacks can reach back
+    // past the items kept, and that hole would not show.
+    let reset = sent.epoch != view.epoch || view.items.iter().filter(new).nth(PAGE).is_some();
     if reset {
         let start = view.items.len().saturating_sub(PAGE);
         frame.insert("reset".into(), true.into());
@@ -694,11 +706,7 @@ fn frame(sent: &mut Sent, view: &Arc<View>) -> Option<Value> {
         frame.insert("truncated".into(), view.truncated.into());
         frame.insert("items".into(), json!(&view.items[start..]));
     } else if sent.rev != view.rev {
-        let news: Vec<&Arc<Item>> = view
-            .items
-            .iter()
-            .filter(|item| item.rev > sent.rev)
-            .collect();
+        let news: Vec<&Arc<Item>> = view.items.iter().filter(new).collect();
         if !news.is_empty() {
             frame.insert("items".into(), json!(news));
         }
@@ -745,6 +753,7 @@ async fn stream(
     State(app): State<App>,
     Extension(device): Extension<WebDevice>,
     Extension(credential): Extension<Credential>,
+    headers: HeaderMap,
     uri: Uri,
 ) -> Response {
     let mut sent = Sent {
@@ -784,7 +793,13 @@ async fn stream(
                         continue;
                     };
                     match frame(&mut sent, &view) {
-                        Some(frame) => frame.to_string(),
+                        Some(mut frame) => {
+                            // Another wt may have files the page lacks.
+                            if frame.get("reset").is_some() {
+                                frame["build"] = (*app.build).into();
+                            }
+                            frame.to_string()
+                        }
                         None => continue,
                     }
                 }
@@ -806,6 +821,12 @@ async fn stream(
         Some((Ok::<_, std::convert::Infallible>(line), body))
     });
     (
+        // A phone in use stays signed in: the browser counts from the last
+        // time it was given the cookie, wt from the last use.
+        cookie(
+            token(&headers).unwrap_or_default(),
+            WEB_DEVICE_IDLE_MS / 1000,
+        ),
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
             // nginx holds a reply back in its buffers without this.
@@ -818,6 +839,8 @@ async fn stream(
 
 #[cfg(test)]
 mod tests {
+    use wt_harness::claude_conversation::Body as Content;
+
     use super::*;
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -850,6 +873,56 @@ mod tests {
         assert!(!ok(&[host, page, ("origin", "https://evil.example")]));
         assert!(!ok(&[host, page, ("origin", "null")]));
         assert!(!ok(&[host, page, ("sec-fetch-site", "same-site")]));
+    }
+
+    fn view(items: std::ops::Range<u64>) -> Arc<View> {
+        let last = items.end - 1;
+        let items = items.map(|n| {
+            Arc::new(Item {
+                id: n.to_string(),
+                n,
+                rev: n,
+                at: None,
+                body: Content::Interrupted,
+            })
+        });
+        Arc::new(View {
+            epoch: "e".into(),
+            rev: last,
+            items: items.collect(),
+            ..View::default()
+        })
+    }
+
+    #[test]
+    fn a_page_that_was_away_for_long_starts_over_and_knows_there_is_more() {
+        let mut sent = Sent {
+            epoch: "e".into(),
+            rev: 100,
+            parts: None,
+        };
+        let caught_up = frame(&mut sent, &view(1..111)).unwrap();
+        assert_eq!(caught_up.get("reset"), None);
+        assert_eq!(caught_up["items"].as_array().unwrap().len(), 10);
+        // Items 111 to 499 are no longer kept: the page would never miss them.
+        let started_over = frame(&mut sent, &view(500..1500)).unwrap();
+        assert_eq!(started_over["reset"], true);
+        assert_eq!(started_over["more"], true);
+        let items = started_over["items"].as_array().unwrap();
+        assert_eq!(
+            (items.len(), &items[PAGE - 1]["id"]),
+            (PAGE, &json!("1499"))
+        );
+    }
+
+    #[test]
+    fn the_page_and_wt_take_messages_of_the_same_length() {
+        let page = include_str!("../assets/app.js");
+        let limit = page
+            .split_once("const TEXT_MOST = ")
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .map(|(limit, _)| limit.replace('_', ""));
+        assert_eq!(limit, Some(TEXT_MAX.to_string()));
     }
 
     #[test]

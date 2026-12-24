@@ -349,6 +349,17 @@ impl Conversation {
             return;
         }
         let (text, images) = content(body);
+        // A prompt begins a turn, and a call left open by the one before has
+        // lost its process: Claude Code was killed during it and writes no
+        // result. A command can run beside a turn and says nothing of it.
+        let words = text.trim_start();
+        let begins_turn = !words.is_empty()
+            && command_text(words).is_none()
+            && !words.starts_with("<local-command-");
+        if begins_turn {
+            let open: Vec<_> = self.open_tools.values().cloned().collect();
+            self.end_unanswered(open);
+        }
         self.prompt(&entry["origin"], text, images, id, at);
     }
 
@@ -451,7 +462,12 @@ impl Conversation {
     /// Calls that will get no result (the turn was interrupted or compacted
     /// away) must not read as running.
     fn settle_open_tools(&mut self) {
-        for id in std::mem::take(&mut self.open_tools).into_values() {
+        let open = std::mem::take(&mut self.open_tools);
+        self.end_unanswered(open.into_values().collect());
+    }
+
+    fn end_unanswered(&mut self, items: Vec<String>) {
+        for id in items {
             self.change(&id, |body| match body {
                 Body::Tool { state, .. } | Body::Ask { state, .. } => *state = ToolState::Failed,
                 _ => {}
@@ -964,6 +980,31 @@ mod tests {
         read.line(&user("4", T2, "[Request interrupted by user]", Value::Null).to_string());
         assert_eq!(read.running_tools().count(), 0);
         assert_eq!(read.items().next_back().unwrap().body, Body::Interrupted);
+    }
+
+    #[test]
+    fn a_tool_whose_claude_was_killed_stops_at_the_next_prompt() {
+        let mut read = read(&[
+            json!({"type": "assistant", "uuid": "1", "timestamp": T0, "message": {"content": [
+                {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "cargo test"}}]}}),
+            user("2", T1, "<command-name>/cost</command-name>", Value::Null),
+        ]);
+        assert_eq!(read.running_tools().count(), 1);
+        read.line(&user("3", T1, "start again", Value::Null).to_string());
+        assert_eq!(read.running_tools().count(), 0);
+        // A result that comes after all is what counts.
+        read.line(
+            &json!({"type": "user", "uuid": "4", "timestamp": T2, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": "ok"}]}})
+            .to_string(),
+        );
+        assert!(matches!(
+            read.items().next().unwrap().body,
+            Body::Tool {
+                state: ToolState::Done,
+                ..
+            }
+        ));
     }
 
     #[test]

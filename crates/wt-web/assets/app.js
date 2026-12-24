@@ -7,7 +7,20 @@
 // reply, and wt still has it once. An entry marked `back` is a message being
 // taken back: it stays until wt has answered that, with the text.
 
-import { el, inline, markdown } from '/md.js';
+import { el, inline, markdown } from '/md.js?v=__BUILD__';
+
+const BUILD = '__BUILD__';
+
+// The address names the build, since a proxy that caches scripts would answer
+// with the old worker.
+const worker = { createScriptURL: (build) => `/sw.js?v=${encodeURIComponent(build)}` };
+const workers = window.trustedTypes?.createPolicy('wt', worker) ?? worker;
+
+/** Have the service worker keep the files of `build`. */
+function keepFiles(build) {
+  // Refused where the certificate is not trusted; the page works without it.
+  navigator.serviceWorker?.register(workers.createScriptURL(build)).catch(() => {});
+}
 
 const $ = (id) => document.getElementById(id);
 const app = $('app');
@@ -94,11 +107,14 @@ function request(path, options = {}) {
 /** One POST with a time limit: a phone's request can hang on a dead network. */
 async function post(path, body) {
   const limit = new AbortController();
-  const timer = setTimeout(() => limit.abort(), 15000);
+  const sent = JSON.stringify(body ?? {});
+  // A long message on a weak line needs longer, at 2 kB/s here: cut short it
+  // would start over each time and hold up those behind it.
+  const timer = setTimeout(() => limit.abort(), 15000 + sent.length / 2);
   try {
     const response = await request(path, {
       method: 'POST',
-      body: JSON.stringify(body ?? {}),
+      body: sent,
       signal: limit.signal,
     });
     if (response.status === 401) signOutHere();
@@ -115,6 +131,12 @@ async function post(path, body) {
 
 /** wt writes a line every 15 s at least; silence for longer is a dead line. */
 const SILENCE = 35000;
+/** wt answers a new line at once. A phone away from the network can wait a
+ * minute or more to be told there is none. */
+const ANSWER = 10000;
+/** How long a new line may take before the page stops showing the last state
+ * it heard as the present one: waking on a dead network looks the same. */
+const LATE = 2000;
 let line = null;
 let failures = 0;
 let retry = 0;
@@ -138,8 +160,10 @@ function connect() {
 }
 
 async function read(mine) {
-  let silence = setTimeout(() => mine.abort(), SILENCE);
+  let silence = setTimeout(() => mine.abort(), ANSWER);
+  const late = setTimeout(() => line === mine && live.connected && setConnected(false), LATE);
   const heard = () => {
+    clearTimeout(late);
     clearTimeout(silence);
     silence = setTimeout(() => mine.abort(), SILENCE);
   };
@@ -148,6 +172,7 @@ async function read(mine) {
     const response = await request(`/api/stream?${at}`, { signal: mine.signal });
     if (response.status === 401) return signOutHere();
     if (!response.ok) return;
+    heard();
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let rest = '';
@@ -161,6 +186,7 @@ async function read(mine) {
     }
   } finally {
     clearTimeout(silence);
+    clearTimeout(late);
   }
 }
 
@@ -169,6 +195,9 @@ function take(frame) {
     live.items.clear();
     live.more = frame.more;
     live.truncated = frame.truncated;
+    // Another wt answers, with other files. An installed app can stay open for
+    // weeks, and a browser looks for them only when a page loads.
+    if (frame.build && frame.build !== BUILD) keepFiles(frame.build);
   }
   live.epoch = frame.epoch;
   live.rev = frame.rev;
@@ -287,6 +316,11 @@ async function drain() {
   }
 }
 
+/** The longest message wt takes, in characters (`TEXT_MAX` in http.rs). A far
+ * longer one may never get its refusal back through a proxy, and would hold up
+ * every message behind it. */
+const TEXT_MOST = 100_000;
+
 /** Sent this moment: most go on in a blink, and a label that long says nothing. */
 const fresh = new Set();
 
@@ -309,6 +343,8 @@ function send(words, steer, replaces) {
 function submit() {
   const words = text.value.trim();
   if (!words) return;
+  const length = words.length > TEXT_MOST ? [...words].length : 0;
+  if (length > TEXT_MOST) return problem(`Too long to send: ${length.toLocaleString()} characters, and wt takes ${TEXT_MOST.toLocaleString()}.`);
   if (!send(words, live.session.state === 'working' && steering)) return;
   setDraft('');
   // The next message starts from the safe choice again.
@@ -486,7 +522,7 @@ function fate(message) {
     case 'uncertain':
       return [
         'bad',
-        `It may not have arrived.${message.detail ? ` ${message.detail}.` : ''}`,
+        `It may not have arrived.${message.detail ? ` ${message.detail.replace(/\.$/, '')}.` : ''}`,
         [
           button('Send again', () => sendAgain(message)),
           button('Dismiss', () => dismiss(message)),
@@ -767,11 +803,18 @@ $('older').addEventListener('click', async () => {
   if (!first) return;
   $('older').disabled = true;
   try {
-    const epoch = live.epoch;
-    const response = await request(`/api/older?epoch=${encodeURIComponent(epoch)}&before=${encodeURIComponent(first.id)}`);
+    const response = await request(`/api/older?epoch=${encodeURIComponent(live.epoch)}&before=${encodeURIComponent(first.id)}`);
+    // The page started over meanwhile: these no longer join what it holds.
+    if (live.items.keys().next().value !== first.id) return;
+    if (response.status === 409) {
+      // wt keeps the newest items only, and this page holds older ones.
+      live.more = false;
+      live.truncated = true;
+      return render();
+    }
     if (!response.ok) throw new Error();
     const { items, more } = await response.json();
-    if (live.epoch !== epoch) return;
+    if (live.items.keys().next().value !== first.id) return;
     live.items = new Map([...items.map((item) => [item.id, item]), ...live.items]);
     live.more = more;
     // Keep what is being read where it is.
@@ -957,13 +1000,15 @@ window.addEventListener('pageshow', (event) => event.persisted && connect());
 window.addEventListener('storage', render);
 
 if ('serviceWorker' in navigator) {
-  const url = window.trustedTypes ? trustedTypes.createPolicy('wt', { createScriptURL: () => '/sw.js' }).createScriptURL('') : '/sw.js';
-  // Refused where the certificate is not trusted; the page works without it.
-  navigator.serviceWorker.register(url).catch(() => {});
+  keepFiles(BUILD);
   // New files took over: start on them once nobody is looking.
   let replaced = false;
-  const had = navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => (replaced = Boolean(had)));
+  let had = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // The first one brings the files this page already has.
+    replaced ||= Boolean(had);
+    had = navigator.serviceWorker.controller;
+  });
   document.addEventListener('visibilitychange', () => {
     if (replaced && document.hidden) location.reload();
   });

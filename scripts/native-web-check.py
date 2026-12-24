@@ -118,6 +118,15 @@ def main() -> int:
                 plain.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
                 assert not plain.recv(100).startswith(b"HTTP/"), "the page answers without TLS"
 
+            files = {path: page.ask("GET", path).read().decode()
+                     for path in ("/", "/app.js", "/md.js", "/app.css", "/sw.js")}
+            assert not any("__BUILD__" in text for text in files.values())
+            build = re.search(r"BUILD = '(\w{16})'", files["/sw.js"]).group(1)
+            # A proxy that caches scripts must not mix the files of two builds.
+            linked = re.findall(r"/(?:app|md)\.(?:js|css)[^'\"]*", files["/"] + files["/app.js"])
+            assert len(linked) == 3 and all(link.endswith(f"?v={build}") for link in linked), linked
+            assert page.ask("GET", linked[0]).status == 200
+
             private = [("GET", "/api/stream"), ("GET", "/api/older?epoch=x&before=y"), ("POST", "/api/messages"),
                        ("POST", f"/api/messages/{uuid.uuid4()}/cancel"), ("POST", "/api/sign-out"),
                        ("POST", f"/api/messages/{uuid.uuid4()}/dismiss")]
@@ -142,6 +151,9 @@ def main() -> int:
                 assert part in whole, whole
             cookie = whole.split(";")[0]
             assert page.status("POST", "/api/pair", {"code": code}) == 403, "a code works twice"
+            assert page.frame(cookie)["build"] == build, "an open page would not notice another wt"
+            # Using the page keeps a phone signed in: each stream renews the cookie.
+            assert page.ask("GET", "/api/stream", cookie=cookie).getheader("set-cookie") == whole
             print("PASS a code signs in one phone, once")
 
             message = {"id": str(uuid.uuid4()), "text": "first <b>words</b>", "steer": False}
