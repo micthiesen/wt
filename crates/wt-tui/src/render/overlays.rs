@@ -2690,6 +2690,9 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
         &row(&|row| row.git.base_conflicts = Some(vec!["file".into()])),
         None,
     );
+    let pair_conflict = badges::pair_conflict_badge(&row(&|row| {
+        row.pair_conflicts = vec![crate::PairConflictView::default()];
+    }));
     let mut row_items = Vec::new();
     for (badge, label, search) in [
         (restack_running, "restack running (whole chain)", "rebase"),
@@ -2698,6 +2701,11 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             conflict,
             "will not rebase cleanly onto its base",
             "conflict",
+        ),
+        (
+            pair_conflict,
+            "will conflict with another worktree once either merges",
+            "conflict merge order",
         ),
     ] {
         if let Some(badge) = badge {

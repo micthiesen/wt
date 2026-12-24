@@ -1210,8 +1210,8 @@ pub struct UiConfig {
     /// names are ignored.
     pub rows: Vec<String>,
     /// Badges the list leaves out: `watch` (what the row owes), `action`,
-    /// `dirty`, `rebase`, `deploy` (dev server), `session`, `review_bot`,
-    /// `review`, `pr`, `checks`. An unknown name fails the load.
+    /// `dirty`, `rebase` (conflicts too), `deploy` (dev server), `session`,
+    /// `review_bot`, `review`, `pr`, `checks`. An unknown name fails the load.
     pub hidden_badges: BTreeSet<String>,
     /// `column` (default) or `full_width`.
     pub activity_pane: ActivityPane,

@@ -85,6 +85,12 @@ pub(super) fn row_lines(row: &BoardRow, model: &Model, width: usize) -> Vec<Line
         lines.extend(rebase);
     }
 
+    let pairs = pair_conflicts_block(row, width);
+    if !pairs.is_empty() {
+        lines.push(Line::default());
+        lines.extend(pairs);
+    }
+
     let others = other_prs_block(row, width);
     if !others.is_empty() {
         lines.push(Line::default());

@@ -871,6 +871,13 @@ pub(crate) fn rebase_badge(
     None
 }
 
+/// The row's commits will conflict with another worktree's: the conflict
+/// triangle in amber, since nothing is in the way until one of them merges.
+/// It takes the rebase slot when that has nothing to say.
+pub(crate) fn pair_conflict_badge(row: &BoardRow) -> Option<Badge> {
+    (!row.pair_conflicts.is_empty()).then(|| badge(glyphs::CONFLICT, theme::WARN))
+}
+
 /// A status as it was asserted: the dot the list drew for it at the time. A
 /// gated assertion wears the warn circle-slash of a blocked row.
 pub(crate) fn asserted_status_badge(state: WorkState, gated: bool) -> Badge {
@@ -1090,6 +1097,7 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
     }
     if shows(policy, "rebase")
         && let Some(rebase) = rebase_badge(row, session.as_ref().map(|(_, state)| state))
+            .or_else(|| pair_conflict_badge(row))
     {
         push(4, rebase.glyph, dim.unwrap_or(rebase.color), 2);
     }
@@ -1214,6 +1222,29 @@ pub(crate) fn cluster_spans(
 mod tests {
     use super::*;
     use crate::{GitPresentation, MergeQueueView, ReviewBotView, WatchTruth, WatchView};
+
+    /// The amber triangle stands in the rebase slot only while the row's own
+    /// rebase says nothing, and a folded header's count of base conflicts
+    /// leaves it out.
+    #[test]
+    fn a_conflict_with_another_worktree_yields_to_the_rows_own_rebase() {
+        let policy = DisplayPolicy::default();
+        let slot = |row: &BoardRow| {
+            cluster(row, &policy)
+                .iter()
+                .find(|slot| slot.kind == 4)
+                .map(|slot| (slot.text.clone(), slot.color))
+        };
+        let mut row = BoardRow::default();
+        assert_eq!(slot(&row), None);
+        row.pair_conflicts = vec![crate::PairConflictView::default()];
+        assert_eq!(slot(&row), Some((glyphs::CONFLICT.into(), theme::WARN)));
+        assert!(!shows_conflict(&row, &policy));
+        row.git.base_conflicts = Some(vec!["a.rs".into()]);
+        assert_eq!(slot(&row), Some((glyphs::CONFLICT.into(), theme::ERR)));
+        row.git.rebasing = true;
+        assert_eq!(slot(&row), Some((glyphs::RESTACK.into(), theme::WARN)));
+    }
 
     /// The one prefix: the glyph, a blank, the ID and one space, a blank ID
     /// the same width, and the glyph with two blanks where a pane draws no
