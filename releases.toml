@@ -6,6 +6,17 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.91"
+date = "2026-12-23"
+title = "The manager on your phone: read it live and send messages"
+highlights = [
+  "[web] enabled = true serves a page for your phone; wt web --help has the setup",
+  "Each message shows as kept, queued or read; an uncertain one is never resent",
+  "wt web pair signs in a phone with a one-time code; wt web revoke signs it out",
+  "Off by default, Claude Code only; questions and approvals stay in the terminal",
+]
+
+[[release]]
 version = "0.2.90"
 date = "2026-12-23"
 title = "Routines run an agent on a schedule, each time in a new worktree"
