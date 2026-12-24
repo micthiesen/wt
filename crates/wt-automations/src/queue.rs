@@ -275,8 +275,8 @@ pub fn queue_intents(input: QueueIntentsInput<'_>) -> Vec<AutomationIntent> {
 }
 
 /// Whether this pass could not have produced `fire` for `row` whatever
-/// its condition: the row is locked, or the fire needs GitHub evidence
-/// that has aged out. A row on its way out or paused is an answer.
+/// its condition: the row is locked, or GitHub's evidence for the fire is
+/// missing. A row on its way out or paused is an answer.
 fn unseen(fire: &AutomationFire, row: &AutomationRow, context: &AutomationEvalContext) -> bool {
     if row.removing
         || context.pauses.holds(&fire.slug)
@@ -287,9 +287,7 @@ fn unseen(fire: &AutomationFire, row: &AutomationRow, context: &AutomationEvalCo
     {
         return false;
     }
-    row.busy
-        || (!context.github_fresh
-            && crate::evaluate::lapses_with_github_evidence(fire.rule.on, row))
+    row.busy || crate::evaluate::lacks_github_evidence(fire.rule.on, row, context)
 }
 
 /// What the rows show of the work stacked on the branch a deferred

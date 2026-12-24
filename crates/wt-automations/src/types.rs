@@ -38,6 +38,7 @@ pub struct AutomationRow {
     /// The caller carries one only for the work it merged: its head is the
     /// checkout's, or the landing is proven without it.
     pub pr: Option<AutomationPr>,
+    /// `None` for an open pull request: GitHub has not worked it out.
     pub conflict: Option<AutomationConflict>,
     pub work: Option<WorkStatusRecord>,
     pub github_issue: Option<u64>,

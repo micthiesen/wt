@@ -342,10 +342,16 @@ pub async fn prepare(
             },
             merged_at_ms: pr.merged_at.as_deref().and_then(wt_core::parse_iso_millis),
         });
+        // GitHub says `UNKNOWN` for a while after a push to either branch.
         let conflict = known_pr.and_then(|pr| {
-            pr.mergeable.as_ref().map(|mergeable| AutomationConflict {
+            let conflicted = match pr.mergeable.as_deref()? {
+                "CONFLICTING" => true,
+                "MERGEABLE" => false,
+                _ => return None,
+            };
+            Some(AutomationConflict {
                 base: pr.base_ref_name.clone(),
-                conflicted: mergeable == "CONFLICTING",
+                conflicted,
             })
         });
         let issue_override = stored["issueId"].as_str();
@@ -2115,6 +2121,133 @@ mod tests {
             none.iter()
                 .all(|(rule, key)| rule != "fix-ci" && key.ends_with(":local"))
         );
+        fixture.close().await.unwrap();
+    }
+
+    /// The conflict of an open pull request is known only while GitHub says
+    /// so. Evidence that aged out, and a merge GitHub is still working out
+    /// (`UNKNOWN`, after every push to either branch), are not a conflict
+    /// that cleared: the repeat limit stands and the queued fix waits.
+    #[tokio::test]
+    async fn a_conflict_nobody_can_see_is_not_a_conflict_that_cleared() {
+        let mut fixture = landed_fixture().await;
+        std::sync::Arc::make_mut(&mut fixture.ctx.config).automations = vec![AutomationDef {
+            id: "fix-conflict".into(),
+            on: wt_config::AutomationTrigger::PrConflict,
+            run: "fix-conflict".into(),
+            ..Default::default()
+        }];
+        let ctx = &fixture.ctx;
+        let snapshots = ctx
+            .repository
+            .inventory_status(&ctx.cancellation)
+            .await
+            .unwrap();
+        let branch = snapshots
+            .iter()
+            .find(|row| row.worktree.target.slug() == "two")
+            .map(|row| row.worktree.target.branch.clone())
+            .unwrap();
+        let read = |mergeable: &str| {
+            let pr = serde_json::from_value::<wt_github::PullRequest>(serde_json::json!({
+                "number": 8, "url": "https://github.com/o/r/pull/8",
+                "headRefName": branch, "headRefOid": "abc12345", "baseRefName": "main",
+                "title": "A PR", "isDraft": false, "state": "OPEN", "checks": "pass",
+                "failedChecks": [], "review": "none", "reviewRequests": 0,
+                "requestedReviewers": [], "comments": [], "unresolvedThreads": 0,
+                "unresolvedThreadsTotal": 0, "mergeable": mergeable,
+            }))
+            .unwrap();
+            GithubData {
+                prs: [(branch.clone(), pr)].into(),
+                covered_branches: [branch.clone()].into(),
+                merge_queue_complete: true,
+                ..GithubData::default()
+            }
+        };
+        let state = ctx
+            .database
+            .call(|store| Ok(store.read_wt_state()?))
+            .await
+            .unwrap();
+        let git = Confirmed::for_test(snapshots.clone());
+        let metadata = Confirmed::for_test(state);
+        let edits = BTreeMap::new();
+        let lifecycle = BTreeMap::new();
+        let look = |data: GithubData, fresh: bool| {
+            let (git, metadata, edits, lifecycle) = (&git, &metadata, &edits, &lifecycle);
+            async move {
+                let settled = Confirmed::for_test(settled_only(&data));
+                let data = Confirmed::for_test(data);
+                prepare(
+                    ctx,
+                    AutomationInputs {
+                        git: Some(git),
+                        metadata: Some(metadata),
+                        lanes_ready: true,
+                        github: fresh.then_some(&data),
+                        settled: (!fresh).then_some(&settled),
+                        discoveries: None,
+                        inventory: None,
+                        activity: None,
+                        last_edit_at_ms: edits,
+                        rules: &ctx.config.automations,
+                        lifecycle,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let rules = &ctx.config.automations;
+        let pair = ("fix-conflict".to_owned(), "two".to_owned());
+        let resets = |facts: &PreparedAutomationFacts| {
+            wt_automations::evaluate_breaker_resets(rules, &facts.rows, &facts.context)
+                .contains(&pair)
+        };
+
+        let seen = look(read("CONFLICTING"), true).await;
+        let fires = evaluate(rules, &seen.rows, &seen.context);
+        assert_eq!(fires.len(), 1, "{fires:?}");
+        assert!(!resets(&seen));
+        let queued = wt_automations::AutomationIntent {
+            fire: fires[0].clone(),
+            queued_at_ms: 100,
+            settle_at_ms: 200,
+            unconfirmed: false,
+        };
+        let queue = |facts: &PreparedAutomationFacts| {
+            wt_automations::queue_intents(wt_automations::QueueIntentsInput {
+                existing: std::slice::from_ref(&queued),
+                current: &evaluate(rules, &facts.rows, &facts.context),
+                rows: &facts.rows,
+                context: &facts.context,
+                now_ms: 300,
+                paused: false,
+                state_ready: true,
+                handled: &BTreeSet::new(),
+                executing: &BTreeSet::new(),
+                deferred: &BTreeSet::new(),
+            })
+        };
+
+        for (what, unseen) in [
+            ("aged out", look(read("CONFLICTING"), false).await),
+            ("not worked out", look(read("UNKNOWN"), true).await),
+        ] {
+            assert!(evaluate(rules, &unseen.rows, &unseen.context).is_empty());
+            assert!(!resets(&unseen), "{what}: the repeat limit was reset");
+            let kept = queue(&unseen);
+            assert_eq!(kept.len(), 1, "{what}: the queued fix was dropped");
+            assert!(kept[0].unconfirmed && kept[0].queued_at_ms == 100);
+        }
+
+        let cleared = look(read("MERGEABLE"), true).await;
+        assert!(resets(&cleared) && queue(&cleared).is_empty());
+        let mut gone = read("MERGEABLE");
+        gone.prs.clear();
+        let gone = look(gone, true).await;
+        assert!(resets(&gone) && queue(&gone).is_empty());
         fixture.close().await.unwrap();
     }
 

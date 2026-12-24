@@ -598,9 +598,7 @@ pub fn evaluate_breaker_resets(
             if !eligible(row, context) {
                 continue;
             }
-            // A stale GitHub snapshot cannot prove a PR's conflict cleared.
-            if rule.on == AutomationTrigger::PrConflict && row.pr.is_some() && !context.github_fresh
-            {
+            if rule.on == AutomationTrigger::PrConflict && conflict_unseen(row, context) {
                 continue;
             }
             // An armed merge whose queue membership the read cannot tell is
@@ -654,17 +652,29 @@ pub fn fire_identity(fire: &AutomationFire) -> String {
     }
 }
 
-/// Whether a rule's fire for `row` is produced only on fresh GitHub
-/// evidence, and so vanishes when that evidence ages out without its
-/// condition having changed. A merge is final and read at any age.
-pub(crate) fn lapses_with_github_evidence(trigger: AutomationTrigger, row: &AutomationRow) -> bool {
+/// Whether GitHub has not said if the row's pull request conflicts: its
+/// evidence aged out, which takes an open pull request off the row, or it is
+/// still working the merge out.
+fn conflict_unseen(row: &AutomationRow, context: &AutomationEvalContext) -> bool {
+    !context.github_fresh
+        || (row.conflict.is_none() && row.pr.as_ref().is_some_and(|pr| pr.state == "OPEN"))
+}
+
+/// Whether `trigger` could not have fired for `row` on this evidence even if
+/// its condition still holds, so that no fire says nothing about it. A merge
+/// is final and read at any age.
+pub(crate) fn lacks_github_evidence(
+    trigger: AutomationTrigger,
+    row: &AutomationRow,
+    context: &AutomationEvalContext,
+) -> bool {
     match trigger {
         AutomationTrigger::PrChecksFailed
         | AutomationTrigger::ReviewBotUnresolved
         | AutomationTrigger::ReviewChangesRequested
         | AutomationTrigger::PrMergeDropped
-        | AutomationTrigger::StatusVerificationDue => true,
-        AutomationTrigger::PrConflict => row.pr.is_some(),
+        | AutomationTrigger::StatusVerificationDue => !context.github_fresh,
+        AutomationTrigger::PrConflict => conflict_unseen(row, context),
         _ => false,
     }
 }
@@ -749,17 +759,10 @@ fn evaluate_row(
         }
         AutomationTrigger::PrConflict => {
             let conflict = row.conflict.as_ref()?;
-            if !conflict.conflicted {
+            if !conflict.conflicted || !context.github_fresh {
                 return None;
             }
-            if row.pr.is_some() && (!context.github_fresh || row.pr.as_ref()?.head_sha.is_none()) {
-                return None;
-            }
-            let head = row
-                .pr
-                .as_ref()
-                .and_then(|pr| pr.head_sha.as_deref())
-                .unwrap_or("local");
+            let head = row.pr.as_ref()?.head_sha.as_deref()?;
             let base = conflict
                 .base
                 .strip_prefix("origin/")
@@ -3592,7 +3595,7 @@ mod tests {
     #[test]
     fn breaker_resets_skip_stale_and_ineligible_rows() {
         let ci = rule("ci", AutomationTrigger::PrChecksFailed, "fix-ci");
-        let local = rule("conflict", AutomationTrigger::PrConflict, "fix-conflict");
+        let conflict = rule("conflict", AutomationTrigger::PrConflict, "fix-conflict");
         let mut row = row();
         row.pr.as_mut().unwrap().checks_failed = false;
         row.conflict = Some(crate::types::AutomationConflict {
@@ -3608,11 +3611,11 @@ mod tests {
             )
             .is_empty()
         );
-        // A conflict on a row with a pull request also needs fresh GitHub
-        // state; without one, nothing GitHub says is waited for.
+        // A conflict is GitHub's word too, and a row without its pull request
+        // is what old evidence leaves of one that may still conflict.
         assert!(
             evaluate_breaker_resets(
-                std::slice::from_ref(&local),
+                std::slice::from_ref(&conflict),
                 std::slice::from_ref(&row),
                 &context,
             )
@@ -3621,7 +3624,19 @@ mod tests {
         row.pr = None;
         assert!(
             evaluate_breaker_resets(
-                std::slice::from_ref(&local),
+                std::slice::from_ref(&conflict),
+                std::slice::from_ref(&row),
+                &context,
+            )
+            .is_empty()
+        );
+        let context = AutomationEvalContext {
+            github_fresh: true,
+            ..context
+        };
+        assert!(
+            evaluate_breaker_resets(
+                std::slice::from_ref(&conflict),
                 std::slice::from_ref(&row),
                 &context,
             )
@@ -3631,7 +3646,7 @@ mod tests {
         row.busy = true;
         assert!(
             evaluate_breaker_resets(
-                std::slice::from_ref(&local),
+                std::slice::from_ref(&conflict),
                 std::slice::from_ref(&row),
                 &context,
             )
@@ -3640,7 +3655,7 @@ mod tests {
         row.busy = false;
         let mut context = context;
         context.pauses.slugs.insert("feature-1".into());
-        assert!(evaluate_breaker_resets(&[local], &[row], &context).is_empty());
+        assert!(evaluate_breaker_resets(&[conflict], &[row], &context).is_empty());
     }
 
     fn met_watch(id: &str, slug: &str, actions: &[WatchAction]) -> crate::types::MetWatch {
