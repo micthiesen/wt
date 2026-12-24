@@ -1987,6 +1987,8 @@ struct Scanner {
     /// Resolves when the current thread has ended.
     stopped: oneshot::Receiver<()>,
     restarts: u32,
+    /// The wait before the first restart; doubled for each one after.
+    backoff: Duration,
     restart_at: Option<tokio::time::Instant>,
 }
 
@@ -2002,6 +2004,7 @@ impl Scanner {
             results,
             stopped,
             restarts: 0,
+            backoff: SCANNER_BACKOFF,
             restart_at: None,
         }
     }
@@ -2031,7 +2034,7 @@ impl Scanner {
                         );
                         return None;
                     }
-                    let wait = SCANNER_BACKOFF * 2u32.pow(self.restarts);
+                    let wait = self.backoff * 2u32.pow(self.restarts);
                     self.restarts += 1;
                     tracing::warn!(
                         restart = self.restarts,
@@ -4395,14 +4398,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_scanner_that_keeps_dying_is_given_up_on_and_says_so() {
-        // No runtime time passes between deaths except the backoff, so this
-        // takes the sum of the backoffs: under eight seconds.
         let scope = TaskScope::new();
         let plan = Arc::new(Mutex::new(ScanPlan::default()));
         let mut scans = Scanner::start(scope.token(), plan.clone());
+        scans.backoff = Duration::from_millis(10);
         let failing = plan.clone();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ended = done.clone();
         let fail = std::thread::spawn(move || {
-            for _ in 0..2_000 {
+            while !ended.load(std::sync::atomic::Ordering::Relaxed) {
                 failing
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4416,6 +4420,7 @@ mod tests {
             while scans.next().await.is_some() {}
         })
         .await;
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(gave_up.is_ok(), "restarted without bound");
         assert_eq!(scans.restarts, SCANNER_RESTARTS);
         fail.join().unwrap();

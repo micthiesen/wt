@@ -135,6 +135,8 @@ pub struct ClaudeSessionManager {
     paths: ClaudePaths,
     tmux: TmuxClient,
     start_timeout: Duration,
+    close_lock_wait: Duration,
+    mod_settings_wait: Duration,
     spawn_path: Option<String>,
     launch_auth: Option<ClaudeLaunchAuth>,
     launch_args: Vec<ClaudeLaunchArgs>,
@@ -151,6 +153,8 @@ impl ClaudeSessionManager {
             paths,
             tmux,
             start_timeout: START_TIMEOUT,
+            close_lock_wait: IDLE_CLOSE_LOCK_WAIT,
+            mod_settings_wait: MOD_SETTINGS_WAIT,
             spawn_path: None,
             launch_auth: None,
             launch_args: Vec::new(),
@@ -167,6 +171,13 @@ impl ClaudeSessionManager {
 
     pub fn with_start_timeout(mut self, timeout: Duration) -> Self {
         self.start_timeout = timeout;
+        self
+    }
+
+    /// How long an idle close waits for a start or stop of the same slot
+    /// before it leaves the session running.
+    pub fn with_close_lock_wait(mut self, wait: Duration) -> Self {
+        self.close_lock_wait = wait;
         self
     }
 
@@ -791,7 +802,7 @@ impl ClaudeSessionManager {
         let Some(_session) = SessionLock::acquire_within(
             &self.paths.lock_dir,
             &self.lock_key(target),
-            IDLE_CLOSE_LOCK_WAIT,
+            self.close_lock_wait,
             cancel,
         )
         .await?
@@ -926,7 +937,7 @@ impl ClaudeSessionManager {
         let Some(_session) = SessionLock::acquire_within(
             &self.paths.lock_dir,
             &self.lock_key(target),
-            IDLE_CLOSE_LOCK_WAIT,
+            self.close_lock_wait,
             cancel,
         )
         .await?
@@ -1024,7 +1035,7 @@ impl ClaudeSessionManager {
             },
         )
         .map_err(|error| format!("asking wt's mod failed: {error}"))?;
-        let end = tokio::time::Instant::now() + MOD_SETTINGS_WAIT;
+        let end = tokio::time::Instant::now() + self.mod_settings_wait;
         loop {
             // The mod answers a command once it has run, which for a
             // compaction is when it ends; refused and dropped answer at once.
@@ -1248,7 +1259,7 @@ impl ClaudeSessionManager {
         let Some(_session) = SessionLock::acquire_within(
             &self.paths.lock_dir,
             &self.lock_key(target),
-            IDLE_CLOSE_LOCK_WAIT,
+            self.close_lock_wait,
             cancel,
         )
         .await?
@@ -1493,7 +1504,7 @@ impl ClaudeSessionManager {
         }
         let posted = super::plugin::post(&dir, &InboxMessage::Settings)
             .map_err(|error| ModRead::Failed(format!("asking wt's mod failed: {error}")))?;
-        let end = tokio::time::Instant::now() + MOD_SETTINGS_WAIT;
+        let end = tokio::time::Instant::now() + self.mod_settings_wait;
         loop {
             match posted.result() {
                 Some(InboxResult::Settings(settings)) => {
@@ -1697,7 +1708,7 @@ impl ClaudeSessionManager {
         let Some(_session) = SessionLock::acquire_within(
             &self.paths.lock_dir,
             &self.lock_key(target),
-            IDLE_CLOSE_LOCK_WAIT,
+            self.close_lock_wait,
             cancel,
         )
         .await?
@@ -4164,6 +4175,19 @@ while IFS= read -rsn1 k; do
 done
 "#;
 
+    /// What the agent pane of slot `repo` shows.
+    #[cfg(unix)]
+    async fn screen(tmux: &TmuxClient) -> String {
+        let cancel = CancellationToken::new();
+        let panes = tmux.list_panes("repo", &cancel).await.unwrap_or_default();
+        let Some(pane) = crate::slots::agent_pane(&panes) else {
+            return String::new();
+        };
+        tmux.capture_pane(&PaneTarget::id(pane.id.clone()), None, &cancel)
+            .await
+            .unwrap_or_default()
+    }
+
     /// Point the fixture's `bin/claude` at `build`, as an update does.
     #[cfg(unix)]
     fn install(tmp: &Path, build: &str) {
@@ -5157,7 +5181,9 @@ inbox=$WT_CLAUDE_INBOX
         let capable = manager.sessions_predating_settings(&cancel).await;
         let witness = witness_of(&tmux, "repo").await;
         fs::write(paths.home.join("mute"), "").unwrap();
-        let muted = manager
+        let mut impatient = manager.clone();
+        impatient.mod_settings_wait = Duration::from_millis(500);
+        let muted = impatient
             .close_if_idle(&target, &witness, &Default::default(), &runner, &cancel)
             .await;
         fs::remove_file(paths.home.join("mute")).unwrap();
@@ -5229,7 +5255,16 @@ inbox=$WT_CLAUDE_INBOX
                     .unwrap()
             });
             if first == "other" {
-                tokio::time::sleep(Duration::from_secs(4)).await;
+                until("the other dialog to be drawn", async || {
+                    screen(&tmux).await.contains("I trust this folder")
+                })
+                .await;
+                // Looks at it here, and long enough for the start's own
+                // watch, which looks once a second.
+                for _ in 0..15 {
+                    manager.answer_resume_prompts(&cancel).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
             } else {
                 until("the dialog to be answered", async || choice.exists()).await;
             }
@@ -5297,7 +5332,17 @@ inbox=$WT_CLAUDE_INBOX
                 .await
                 .unwrap();
             }
-            for _ in 0..40 {
+            // With its keys spent, looks at the drawn dialog press nothing.
+            let looks = if spent.is_some() {
+                until("the dialog to be drawn", async || {
+                    screen(&tmux).await.contains("Resume full session as-is")
+                })
+                .await;
+                5
+            } else {
+                40
+            };
+            for _ in 0..looks {
                 manager.answer_resume_prompts(&cancel).await;
                 if choice.exists() {
                     break;

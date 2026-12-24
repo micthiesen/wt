@@ -1088,7 +1088,8 @@ mod tests {
         .unwrap();
         // The shared minute is the wall clock's (`activity_epoch`): a
         // boundary between the first edit and the check below rereads the
-        // unselected row too. Start well clear of one.
+        // unselected row too, and the check then proves nothing. The rest
+        // takes about 5 s: start with three times that left.
         let minute = || {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1101,7 +1102,7 @@ mod tests {
             .unwrap()
             .as_millis()
             % 60_000;
-        if into_minute > 35_000 {
+        if into_minute > 45_000 {
             tokio::time::sleep(std::time::Duration::from_millis(
                 61_000 - into_minute as u64,
             ))

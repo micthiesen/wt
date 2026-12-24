@@ -795,7 +795,14 @@ pub async fn stop_session(
     context: &AppContext,
     selection: &SessionSelection,
 ) -> Result<Option<bool>> {
-    let app = AppHarness::new(context);
+    stop_session_with(context, &AppHarness::new(context), selection).await
+}
+
+async fn stop_session_with(
+    context: &AppContext,
+    app: &AppHarness,
+    selection: &SessionSelection,
+) -> Result<Option<bool>> {
     if context.config.harness.compact_before_close
         && selection.harness == HarnessId::Claude
         && selection.target == SessionTarget::Harness
@@ -811,7 +818,7 @@ pub async fn stop_session(
         if !pending {
             match close_idle_session_with(
                 context,
-                &app,
+                app,
                 selection,
                 wt_board::IdleKind::Finished,
                 CloseCause::Person,
@@ -1368,13 +1375,14 @@ pub async fn hold_idle_agents(
     slug: &str,
 ) -> Result<std::result::Result<RestackHold, String>> {
     let app = AppHarness::new(context);
-    hold_idle_agents_with(context, &app, slug).await
+    hold_idle_agents_with(context, &app, slug, IDLE_LOCK_WAIT).await
 }
 
 async fn hold_idle_agents_with(
     context: &AppContext,
     app: &AppHarness,
     slug: &str,
+    gate_wait: std::time::Duration,
 ) -> Result<std::result::Result<RestackHold, String>> {
     let agent = resolve_target(context, Some(slug), SessionTarget::Harness).await?;
     let lock_dir = context.config.paths.cache_root.join("locks");
@@ -1382,8 +1390,7 @@ async fn hold_idle_agents_with(
     // Waits out a delivery or action start in flight; from here none can
     // begin.
     let Some(gate) =
-        wt_harness::locks::CheckoutGate::close(&lock_dir, &agent.slug, IDLE_LOCK_WAIT, cancel)
-            .await?
+        wt_harness::locks::CheckoutGate::close(&lock_dir, &agent.slug, gate_wait, cancel).await?
     else {
         return Ok(Err(format!(
             "{}: a delivery or action start is in progress",
@@ -2155,11 +2162,16 @@ mod tests {
         // Not marked: the idle close keeps it (its lock is held), and `; d`
         // stops it as it always has.
         let plain = start().await;
+        let wait = std::time::Duration::from_secs(1);
+        let mut brief = AppHarness::new(&fixture.ctx);
+        brief.claude_sessions = brief.claude_sessions.with_close_lock_wait(wait);
         let began = std::time::Instant::now();
-        let stopped = stop_session(&fixture.ctx, &plain).await.unwrap();
+        let stopped = stop_session_with(&fixture.ctx, &brief, &plain)
+            .await
+            .unwrap();
         assert_eq!(stopped, Some(true));
         assert!(
-            began.elapsed() >= std::time::Duration::from_secs(4),
+            began.elapsed() >= wait,
             "the idle close was not tried first"
         );
         assert!(!running().await, "a kept session survived ; d");
@@ -2476,8 +2488,14 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        let mut brief = app.clone();
+        brief.claude_sessions = brief
+            .claude_sessions
+            .with_close_lock_wait(std::time::Duration::from_millis(300));
         assert_eq!(
-            close(&shown, Finished).await,
+            close_idle_session_with(&fixture.ctx, &brief, &shown, Finished, CloseCause::Person)
+                .await
+                .unwrap(),
             kept("it is starting or stopping")
         );
         drop(starting);
@@ -2958,7 +2976,7 @@ mod tests {
         let app = AppHarness::isolated(&fixture.ctx);
         let _server = KillServer(fixture.ctx.config.tmux.socket.clone());
         let lock_dir = fixture.ctx.config.paths.cache_root.join("locks");
-        let held = hold_idle_agents_with(&fixture.ctx, &app, "one")
+        let held = hold_idle_agents_with(&fixture.ctx, &app, "one", IDLE_LOCK_WAIT)
             .await
             .unwrap()
             .expect("no session is at work");
@@ -3060,7 +3078,7 @@ mod tests {
             )
             .unwrap();
         };
-        let check = || hold_idle_agents_with(&fixture.ctx, &app, "one");
+        let check = || hold_idle_agents_with(&fixture.ctx, &app, "one", IDLE_LOCK_WAIT);
         register("busy");
         assert_eq!(
             check().await.unwrap().err().as_deref(),
@@ -3087,8 +3105,13 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         }
         let delivering = delivering.expect("the gate is free once the restack ends");
+        let soon = std::time::Duration::from_millis(300);
         assert_eq!(
-            check().await.unwrap().err().as_deref(),
+            hold_idle_agents_with(&fixture.ctx, &app, "one", soon)
+                .await
+                .unwrap()
+                .err()
+                .as_deref(),
             Some("one: a delivery or action start is in progress")
         );
         drop(delivering);

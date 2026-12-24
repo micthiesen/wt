@@ -40,12 +40,12 @@ pub const SELECTED_REREAD: Duration = Duration::from_secs(5);
 pub const SELECTED_REREAD_IDLE: Duration = Duration::from_secs(60);
 
 /// The spacing after a reread: doubled while the row it showed is what the
-/// one before showed, back to the start on a change.
-fn next_reread(spacing: Duration, unchanged: bool) -> Duration {
+/// one before showed, back to `first` on a change.
+fn next_reread(first: Duration, spacing: Duration, unchanged: bool) -> Duration {
     if unchanged {
         (spacing * 2).min(SELECTED_REREAD_IDLE)
     } else {
-        SELECTED_REREAD
+        first
     }
 }
 
@@ -57,10 +57,10 @@ pub struct DiffRereads {
     pub moved: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// Reread the selected checkout while one is set: every `SELECTED_REREAD`
+/// Reread the selected checkout while one is set: every `first`
 /// at first, backing off by doubling to `SELECTED_REREAD_IDLE` while
 /// consecutive rereads find the row unchanged and no key is pressed. A new
-/// selection, a key or a change starts again at `SELECTED_REREAD`. One
+/// selection, a key or a change starts again at `first`. One
 /// `git status` per period for that one checkout; nothing while no row is
 /// shown.
 fn reread_selected(
@@ -68,10 +68,11 @@ fn reread_selected(
     git: SourceHandle<Vec<WorktreeSnapshot>>,
     mut selected: tokio::sync::watch::Receiver<Option<(String, u64)>>,
     diff: DiffRereads,
+    first: Duration,
 ) {
     let cancellation = scope.token();
     scope.spawn(async move {
-        let mut spacing = SELECTED_REREAD;
+        let mut spacing = first;
         let mut shown = None::<(String, u64)>;
         let mut last_row = None::<WorktreeSnapshot>;
         let mut generation = 0_u64;
@@ -79,7 +80,7 @@ fn reread_selected(
         loop {
             let current = selected.borrow_and_update().clone();
             if current != shown {
-                spacing = SELECTED_REREAD;
+                spacing = first;
                 if current.as_ref().map(|(key, _)| key) != shown.as_ref().map(|(key, _)| key) {
                     last_row = None;
                     // The row left the screen: its diff stat goes back to
@@ -105,7 +106,7 @@ fn reread_selected(
                     let now_moved = diff.moved.load(std::sync::atomic::Ordering::Relaxed);
                     let unchanged = last_row.is_some() && row == last_row && now_moved == moved;
                     moved = now_moved;
-                    spacing = next_reread(spacing, unchanged);
+                    spacing = next_reread(first, spacing, unchanged);
                     let dirty = row
                         .as_ref()
                         .and_then(|row| row.status.as_ref())
@@ -330,6 +331,15 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> LocalSources {
 }
 
 fn start_probed(scope: &TaskScope, context: &AppContext, probe: Option<ReadProbe>) -> LocalSources {
+    start_rereading(scope, context, probe, SELECTED_REREAD)
+}
+
+fn start_rereading(
+    scope: &TaskScope,
+    context: &AppContext,
+    probe: Option<ReadProbe>,
+    reread: Duration,
+) -> LocalSources {
     let (coverage, covering) = freshness::coverage();
     let facts = freshness::HostFacts::new(wt_ops::host_facts::directory(
         &context.config.paths.cache_root,
@@ -389,7 +399,7 @@ fn start_probed(scope: &TaskScope, context: &AppContext, probe: Option<ReadProbe
         due: diff_due,
         moved: Arc::default(),
     };
-    reread_selected(scope, git.view(), selection, diff.clone());
+    reread_selected(scope, git.view(), selection, diff.clone(), reread);
     LocalSources {
         board,
         metadata,
@@ -957,11 +967,14 @@ mod tests {
         let mut spacing = SELECTED_REREAD;
         let mut seen = Vec::new();
         for _ in 0..6 {
-            spacing = next_reread(spacing, true);
+            spacing = next_reread(SELECTED_REREAD, spacing, true);
             seen.push(spacing.as_secs());
         }
         assert_eq!(seen, [10, 20, 40, 60, 60, 60]);
-        assert_eq!(next_reread(SELECTED_REREAD_IDLE, false), SELECTED_REREAD);
+        assert_eq!(
+            next_reread(SELECTED_REREAD, SELECTED_REREAD_IDLE, false),
+            SELECTED_REREAD
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -977,7 +990,8 @@ mod tests {
         git(&["commit", "-q", "-m", "deep file"]);
         let probe = ReadProbe::default();
         let scope = TaskScope::new();
-        let local = start_probed(&scope, &fixture.ctx, Some(probe.clone()));
+        let reread = Duration::from_secs(2);
+        let local = start_rereading(&scope, &fixture.ctx, Some(probe.clone()), reread);
         let mut updates = local.git.subscribe();
         local.board.refresh();
         updates
@@ -1011,7 +1025,7 @@ mod tests {
         assert_eq!(reads("two"), two_before, "{:?}", probe.lock().unwrap());
         local.selected.send_replace(None);
         let one_after = reads("one");
-        tokio::time::sleep(SELECTED_REREAD + Duration::from_secs(1)).await;
+        tokio::time::sleep(reread + Duration::from_secs(1)).await;
         assert_eq!(reads("one"), one_after, "a row no longer shown was reread");
         scope.shutdown(Duration::from_secs(5)).await.unwrap();
         fixture.close().await.unwrap();

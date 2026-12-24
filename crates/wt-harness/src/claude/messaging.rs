@@ -136,6 +136,8 @@ pub struct ClaudeMessenger {
     injector: ClaudeInjector,
     human_wait: Duration,
     queue_wait: Duration,
+    claim_wait: Duration,
+    confirm_wait: Duration,
     persons_words: bool,
 }
 
@@ -146,6 +148,8 @@ impl ClaudeMessenger {
             injector,
             human_wait: SEND_TURN_MAX,
             queue_wait: SEND_TURN_MAX,
+            claim_wait: MOD_CLAIM_MAX,
+            confirm_wait: CONFIRM_MAX,
             persons_words: false,
         }
     }
@@ -587,7 +591,7 @@ impl ClaudeMessenger {
                 );
             }
         };
-        let claim_by = tokio::time::Instant::now() + MOD_CLAIM_MAX;
+        let claim_by = tokio::time::Instant::now() + self.claim_wait;
         while !posted.claimed() && tokio::time::Instant::now() < claim_by {
             tokio::select! {
                 biased;
@@ -607,7 +611,7 @@ impl ClaudeMessenger {
                         ClaudeModSkipKind::Unclaimed,
                         format!(
                             "wt's mod did not take the message within {}s, so wt took it back",
-                            MOD_CLAIM_MAX.as_secs()
+                            self.claim_wait.as_secs()
                         ),
                     );
                 }
@@ -654,7 +658,7 @@ impl ClaudeMessenger {
             delivered,
             unsteered: None,
         };
-        let deadline = tokio::time::Instant::now() + CONFIRM_MAX;
+        let deadline = tokio::time::Instant::now() + self.confirm_wait;
         loop {
             match posted.result() {
                 Some(InboxResult::Submitted) => {
@@ -981,7 +985,7 @@ impl ClaudeMessenger {
         idle: bool,
         cancel: &CancellationToken,
     ) -> Option<bool> {
-        let deadline = tokio::time::Instant::now() + CONFIRM_MAX;
+        let deadline = tokio::time::Instant::now() + self.confirm_wait;
         // The live process writes to the conversation it holds now, which is
         // not the deterministic one after `/clear` or `/resume`.
         let live_id = self
@@ -2000,7 +2004,8 @@ exec /bin/sleep 30
     #[tokio::test]
     async fn a_steer_message_still_waiting_for_its_turn_is_submitted() {
         let tmp = tempfile::tempdir().unwrap();
-        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        let (mut messenger, target, home, inbox) = mod_fixture(tmp.path());
+        messenger.confirm_wait = Duration::from_millis(500);
         std::fs::write(inbox.join("ready"), r#"{"protocol":1,"steer":true}"#).unwrap();
         let mod_side = fake_mod(inbox, home, target.clone(), None, false);
         let cancel = CancellationToken::new();
@@ -2028,7 +2033,8 @@ exec /bin/sleep 30
     #[tokio::test]
     async fn an_unclaimed_message_is_withdrawn_before_another_route_sends_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let (messenger, target, _home, inbox) = mod_fixture(tmp.path());
+        let (mut messenger, target, _home, inbox) = mod_fixture(tmp.path());
+        messenger.claim_wait = Duration::from_millis(300);
         let cancel = CancellationToken::new();
         let outcome = messenger
             .send(&target, "hello", false, &cancel)
@@ -2051,7 +2057,8 @@ exec /bin/sleep 30
     #[tokio::test]
     async fn a_claimed_message_with_no_result_is_never_sent_again() {
         let tmp = tempfile::tempdir().unwrap();
-        let (messenger, target, home, inbox) = mod_fixture(tmp.path());
+        let (mut messenger, target, home, inbox) = mod_fixture(tmp.path());
+        messenger.confirm_wait = Duration::from_millis(500);
         let mod_side = fake_mod(inbox, home, target.clone(), None, false);
         let cancel = CancellationToken::new();
         let outcome = messenger
