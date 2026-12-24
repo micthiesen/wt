@@ -677,10 +677,12 @@ fn an_action_key_a_palette_keeps_is_said_and_never_silently_replaced() {
     assert!(quit.contains("closing the palette"), "{quit}");
     assert!(warned("merge").unwrap().contains("merge when ready"));
     assert!(warned("again").unwrap().contains("\"free\" already has it"));
-    for id in ["free", "deploy", "slot"] {
+    let slot = warned("slot").expect("no menu lists it");
+    assert!(slot.contains("no menu lists this action"), "{slot}");
+    for id in ["free", "deploy"] {
         assert!(warned(id).is_none(), "{id}: {:?}", config.warnings);
     }
-    assert_eq!(config.warnings.len(), 3);
+    assert_eq!(config.warnings.len(), 4);
 
     text.push_str("\n[dev_server]\ncommand='true'\n");
     let config = load(&text);

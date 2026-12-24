@@ -622,7 +622,7 @@ impl Config {
             &mut errors,
             &mut warnings,
         );
-        warnings.extend(action_key_warnings(&actions, dev_server.is_some()));
+        warnings.extend(action_warnings(&actions, dev_server.is_some()));
         warnings.extend(retired_key_warnings(&raw));
         warnings.extend(known_keys::unknown_key_warnings(&raw));
         let skills_raw: SkillsSection = section(&raw, "skills", &mut errors);
@@ -1434,21 +1434,24 @@ fn retired_key_warnings(raw: &toml::Value) -> Vec<String> {
         .collect()
 }
 
-/// A configured `key` the palettes cannot give its action: wt keeps the
-/// letter for a row of its own, or an earlier action already has it. The
+/// An action no menu lists, and a configured `key` the palettes cannot give
+/// its action: wt keeps the letter for a row of its own, or an earlier action already has it. The
 /// palette then lists the action under another letter, which the person
 /// who wrote the key must be told rather than find out.
-fn action_key_warnings(actions: &[ActionDef], dev_server: bool) -> Vec<String> {
+fn action_warnings(actions: &[ActionDef], dev_server: bool) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut taken = BTreeMap::<char, &str>::new();
     for (index, action) in actions.iter().enumerate() {
+        let id = &action.id;
+        if action.target == ActionTarget::Slot {
+            warnings.push(format!(
+                "actions[{index}] (\"{id}\"): target = \"slot\" is for wt's own menus, so no menu lists this action. Use headless, session or manager."
+            ));
+            continue;
+        }
         let Some(key) = action.key.as_deref().and_then(|key| key.chars().next()) else {
             continue;
         };
-        if action.target == ActionTarget::Slot {
-            continue;
-        }
-        let id = &action.id;
         if let Some((palette, what)) = reserved_action_key(action, key, dev_server) {
             warnings.push(format!(
                 "actions[{index}] (\"{id}\"): key = \"{key}\" is not used. The `{palette}` palette keeps {key} for {what}, so the action is listed under another letter. Choose a free key."
