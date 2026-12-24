@@ -391,7 +391,7 @@ Examples:
     #[command(after_help = "Examples:
   wt edge auth-token before auth-ui --blocks -m \"auth-ui reads the token column\"
   wt edge B4 conflicts NH -m \"both rewrite the schema\"
-  wt edge                          list edges
+  wt edge                          list edges, and the worktrees that will conflict
   wt edge rm B4 NH")]
     Edge(commands::edge::EdgeArgs),
     /// Follow a link for a session: what happens there (a new reply in a

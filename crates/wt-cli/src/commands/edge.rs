@@ -14,7 +14,7 @@ use wt_store::MergeEdge as StoredMergeEdge;
 use wt_vcs::WorktreeRecord;
 
 use wt_app_core::context::AppContext;
-use wt_ops::commands::resolve::{resolve_named_worktree, run_git};
+use wt_ops::commands::resolve::{Inventory, resolve_named_worktree, run_git};
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct EdgeArgs {
@@ -39,7 +39,8 @@ pub struct EdgeArgs {
     /// Why the edge exists.
     #[arg(short = 'm', long = "message", allow_hyphen_values = true)]
     pub message: Option<String>,
-    /// Print machine-readable JSON.
+    /// Print machine-readable JSON: the edges alone. `wt fleet --json` has
+    /// the worktrees that will conflict.
     #[arg(long, global = true)]
     pub json: bool,
 }
@@ -78,8 +79,21 @@ async fn load_state(ctx: &AppContext) -> Result<Value> {
 }
 
 async fn list(ctx: &AppContext, json_output: bool) -> Result<i32> {
-    let rows = ctx.repository.inventory(&ctx.cancellation).await?;
-    let live = rows.iter().filter(|w| !w.is_main).collect::<Vec<_>>();
+    let inventory = Inventory::read(ctx).await?;
+    let code = list_edges(ctx, &inventory, json_output).await?;
+    if !json_output && let Some(recorded) = super::pair_conflicts::recorded(ctx).await {
+        let pairs = super::pair_conflicts::pair_lines(&recorded, &inventory);
+        if !pairs.is_empty() {
+            println!("Will conflict, by their commits so far:");
+        }
+        for pair in pairs {
+            println!("  {pair}");
+        }
+    }
+    Ok(code)
+}
+
+async fn list_edges(ctx: &AppContext, inventory: &Inventory, json_output: bool) -> Result<i32> {
     let state = load_state(ctx).await?;
     let edges = state
         .get("edges")
@@ -96,10 +110,7 @@ async fn list(ctx: &AppContext, json_output: bool) -> Result<i32> {
         }
         return Ok(0);
     }
-    let heads = live
-        .iter()
-        .map(|w| (w.target.slug().to_owned(), w.head_sha.clone()))
-        .collect::<BTreeMap<_, _>>();
+    let heads = super::pair_conflicts::heads(inventory);
     let with_stale = edges
         .iter()
         .map(|edge| {

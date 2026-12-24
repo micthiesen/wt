@@ -24,6 +24,7 @@ mod next_step;
 pub mod open;
 pub mod orphans;
 pub mod owed;
+mod pair_conflicts;
 pub mod problems;
 pub mod restack;
 pub mod rollback;

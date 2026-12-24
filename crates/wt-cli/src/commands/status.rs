@@ -781,6 +781,9 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             super::merged_hint::print(merged.as_ref());
             // The step is the current worktree's own; a merged PR's hint is
             // itself the step.
+            if target.is_none() && merged.is_none() && !hints_off() {
+                print_pair_conflicts(ctx, &inventory, &record).await;
+            }
             if target.is_none()
                 && merged.is_none()
                 && !hints_off()
@@ -1064,6 +1067,9 @@ pub async fn run(ctx: &AppContext, args: &StatusArgs) -> Result<i32> {
             } else if agents == Some(true) && merged.is_none() {
                 println!("{MERGE_HANDED}");
             }
+            if !nothing_to_merge && work_state == WorkState::Ready && !hints_off() {
+                print_pair_conflicts(ctx, &inventory, &record).await;
+            }
             if !nothing_to_merge
                 && work_state == WorkState::Ready
                 && !hints_off()
@@ -1273,6 +1279,14 @@ async fn shown_merge(
     super::merged_hint::merged_pr(ctx, record, state)
         .await
         .map(Merged::Pr)
+}
+
+/// The other worktrees this one's commits will conflict with, said where its
+/// agent looks at its status and where it hands the branch over.
+async fn print_pair_conflicts(ctx: &AppContext, inventory: &Inventory, record: &WorktreeRecord) {
+    for line in super::pair_conflicts::own_lines(ctx, inventory, record.target.slug()).await {
+        println!("{line}");
+    }
 }
 
 /// The step bare `wt status` ends with. The owed list is read only for a

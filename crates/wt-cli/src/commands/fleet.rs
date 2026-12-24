@@ -28,7 +28,10 @@ pub struct FleetArgs {
     /// Print one object per worktree: kind (live, merged, removed), slug,
     /// id, branch, path, base, section, work (state, risk, note, blocked_on,
     /// verify_after_merge, verify_in), watches (id, by, when, then, met_at),
-    /// edges, dirty, session, merge_queue, and pr (number,
+    /// edges, pair_conflicts (slug, id, files, file_count: the worktrees its
+    /// commits will conflict with; null when not known, as while wt is not
+    /// running or a new commit is being compared),
+    /// dirty, session, merge_queue, and pr (number,
     /// state, draft, checks, auto_merge, mergeable, merge_state, review_bot {state, unresolved,
     /// stale}, unresolved_threads, unresolved_human_threads). pr is null with
     /// pr_note set when GitHub is unreachable. pr_snapshot_age_seconds is the
@@ -400,6 +403,7 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
     let mut reports = Vec::new();
     let watches = wt_store::stored_watches(&state);
     let clock = super::watch::clock();
+    let pair_conflicts = super::pair_conflicts::recorded(ctx).await;
     for row in rows {
         let slug = row.worktree.target.slug().to_owned();
         let worktree_state = state
@@ -533,6 +537,12 @@ async fn fleet(ctx: &AppContext, args: &FleetArgs) -> Result<Result<Fleet, i32>>
             "path":row.worktree.target.path, "head":row.worktree.head_sha,
             "base":worktree_state.and_then(|record| record.get("baseBranch")).and_then(Value::as_str).unwrap_or(&ctx.config.branch.base),
             "section":section, "work":work, "edges":edges,
+            "pair_conflicts":super::pair_conflicts::fleet_json(
+                pair_conflicts.as_ref(),
+                &slug,
+                &head_by_slug,
+                |slug| wt_store::stored_worktree_id(&state, slug),
+            ),
             "other_prs":wt_core::other_prs_json(worktree_state.unwrap_or(&Value::Null)),
             "watches":super::watch::watches_json(&watches, &slug, clock),
             "owes":super::owed::owes_json(&owed.items, clock),

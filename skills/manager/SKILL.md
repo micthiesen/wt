@@ -132,6 +132,9 @@ your whole mandate until they change it; with none, the fleet is.
 - `other_prs` on a row lists other branches its checkout was on; wt tracks
   none of their PRs, and the row cannot be removed while one is open or
   unanswered. Have each adopted into its own worktree (`wt new <branch>`).
+- `pair_conflicts` names the rows a row's commits will conflict with, and the
+  files, from commits alone. `[]` is none; `null` is not known, as for a row
+  marked later or while a new commit is being compared.
 - `base` naming another row's branch is a stack. A fresh `blocks` edge is a
   hard dependency, a stale edge steers nothing, and no edge is never proof of
   safety.
@@ -220,7 +223,8 @@ collect, triage or relay theirs.
 - **Digest** ("where are we?"): one line per live worktree, `B4` and its title, ordered ready →
   needs-human → needs-testing → rest, each with its next action and owner
   (human, worker, you).
-- **Merge order:** reason from bases, edges, `gh pr view` diffs and statuses.
+- **Merge order:** reason from bases, edges, `pair_conflicts`, `gh pr view`
+  diffs and statuses.
   Recommend an order, flag risky ones (shared migrations, dependent branches),
   and name what to restack after each landing. A child PR whose base is its
   parent's branch merges into that branch, not trunk: after the parent lands,
