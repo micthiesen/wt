@@ -86,7 +86,9 @@ for window in list {
   let layer = window[kCGWindowLayer as String] as? Int ?? -1
   let bounds = window[kCGWindowBounds as String] as? [String: Any] ?? [:]
   let height = bounds["Height"] as? Double ?? 0
-  if layer == 0 && height > 100 { print(owner, number) }
+  // Ghostty also has a blank window without a title that is never shown.
+  let titled = window[kCGWindowName as String] as? String == "wt-ghostty-shot"
+  if layer == 0 && height > 100 && titled { print(owner, number) }
 }
 SWIFT
 
