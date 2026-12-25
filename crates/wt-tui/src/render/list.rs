@@ -393,9 +393,10 @@ impl RowContext<'_> {
             },
             item: None,
         });
-        // What the Landed block's rows wait for reads as one column: each
-        // row's glyphs take the room the widest group of them needs.
-        let landed = landed.then(|| {
+        // What the Landed block's rows wait for, and the day each row set
+        // aside is back, read as one column: each row's glyphs take the room
+        // the widest group of them needs.
+        let column = (landed || section.later()).then(|| {
             members
                 .iter()
                 .map(|row| self.cluster_cells(row))
@@ -404,7 +405,7 @@ impl RowContext<'_> {
         });
         for (row, data) in rows {
             let item = positions.get(&VisualItem::Row(row)).copied();
-            lines.push(self.row_in(data, item, landed));
+            lines.push(self.row_in(data, item, column));
         }
     }
 
@@ -424,9 +425,10 @@ impl RowContext<'_> {
             + if pending.is_some() { 3 } else { 0 }
     }
 
-    /// `landed`: the row is drawn in the Landed block, where it says on the
-    /// right what it waits for next, beside glyphs given this many cells.
-    fn row_in(&self, row: &BoardRow, item: Option<usize>, landed: Option<usize>) -> ListLine {
+    /// `column`: the row is drawn where every row says something on the
+    /// right (what it waits for in the Landed block, the day it is back in
+    /// the later view), beside glyphs given this many cells.
+    fn row_in(&self, row: &BoardRow, item: Option<usize>, column: Option<usize>) -> ListLine {
         let selected = item.is_some() && item == self.model.selected;
         let policy = &self.model.board.display;
         let mark = self.cleanup_mark(row);
@@ -460,13 +462,12 @@ impl RowContext<'_> {
             + badges::MARKER_CELLS
             + id_cells
             + pending_width;
-        let waits = landed
-            .is_some()
-            .then(|| waits_for(row, &self.model.board))
-            .flatten();
+        let waits = column
+            .and_then(|_| waits_for(row, &self.model.board))
+            .or_else(|| set_aside_word(row));
         let cluster = badges::cluster(row, policy);
         let cluster_width = badges::cluster_width(&cluster) + pending_width;
-        let column_pad = landed.map_or(0, |cells| cells.saturating_sub(cluster_width));
+        let column_pad = column.map_or(0, |cells| cells.saturating_sub(cluster_width));
         let budget = self
             .width
             .saturating_sub(fixed - pending_width + cluster_width + column_pad);
@@ -618,6 +619,15 @@ pub(crate) fn landed_row_lines(
     rows.iter()
         .map(|row| context.row_in(row, None, Some(cells)).line)
         .collect()
+}
+
+/// The day a row set aside is back, and on that day that it is.
+fn set_aside_word(row: &BoardRow) -> Option<(String, Color)> {
+    if row.back_today {
+        return Some((format!("{} back today", crate::glyphs::BACK), theme::INFO));
+    }
+    let day = row.later?.until()?;
+    Some((day.label(), theme::FG_DIM))
 }
 
 /// What a row in the Landed block waits for next, from the block

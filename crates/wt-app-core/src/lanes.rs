@@ -134,6 +134,7 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::PrepareGithub { .. }
         | A::PrepareActions { .. }
         | A::PrepareDevLogs { .. }
+        | A::PrepareSetAside { .. }
         | A::PrepareSection { .. }
         | A::PrepareDeleteSection { .. }
         | A::PrepareRemove { .. }

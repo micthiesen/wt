@@ -141,6 +141,7 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         // What a wt command changed is not known here; the host asks every
         // source to read again when it finishes.
         | UiAction::RunCommand { .. }
+        | UiAction::PrepareSetAside { .. }
         | UiAction::PrepareSection { .. }
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::Copy { .. }
@@ -244,11 +245,11 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
                 folded: *folded,
             },
         ),
-        UiAction::SetLater { keys, later } => on_board(
+        UiAction::SetLater { keys, aside } => on_board(
             host,
             LayoutChange::Later {
                 rows: keys.clone(),
-                later: *later,
+                aside: *aside,
             },
         ),
         UiAction::MoveSection { key, section, .. } => on_row(

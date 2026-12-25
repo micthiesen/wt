@@ -458,7 +458,7 @@ fn place(board: &mut Board, index: usize, key: &str, title: &str) {
     for section in board.sections.iter_mut().chain(&mut board.later) {
         section.rows.retain(|row| *row != index);
     }
-    if board.rows.get(index).is_some_and(|row| row.later) {
+    if board.rows.get(index).is_some_and(|row| row.later.is_some()) {
         let key = format!("{}{key}", crate::LATER_PREFIX);
         match board.later.iter_mut().find(|section| section.key == key) {
             Some(section) => section.rows.push(index),

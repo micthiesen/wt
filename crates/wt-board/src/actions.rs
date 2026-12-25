@@ -142,11 +142,16 @@ pub enum UiAction {
         key: String,
         folded: bool,
     },
-    /// `w`: set rows aside for later, or bring them back. The value is the
-    /// one wanted, so a repeat changes nothing.
+    /// `w` on the board: how long to set these rows aside for.
+    PrepareSetAside {
+        keys: Vec<String>,
+    },
+    /// Set rows aside for later, or bring them back (`None`). The menu
+    /// showed rows on the board, so a host that finds one of them set aside
+    /// already refuses the request.
     SetLater {
         keys: Vec<String>,
-        later: bool,
+        aside: Option<wt_core::SetAside>,
     },
     PrepareSection {
         key: String,
@@ -877,6 +882,11 @@ pub enum PickerAction {
         /// The row's section shown when the picker opened (`None` = Inbox).
         #[serde(default)]
         seen: Option<Seen<Option<String>>>,
+    },
+    /// `w` picker. Option values are the day a row is back on, and none for
+    /// a row that stays until it is brought back.
+    SetAside {
+        keys: Vec<String>,
     },
     /// Shift+F12 harness picker. Option values are `HarnessId::as_str`.
     Harness {

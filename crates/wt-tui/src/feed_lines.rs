@@ -217,6 +217,11 @@ pub(crate) fn legend() -> Vec<(Badge, &'static str, &'static str)> {
             "removed (red: removal refused)",
             "trash",
         ),
+        (
+            FeedEvent::Back,
+            "set aside until today, back on the board",
+            "calendar return later",
+        ),
         (action(ActionOutcome::Skipped), "action skipped", "action"),
         (
             action(ActionOutcome::Conflict),
@@ -527,6 +532,14 @@ fn shown(event: &FeedEvent, source: &str) -> Shown {
                 color: theme::FG_DIM,
             },
             bold("removed", theme::FG_MID),
+            None,
+        ),
+        FeedEvent::Back => (
+            Badge {
+                glyph: glyphs::BACK,
+                color: theme::INFO,
+            },
+            bold("back today", theme::FG_MID),
             None,
         ),
         FeedEvent::RemovalRefused { reason } => (
@@ -1459,6 +1472,7 @@ mod tests {
                 ],
             ),
             (FeedEvent::Removed, vec![glyphs::TRASH, "removed"]),
+            (FeedEvent::Back, vec![glyphs::BACK, "back today"]),
             (
                 FeedEvent::DevCrashed,
                 vec![glyphs::BOLT, "dev server crashed"],

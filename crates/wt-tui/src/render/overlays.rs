@@ -652,7 +652,8 @@ fn picker(
         ]
     } else {
         let mut hints = vec![hint("j/k", "move")];
-        match (chords, digits) {
+        let days = matches!(picker.action, PickerAction::SetAside { .. });
+        match (chords, digits || days) {
             (true, true) => hints.push(hint("letter / 1-9", "quick pick")),
             (true, false) => hints.push(hint("letter", "quick pick")),
             (false, true) => hints.push(hint("1-9", "quick pick")),

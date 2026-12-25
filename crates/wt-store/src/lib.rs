@@ -19,6 +19,7 @@ mod provided;
 mod release_seen;
 mod routines;
 mod sessions;
+mod set_aside;
 mod stamps;
 mod store;
 mod titles;
@@ -53,6 +54,7 @@ pub use routines::{stored_routine_run, stored_routines};
 pub use sessions::{
     ConversationSwap, SLOT_SLUGS, SlotConversation, TargetSessions, conversation_key,
 };
+pub use set_aside::{stored_back_today, stored_set_aside};
 pub use stamps::{stored_pending_stamp, stored_stamp};
 pub use store::{Store, StoreError};
 pub use titles::{TitleSource, TitleWrite, sentence_case, stored_title};

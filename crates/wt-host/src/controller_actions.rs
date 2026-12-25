@@ -145,6 +145,7 @@ pub async fn execute_with_shutdown(
         // service refuses them before dispatch.
         UiAction::PrepareStatus { .. }
         | UiAction::PrepareBase { .. }
+        | UiAction::PrepareSetAside { .. }
         | UiAction::PrepareSection { .. }
         | UiAction::PrepareDeleteSection { .. }
         | UiAction::PrepareHardRefresh
@@ -339,21 +340,29 @@ pub async fn execute_with_shutdown(
                 crate::section_actions::section_name(board, &key)
             )))
         }
-        UiAction::SetLater { keys, later } => {
-            let rows = match keys.len() {
-                1 => "1 row".to_owned(),
-                count => format!("{count} rows"),
+        UiAction::SetLater { keys, aside } => {
+            let (rows, it) = match keys.len() {
+                1 => ("1 row".to_owned(), "it"),
+                count => (format!("{count} rows"), "them"),
             };
-            ctx.database
-                .call(move |store| {
-                    store.set_worktrees_later(&keys, later)?;
-                    Ok(())
-                })
+            let today = u64::try_from(wt_app_core::credentials::now_ms())
+                .ok()
+                .and_then(wt_app_core::display_time::local_today);
+            let written = ctx
+                .database
+                .call(move |store| Ok(store.set_worktrees_aside(&keys, aside, today)?))
                 .await?;
-            Ok(message(if later {
-                format!("Set {rows} aside for later (W lists them)")
-            } else {
-                format!("Brought {rows} back to the board")
+            if written.is_none() {
+                return Err(wt_app_core::host_errors::stale(
+                    "it is already set aside (W lists it)",
+                ));
+            }
+            Ok(message(match aside.map(wt_core::SetAside::until) {
+                Some(Some(day)) => {
+                    format!("Set {rows} aside until {} (W lists {it})", day.label())
+                }
+                Some(None) => format!("Set {rows} aside for later (W lists {it})"),
+                None => format!("Brought {rows} back to the board"),
             }))
         }
         UiAction::CyclePrimary => {

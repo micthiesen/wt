@@ -140,6 +140,7 @@ pub fn board(config: &Config, inventory: &[WorktreeSnapshot], state: &Value) -> 
                 .map(|version| version.to_string()),
         },
         rows,
+        today: crate::board_layout::today(),
         ..Board::default()
     };
     crate::board_layout::prepare(&mut board, state, &config.branch.base);

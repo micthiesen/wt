@@ -9,6 +9,19 @@ pub(super) fn row_lines(row: &BoardRow, model: &Model, width: usize) -> Vec<Line
     // Nearly every title is an agent's; only a person's is worth marking.
     let source = (row.title_source == crate::TitleSource::User).then_some("user");
     let mut lines = title_lines(&row.title, source, width);
+    let set_aside = match row.later {
+        _ if row.back_today => Some("Back today, after being set aside".to_owned()),
+        Some(aside) => Some(match aside.until() {
+            Some(day) => format!("Set aside until {} (w brings it back now)", day.label()),
+            None => "Set aside until you bring it back (w)".to_owned(),
+        }),
+        None => None,
+    };
+    lines.extend(set_aside.into_iter().flat_map(|text| {
+        wrap(&text, width)
+            .into_iter()
+            .map(|line| Line::styled(line, theme::fg(theme::INFO)))
+    }));
     let times = &model.board.history_times;
     let work = work_status_block(row, width);
     // A blank row sets the facts apart from what heads the pane, whether

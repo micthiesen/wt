@@ -7,6 +7,7 @@
 mod automation_pause;
 pub mod cleanup_review;
 pub mod compact_close;
+mod day;
 mod domain;
 pub mod feed;
 pub mod follow;
@@ -37,6 +38,7 @@ mod worktree_ref;
 mod worktree_target;
 
 pub use automation_pause::GlobalPause;
+pub use day::{Day, SetAside};
 pub use domain::Domain;
 pub use fork_base::*;
 pub use harness::{HarnessId, model_family};

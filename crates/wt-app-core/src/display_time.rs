@@ -182,6 +182,13 @@ pub fn local_display_day(timestamp_ms: u64) -> Option<time::Date> {
     }
 }
 
+/// The calendar day it is, midnight to midnight. A row set aside for a day
+/// goes by the date it names, not by [`local_display_day`].
+pub fn local_today(now_ms: u64) -> Option<wt_core::Day> {
+    let (year, month, day, ..) = local_time_components(now_ms)?;
+    wt_core::Day::new(year.into(), month.into(), day.into())
+}
+
 /// [`local_display_day`] as a day count.
 fn local_day(timestamp_ms: u64) -> Option<i64> {
     local_display_day(timestamp_ms).map(|date| i64::from(date.to_julian_day()))

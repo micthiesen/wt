@@ -2306,35 +2306,6 @@ impl Store {
         self.mutate_wt_state(|state| Ok((folded, fold_section(state, section_key, folded))))
     }
 
-    /// Set rows aside for later, or bring them back. Only the board reads
-    /// the mark: it lists a marked row in its own view instead of in the
-    /// row's section, which stays stored as it was. Returns the keys whose
-    /// mark changed.
-    pub fn set_worktrees_later(
-        &mut self,
-        keys: &[String],
-        later: bool,
-    ) -> Result<Vec<String>, StoreError> {
-        self.mutate_wt_state(|state| {
-            let mut changed = Vec::new();
-            for key in keys {
-                let collection = layout_collection(key);
-                if (state[collection][key][LATER] == true) == later {
-                    continue;
-                }
-                let layout = object_entry(object_mut(state, collection), key);
-                if later {
-                    layout.insert(LATER.to_owned(), Value::Bool(true));
-                } else {
-                    layout.remove(LATER);
-                }
-                changed.push(key.clone());
-            }
-            let mutated = !changed.is_empty();
-            Ok((changed, mutated))
-        })
-    }
-
     /// Leave a note for `slug`'s agent. Returns it as stored, or `None` for
     /// an empty one.
     pub fn add_worktree_note(
@@ -2963,7 +2934,10 @@ pub(crate) fn object_mut<'a>(state: &'a mut Value, key: &str) -> &'a mut Map<Str
         .expect("object shape established")
 }
 
-fn object_entry<'a>(map: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+pub(crate) fn object_entry<'a>(
+    map: &'a mut Map<String, Value>,
+    key: &str,
+) -> &'a mut Map<String, Value> {
     let value = map.entry(key).or_insert_with(|| Value::Object(Map::new()));
     if !value.is_object() {
         *value = Value::Object(Map::new());
@@ -3089,7 +3063,7 @@ pub enum LayoutChanged {
     Section(String),
 }
 
-fn layout_collection(key: &str) -> &'static str {
+pub(crate) fn layout_collection(key: &str) -> &'static str {
     if key.starts_with("@remote/") {
         "remoteLayouts"
     } else {
@@ -3338,9 +3312,6 @@ const UNIT_IDENTITY: &str = "unitIdentity";
 
 /// Set on a worktree made with the board's `n` while nobody has filed it.
 const UNFILED: &str = "unfiled";
-
-/// Set on a row the board lists in its later view instead of in its section.
-const LATER: &str = "later";
 
 /// Call before `leaving` leaves its section or is forgotten. A row created
 /// from the board and never ordered is drawn behind the row it was created

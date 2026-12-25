@@ -19,6 +19,7 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::SelectSession { .. }
         | UiAction::FoldSection { .. }
         | UiAction::SetLater { .. }
+        | UiAction::PrepareSetAside { .. }
         | UiAction::PrepareSection { .. }
         | UiAction::MoveSection { .. }
         | UiAction::Reorder { .. }
@@ -226,7 +227,7 @@ fn visit_keys(
         },
         // The board offers it for this machine's rows and for the rows of
         // the other repositories it shows.
-        UiAction::SetLater { keys, .. } => {
+        UiAction::PrepareSetAside { keys } | UiAction::SetLater { keys, .. } => {
             for key in keys {
                 visit(key)?;
             }

@@ -771,6 +771,7 @@ impl Model {
                     PickerAction::Status { .. } => KeyCode::Char('u'),
                     PickerAction::Base { .. } => KeyCode::Char('b'),
                     PickerAction::Section { .. } => KeyCode::Char('v'),
+                    PickerAction::SetAside { .. } => KeyCode::Char('w'),
                     PickerAction::Routines { .. } => KeyCode::Char('r'),
                     PickerAction::IdleSessions => KeyCode::Char('C'),
                     PickerAction::RestackIdle => KeyCode::Char('S'),
@@ -813,6 +814,11 @@ impl Model {
                     self.interaction = interaction;
                     return InputResult::Unchanged;
                 };
+                // Closed by a digit, the picker may uncover a decision that
+                // digits answer.
+                if super::decision::is_digit(key) {
+                    self.decisions.digit_acted();
+                }
                 match &picker.action {
                     PickerAction::Harness { key } => {
                         if self.removal_active_for(key) {
@@ -937,6 +943,15 @@ impl Model {
                             section: option.value,
                             seen: seen.clone(),
                         })
+                    }
+                    PickerAction::SetAside { keys } => {
+                        match crate::menus::set_aside_choice(option.value.as_deref()) {
+                            Some(aside) => InputResult::Action(UiAction::SetLater {
+                                keys: keys.clone(),
+                                aside: Some(aside),
+                            }),
+                            None => InputResult::Draw,
+                        }
                     }
                     PickerAction::Base { key, seen } => InputResult::Action(UiAction::SetBase {
                         key: key.clone(),

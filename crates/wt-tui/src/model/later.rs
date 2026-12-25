@@ -74,17 +74,17 @@ impl Model {
         InputResult::Draw
     }
 
-    /// `w`: set the selected row aside with the rows stacked on it, or
-    /// every row of a folded section; in the later view, bring them back.
+    /// `w`: ask how long to set the selected row aside for, with the rows
+    /// stacked on it, or every row of a folded section; in the later view,
+    /// bring them back.
     fn set_later(&mut self) -> InputResult {
-        let later = !self.later_view;
         let Some(section) = self.selected_section() else {
-            return self.notify("select a worktree first");
+            return self.refuse_menu("select a worktree first");
         };
         if section.owed_block() {
-            return self.notify(format!(
-                "{} rows stay on the board until what they owe is done",
-                section.title
+            let title = section.title.clone();
+            return self.refuse_menu(format!(
+                "{title} rows stay on the board while they owe something: Tab folds them away, d removes one"
             ));
         }
         let rows = || {
@@ -99,11 +99,15 @@ impl Model {
                     return InputResult::Unchanged;
                 };
                 if row.pending_creation {
-                    return self.notify("worktree is still being created");
+                    return self.refuse_menu("worktree is still being created");
                 }
                 if row.host.is_some() && !row.other_repository {
-                    return self
-                        .notify("another machine's worktree cannot be set aside from this board");
+                    return self.refuse_menu(
+                        "another machine's worktree cannot be set aside from this board",
+                    );
+                }
+                if row.removal.is_some() && !self.later_view {
+                    return self.refuse_menu(super::input::REMOVAL_IN_PROGRESS);
                 }
                 // A parent is drawn before what is stacked on it.
                 let mut unit = vec![row.key.clone()];
@@ -125,9 +129,13 @@ impl Model {
                 .collect(),
         };
         if keys.is_empty() {
-            return self.notify("nothing here can be set aside");
+            return self.refuse_menu("nothing here can be set aside");
         }
-        InputResult::Action(UiAction::SetLater { keys, later })
+        InputResult::Action(if self.later_view {
+            UiAction::SetLater { keys, aside: None }
+        } else {
+            UiAction::PrepareSetAside { keys }
+        })
     }
 }
 
@@ -136,6 +144,8 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent};
     use ratatui::{Terminal, backend::TestBackend};
     use wt_runtime::{SourceSnapshot, SourceState};
+
+    use wt_core::SetAside;
 
     use super::*;
     use crate::{Board, BoardRow, LATER_PREFIX};
@@ -152,7 +162,11 @@ mod tests {
     fn section(key: &str, rows: Vec<usize>) -> BoardSection {
         BoardSection {
             key: key.into(),
-            title: key.trim_start_matches(LATER_PREFIX).into(),
+            title: if key == crate::LANDED_SECTION {
+                "Landed".into()
+            } else {
+                key.trim_start_matches(LATER_PREFIX).into()
+            },
             folded: false,
             rows,
         }
@@ -166,8 +180,8 @@ mod tests {
             .map(row)
             .collect();
         rows[1].stack_parent = Some("one".into());
-        rows[3].later = true;
-        rows[4].later = true;
+        rows[3].later = Some(SetAside::Open);
+        rows[4].later = Some(SetAside::Until(day("2026-12-28")));
         rows[4].needs_attention = true;
         Board {
             rows,
@@ -176,8 +190,13 @@ mod tests {
                 section(&format!("{LATER_PREFIX}Auth"), vec![3]),
                 section(&format!("{LATER_PREFIX}MCP"), vec![4]),
             ],
+            today: Some(day("2026-12-25")),
             ..Default::default()
         }
+    }
+
+    fn day(text: &str) -> wt_core::Day {
+        text.parse().unwrap()
     }
 
     fn model(board: Board) -> Model {
@@ -211,7 +230,7 @@ mod tests {
     }
 
     fn screen(model: &mut Model) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
         terminal
             .draw(|frame| crate::render::render(frame, model))
             .unwrap();
@@ -226,22 +245,68 @@ mod tests {
             .join("\n")
     }
 
-    fn set_later(keys: &[&str], later: bool) -> InputResult {
+    fn aside(keys: &[&str], aside: Option<SetAside>) -> InputResult {
         InputResult::Action(UiAction::SetLater {
             keys: keys.iter().map(|key| (*key).to_owned()).collect(),
-            later,
+            aside,
         })
+    }
+
+    /// `w w` on the row the cursor is on, which names the rows it takes.
+    fn w_w(model: &mut Model) -> InputResult {
+        assert_eq!(ch(model, 'w'), InputResult::Draw, "{}", toast(model));
+        ch(model, 'w')
     }
 
     #[test]
     fn w_sets_a_row_aside_with_what_is_stacked_on_it() {
+        let open = Some(SetAside::Open);
         let mut model = model(board());
         assert_eq!(on(&model), "one");
-        assert_eq!(ch(&mut model, 'w'), set_later(&["one", "two"], true));
+        assert_eq!(w_w(&mut model), aside(&["one", "two"], open));
         ch(&mut model, 'j');
-        assert_eq!(ch(&mut model, 'w'), set_later(&["two"], true));
+        assert_eq!(w_w(&mut model), aside(&["two"], open));
         ch(&mut model, 'j');
-        assert_eq!(ch(&mut model, 'w'), set_later(&["three"], true));
+        assert_eq!(w_w(&mut model), aside(&["three"], open));
+    }
+
+    /// Two presses for each choice, and the day is the one the menu shows.
+    #[test]
+    fn each_choice_of_the_menu_is_one_more_key() {
+        let mut model = model(board());
+        ch(&mut model, 'w');
+        let drawn = screen(&mut model);
+        for text in [
+            "Set 2 worktrees aside",
+            "w until I bring it back",
+            "3 3 days",
+            "Mon Dec 28",
+            "t two weeks",
+            "Fri Jan 8",
+            "m a month",
+            "Mon Jan 25",
+        ] {
+            assert!(drawn.contains(text), "{text}\n{drawn}");
+        }
+        press(&mut model, KeyCode::Esc);
+        for (code, until) in [
+            (KeyCode::Enter, None),
+            (KeyCode::Char('1'), Some("2026-12-26")),
+            (KeyCode::Char('9'), Some("2027-01-03")),
+            (KeyCode::Char('t'), Some("2027-01-08")),
+            (KeyCode::Char('m'), Some("2027-01-25")),
+        ] {
+            ch(&mut model, 'w');
+            assert_eq!(
+                press(&mut model, code),
+                aside(
+                    &["one", "two"],
+                    Some(until.map_or(SetAside::Open, |until| SetAside::Until(day(until))))
+                ),
+                "{code:?}"
+            );
+            assert!(matches!(model.interaction, crate::model::Interaction::None));
+        }
     }
 
     #[test]
@@ -250,9 +315,77 @@ mod tests {
         folded.sections[0].folded = true;
         let mut model = model(folded);
         assert_eq!(
-            ch(&mut model, 'w'),
-            set_later(&["one", "two", "three"], true)
+            w_w(&mut model),
+            aside(&["one", "two", "three"], Some(SetAside::Open))
         );
+    }
+
+    /// What a row's status says, and whatever it waits for, does not keep it
+    /// on the board: only landing, a removal and a creation do.
+    #[test]
+    fn a_row_in_any_working_state_can_be_set_aside() {
+        use wt_core::WorkState;
+        for state in [
+            WorkState::Todo,
+            WorkState::Working,
+            WorkState::NeedsHuman,
+            WorkState::NeedsTesting,
+            WorkState::Review,
+            WorkState::Ready,
+            WorkState::Verified,
+        ] {
+            let mut board = board();
+            board.rows[2].work = Some(crate::WorkPresentation {
+                effective_state: Some(state),
+                blocked: state == WorkState::Todo,
+                ..Default::default()
+            });
+            board.rows[2].needs_attention = state == WorkState::NeedsHuman;
+            let mut model = model(board);
+            ch(&mut model, 'j');
+            ch(&mut model, 'j');
+            assert_eq!(
+                w_w(&mut model),
+                aside(&["three"], Some(SetAside::Open)),
+                "{state:?}"
+            );
+        }
+    }
+
+    /// The later view and the details pane say when each row is back.
+    #[test]
+    fn a_row_set_aside_says_the_day_it_is_back() {
+        let mut model = model(board());
+        ch(&mut model, 'W');
+        let drawn = screen(&mut model);
+        assert_eq!(drawn.matches("Mon Dec 28").count(), 1, "{drawn}");
+        assert!(
+            drawn.contains("Set aside until you bring it back"),
+            "{drawn}"
+        );
+        ch(&mut model, 'j');
+        let drawn = screen(&mut model);
+        assert_eq!(drawn.matches("Mon Dec 28").count(), 2, "{drawn}");
+        assert!(drawn.contains("Set aside until Mon Dec 28"), "{drawn}");
+    }
+
+    /// The first day back, a row says so and Space stops at it, once.
+    #[test]
+    fn a_row_back_today_is_marked_and_space_stops_at_it_once() {
+        let mut back = board();
+        back.rows[2].back_today = true;
+        let mut model = model(back.clone());
+        let drawn = screen(&mut model);
+        assert_eq!(drawn.matches("back today").count(), 1, "{drawn}");
+        ch(&mut model, ' ');
+        assert_eq!(on(&model), "three");
+        ch(&mut model, ' ');
+        assert_eq!(toast(&model), "nothing needs you");
+        // The next one to come back is stopped at in its turn.
+        back.rows[0].back_today = true;
+        show(&mut model, back);
+        ch(&mut model, ' ');
+        assert_eq!(on(&model), "one");
     }
 
     /// The board draws none of the rows set aside and says only how many
@@ -288,7 +421,7 @@ mod tests {
         );
 
         ch(&mut model, 'j');
-        assert_eq!(ch(&mut model, 'w'), set_later(&["mcp-b"], false));
+        assert_eq!(ch(&mut model, 'w'), aside(&["mcp-b"], None));
         // Filing, folding, ordering and creating belong to the board.
         for key in ['v', 'h', 'J', 'D', 'n', 'S'] {
             model.toast = None;
@@ -312,14 +445,14 @@ mod tests {
         assert_eq!(on(&model), "mcp-b");
         // One comes back: the cursor stays in the view, on what is left.
         let mut one_left = board();
-        one_left.rows[4].later = false;
+        one_left.rows[4].later = None;
         one_left.later.pop();
         one_left.sections.push(section("MCP", vec![4]));
         show(&mut model, one_left.clone());
         assert!(model.later_view);
         assert_eq!(on(&model), "mcp-a");
         let mut none_left = one_left;
-        none_left.rows[3].later = false;
+        none_left.rows[3].later = None;
         none_left.later.clear();
         none_left.sections[0].rows.push(3);
         show(&mut model, none_left);
@@ -347,13 +480,28 @@ mod tests {
         );
         // A row of another repository on this board is set aside there.
         std::sync::Arc::make_mut(&mut model.board).rows[0].other_repository = true;
-        assert_eq!(ch(&mut model, 'w'), set_later(&["one", "two"], true));
+        model.keys_settle = None;
+        assert_eq!(
+            w_w(&mut model),
+            aside(&["one", "two"], Some(SetAside::Open))
+        );
         ch(&mut model, 'j');
         ch(&mut model, 'j');
         ch(&mut model, 'w');
         assert_eq!(toast(&model), "worktree is still being created");
+        model.keys_settle = None;
         ch(&mut model, 'j');
         ch(&mut model, 'w');
-        assert!(toast(&model).ends_with("until what they owe is done"));
+        assert_eq!(
+            toast(&model),
+            "Landed rows stay on the board while they owe something: Tab folds them away, d removes one"
+        );
+        assert!(model.keys_settle.is_some());
+        model.keys_settle = None;
+        // A row being removed is about to go.
+        std::sync::Arc::make_mut(&mut model.board).rows[0].removal = Some(Default::default());
+        ch(&mut model, 'g');
+        ch(&mut model, 'w');
+        assert_eq!(toast(&model), crate::model::input::REMOVAL_IN_PROGRESS);
     }
 }

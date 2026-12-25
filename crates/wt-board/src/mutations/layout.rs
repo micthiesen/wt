@@ -24,7 +24,7 @@ pub enum LayoutChange {
     /// `rows` are listed in the later view, or back on the board.
     Later {
         rows: Vec<String>,
-        later: bool,
+        aside: Option<wt_core::SetAside>,
     },
     RenameSection {
         old: String,
@@ -194,8 +194,8 @@ impl Family for LayoutChange {
                 format!("moving to {}", section.as_deref().unwrap_or(INBOX_TITLE))
             }
             Self::FoldSection { .. } => "folding".into(),
-            Self::Later { later: true, .. } => "setting aside".into(),
-            Self::Later { later: false, .. } => "bringing back".into(),
+            Self::Later { aside: Some(_), .. } => "setting aside".into(),
+            Self::Later { aside: None, .. } => "bringing back".into(),
             Self::RenameSection { .. } => "renaming section".into(),
             Self::AttentionSeen { .. } => "marking seen".into(),
             Self::Pass { .. } => "reordering".into(),
@@ -243,15 +243,16 @@ impl Family for LayoutChange {
                     found.folded = *folded;
                 }
             }
-            Self::Later { rows, later } => {
+            Self::Later { rows, aside } => {
                 for key in rows {
                     let Some(index) = board.rows.iter().position(|row| row.key == *key) else {
                         continue;
                     };
-                    if board.rows[index].later == *later {
+                    if board.rows[index].later == *aside {
                         continue;
                     }
-                    board.rows[index].later = *later;
+                    board.rows[index].later = *aside;
+                    board.rows[index].back_today = false;
                     // A landed row is drawn in the Landed block either way.
                     if board
                         .sections
@@ -455,12 +456,12 @@ impl Family for LayoutChange {
             // write. The others are not compared: a press on one of them
             // since is a claim of its own, and would hold this one here
             // until the deadline.
-            Self::Later { rows, later } => rows.first().is_none_or(|key| {
+            Self::Later { rows, aside } => rows.first().is_none_or(|key| {
                 board
                     .rows
                     .iter()
                     .find(|row| row.key == *key)
-                    .is_none_or(|row| row.later == *later)
+                    .is_none_or(|row| row.later == *aside)
             }),
             Self::RenameSection { new, .. } => find_section(board, new).is_some(),
             Self::AttentionSeen { at_ms } => board.attention_seen_ms >= *at_ms,

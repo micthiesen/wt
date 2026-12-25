@@ -766,10 +766,10 @@ fn shares(
                 .collect(),
         ),
         // Each repository keeps what is set aside of its own rows.
-        UiAction::SetLater { keys, later } => each(
+        UiAction::SetLater { keys, aside } => each(
             grouped(keys, |key| Some(key.as_str()))
                 .into_values()
-                .map(|keys| UiAction::SetLater { keys, later })
+                .map(|keys| UiAction::SetLater { keys, aside })
                 .collect(),
         ),
         UiAction::FoldSection { ref key, .. } => Ok(repeated(&key.clone(), &action)),
@@ -1079,7 +1079,7 @@ mod tests {
         let shares = shares(
             UiAction::SetLater {
                 keys: vec![relay("a"), "b".into(), relay("c")],
-                later: true,
+                aside: Some(wt_core::SetAside::Open),
             },
             &none,
         )
@@ -1087,7 +1087,10 @@ mod tests {
         let asked = shares
             .iter()
             .map(|share| match &share.action {
-                UiAction::SetLater { keys, later: true } => (share.owner.clone(), keys.clone()),
+                UiAction::SetLater {
+                    keys,
+                    aside: Some(_),
+                } => (share.owner.clone(), keys.clone()),
                 other => panic!("{other:?}"),
             })
             .collect::<Vec<_>>();

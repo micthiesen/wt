@@ -39,6 +39,7 @@ mod routine_watch;
 pub mod session_activity;
 pub mod session_board;
 pub mod session_source;
+mod set_aside;
 pub mod sources;
 pub mod titles;
 mod update_restart;

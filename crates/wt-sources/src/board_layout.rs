@@ -32,6 +32,9 @@ pub fn overlay(
         let mut histories = history.subscribe();
         let mut states = metadata.subscribe();
         boards.mark_changed();
+        let mut laid_out_on = None;
+        let mut clock = tokio::time::interval(DAY_CHECK);
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
@@ -43,6 +46,7 @@ pub fn overlay(
                     history.forward(&demand);
                     continue;
                 }
+                _ = clock.tick() => if laid_out_on == Some(today()) { continue; },
                 changed = boards.changed() => if changed.is_err() { break; },
                 changed = histories.changed() => if changed.is_err() { break; },
                 changed = states.changed() => if changed.is_err() { break; },
@@ -50,6 +54,7 @@ pub fn overlay(
             let base = boards.borrow_and_update().clone();
             let history = histories.borrow_and_update().clone();
             let state = states.borrow_and_update().clone();
+            laid_out_on = Some(today());
             publisher.publish_if_changed(finish(
                 base,
                 &history,
@@ -61,6 +66,18 @@ pub fn overlay(
         }
     });
     output
+}
+
+/// How often a quiet board is checked for a new day, which brings back rows
+/// set aside until then.
+const DAY_CHECK: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn local_day(now_ms: i64) -> Option<wt_core::Day> {
+    wt_app_core::display_time::local_today(u64::try_from(now_ms).ok()?)
+}
+
+pub(crate) fn today() -> Option<wt_core::Day> {
+    local_day(wt_app_core::credentials::now_ms())
 }
 
 /// One pass over one copy of the board: history, hosts, the attention
@@ -80,6 +97,7 @@ pub(crate) fn finish(
             name: name.to_owned(),
             ..Board::default()
         });
+    board.today = local_day(now_ms);
     let attached = crate::worktree_history::attach(&mut board, history);
     board.hosts = vec![HostChoice {
         id: None,
@@ -255,7 +273,11 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             .as_str()
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
-        row.later = entry["later"] == true;
+        // Landing ends the mark for good; the engine clears what is stored.
+        let landed = in_landed_block(row);
+        row.later =
+            wt_store::stored_set_aside(entry).filter(|aside| !landed && !aside.over(board.today));
+        row.back_today = !landed && wt_store::stored_back_today(entry, board.today);
         row.notes = wt_core::stored_notes(entry)
             .into_iter()
             .map(|note| wt_board::NoteView {
@@ -283,7 +305,7 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
         .map(|(row, stored)| {
             if in_landed_block(row) {
                 LANDED_SECTION.to_owned()
-            } else if row.later {
+            } else if row.later.is_some() {
                 format!("{LATER_PREFIX}{stored}")
             } else {
                 stored
@@ -368,6 +390,12 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             node_of(index).map_or(0, |entry| entry.node.index),
         )
     };
+    let return_days: Vec<(usize, wt_core::Day)> = board
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| Some((index, row.later?.until()?)))
+        .collect();
     for (key, indices) in &mut buckets {
         if key == LANDED_SECTION {
             // A stable order: nothing a row owes, and no stored order or
@@ -380,10 +408,23 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             });
             continue;
         }
+        // In the later view the unit that is back soonest comes first, and
+        // one with no day last. On the board no row has a day.
+        let back = |index: usize| {
+            let anchor = anchor_of(index);
+            let day = return_days
+                .iter()
+                .filter(|&&(member, _)| section_keys[member] == *key && anchor_of(member) == anchor)
+                .map(|&(_, day)| day)
+                .min();
+            (day.is_none(), day)
+        };
         indices.sort_by(|&a, &b| {
+            let soonest = back(a).cmp(&back(b));
             let a = unit(a);
             let b = unit(b);
-            a.0.cmp(&b.0)
+            soonest
+                .then_with(|| a.0.cmp(&b.0))
                 .then_with(|| a.1.total_cmp(&b.1))
                 .then_with(|| a.2.cmp(b.2))
                 .then_with(|| a.3.cmp(&b.3))
@@ -399,10 +440,15 @@ pub fn prepare(board: &mut Board, state: &Value, trunk: &str) {
             }
             members_by_unit.entry(root).or_default().push(index);
         }
-        // The units still at their creation position.
+        // The units still at their creation position. Rows in order of the
+        // day they are back have none.
+        let by_day = return_days
+            .iter()
+            .any(|&(member, _)| section_keys[member] == *key);
         let anchored: Vec<usize> = units
             .iter()
             .copied()
+            .filter(|_| !by_day)
             .filter(|root| {
                 let entry = &state["slugs"][&board.rows[*root].key];
                 let started = members_by_unit[root].iter().any(|&member| {
@@ -840,6 +886,56 @@ mod tests {
         );
         assert_eq!(board.later_count(), 3);
         assert_eq!(board.rows[0].filed_in.as_deref(), Some("MCP"));
+    }
+
+    /// The later view lists what is back soonest first, a stack by its
+    /// soonest row; the day itself brings a row back, with nothing written.
+    #[test]
+    fn a_dated_row_waits_in_order_and_is_back_when_its_day_starts() {
+        let mut child = row("child");
+        child.stack_parent = Some("base".into());
+        let mut done = row("done");
+        done.owed_block = Some(OwedBlock::Done);
+        let rows = vec![row("open"), row("late"), row("base"), child, done];
+        let state = json!({"slugs": {
+            "open": {"later": true},
+            "late": {"later": true, "laterUntil": "2027-01-08"},
+            "base": {"later": true, "laterUntil": "2027-01-25"},
+            "child": {"later": true, "laterUntil": "2026-12-28", "baseBranch": "base"},
+            "done": {"later": true, "laterUntil": "2026-12-28"},
+        }});
+        let on = |day: &str| {
+            let mut board = Board {
+                rows: rows.clone(),
+                today: day.parse().ok(),
+                ..Board::default()
+            };
+            prepare(&mut board, &state, "main");
+            let listed = |sections: &[BoardSection]| -> Vec<String> {
+                sections
+                    .iter()
+                    .flat_map(|section| &section.rows)
+                    .map(|&row| board.rows[row].key.clone())
+                    .collect()
+            };
+            let back: Vec<String> = board
+                .rows
+                .iter()
+                .filter(|row| row.back_today)
+                .map(|row| row.key.clone())
+                .collect();
+            (listed(&board.sections), listed(&board.later), back)
+        };
+        let (shown, later, back) = on("2026-12-27");
+        assert_eq!(shown, ["done"]);
+        assert_eq!(later, ["base", "child", "late", "open"]);
+        assert!(back.is_empty());
+
+        let (shown, later, back) = on("2026-12-28");
+        assert_eq!(shown, ["child", "done"]);
+        assert_eq!(later, ["late", "base", "open"]);
+        // Landing ended the mark of the row in the Landed block.
+        assert_eq!(back, ["child"]);
     }
 
     #[test]

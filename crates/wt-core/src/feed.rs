@@ -60,6 +60,8 @@ pub enum FeedEvent {
     },
     /// The worktree was removed.
     Removed,
+    /// The day the person set the worktree aside until has come.
+    Back,
     /// The worktree's dev server crashed.
     DevCrashed,
     /// The manager session started waiting on the person.
@@ -246,6 +248,7 @@ impl Default for FeedEvent {
 const DEV_CRASHED: &str = "dev server crashed, see `wt dev logs`";
 const MANAGER_WAITING: &str = "manager session is waiting on input (m to attach)";
 const REMOVED: &str = "Worktree removed";
+const BACK: &str = "back on the board after being set aside";
 const REMOVAL_REFUSED: &str = "Removal refused, nothing was changed: ";
 const ORIGIN_FETCHED: &str = "fetched git origin (";
 const MCP_UNAVAILABLE: &str = "MCP events unavailable: ";
@@ -350,6 +353,7 @@ impl FeedEvent {
                 target.iter_mut().for_each(clean);
             }
             Self::Removed
+            | Self::Back
             | Self::DevCrashed
             | Self::ManagerWaiting
             | Self::McpDropped { .. }
@@ -412,6 +416,7 @@ impl FeedEvent {
                 None => format!("Action {label}: {worktree} / {name}"),
             },
             Self::Removed => REMOVED.to_owned(),
+            Self::Back => BACK.to_owned(),
             Self::DevCrashed => DEV_CRASHED.to_owned(),
             Self::ManagerWaiting => MANAGER_WAITING.to_owned(),
             Self::Notice { text, .. } => text.clone(),
@@ -552,6 +557,7 @@ impl FeedEvent {
             | Self::Comment { .. }
             | Self::Comments { .. }
             | Self::Removed
+            | Self::Back
             | Self::DevCrashed
             | Self::ManagerWaiting
             | Self::RemovalRefused { .. }
@@ -611,6 +617,7 @@ impl FeedEvent {
             | Self::Comments { .. }
             | Self::Action { .. }
             | Self::Removed
+            | Self::Back
             | Self::DevCrashed
             | Self::ManagerWaiting
             | Self::Updated { .. }
@@ -650,6 +657,7 @@ impl FeedEvent {
         }
         match text {
             REMOVED => return Self::Removed,
+            BACK => return Self::Back,
             DEV_CRASHED => return Self::DevCrashed,
             MANAGER_WAITING => return Self::ManagerWaiting,
             _ => {}

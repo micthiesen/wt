@@ -540,7 +540,9 @@ async fn a_populated_board_round_trips() {
         commands: vec![("fix".into(), "relay fixed-by 412 <fix>".into())],
         note: Some("second attempt never fired".into()),
     });
-    board.rows[2].later = true;
+    board.rows[2].later = Some(wt_core::SetAside::Until("2026-12-28".parse().unwrap()));
+    board.rows[1].back_today = true;
+    board.today = "2026-12-25".parse().ok();
     board
         .prompts
         .insert(board.rows[1].key.clone(), open_prompts());

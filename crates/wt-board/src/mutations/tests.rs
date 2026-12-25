@@ -64,7 +64,7 @@ fn note(id: &str, text: &str) -> crate::NoteView {
 /// The board with its row set aside, as a read lays it out.
 fn set_aside() -> Board {
     with(|b| {
-        b.rows[0].later = true;
+        b.rows[0].later = Some(wt_core::SetAside::Open);
         b.sections[0].rows.clear();
         b.later = vec![BoardSection {
             key: format!("{}{INBOX_SECTION}", crate::LATER_PREFIX),
@@ -85,12 +85,12 @@ fn pr(board: &mut Board) -> &mut PrPresentation {
 fn a_later_claim_is_shown_by_its_first_row() {
     let unit = LayoutChange::Later {
         rows: vec!["a".into(), "stacked".into()],
-        later: true,
+        aside: Some(wt_core::SetAside::Open),
     };
     let mut read = set_aside();
     let mut stacked = read.rows[0].clone();
     stacked.key = "stacked".into();
-    stacked.later = false;
+    stacked.later = None;
     read.rows.push(stacked);
     read.sections[0].rows.push(1);
     assert_eq!(read.rows[0].key, "a");
@@ -183,7 +183,7 @@ async fn every_mutation_kind_meets_the_contract() {
         (
             whole(LayoutChange::Later {
                 rows: vec!["a".into()],
-                later: true,
+                aside: Some(wt_core::SetAside::Open),
             }),
             board(),
             set_aside(),
@@ -191,7 +191,7 @@ async fn every_mutation_kind_meets_the_contract() {
         (
             whole(LayoutChange::Later {
                 rows: vec!["a".into()],
-                later: false,
+                aside: None,
             }),
             set_aside(),
             board(),
@@ -551,7 +551,7 @@ fn every_declared_domain_can_settle() {
         },
         UiAction::SetLater {
             keys: vec!["a".into()],
-            later: true,
+            aside: Some(wt_core::SetAside::Open),
         },
         UiAction::AddNote {
             key: "a".into(),

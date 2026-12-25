@@ -22,6 +22,7 @@ mod remove;
 pub mod restack_idle;
 mod routines;
 mod section;
+mod set_aside;
 mod status;
 
 mod confirms;
@@ -30,6 +31,7 @@ pub mod sessions;
 
 pub use confirms::new_worktree_prompt;
 pub use section::{ON_BOARD as SECTION_ON_BOARD, RECENT as RECENT_SECTIONS};
+pub use set_aside::chosen as set_aside_choice;
 
 use crate::{Board, SessionTarget, UiAction, UiModal};
 
@@ -152,6 +154,7 @@ impl UiAction {
                 close_key: None,
             }),
             A::PrepareRoutines => Menu::Local(routines::menu(board)),
+            A::PrepareSetAside { keys } => Menu::Local(set_aside::menu(board, keys)),
             A::PrepareSection { key } => Menu::Local(section::menu(board, key)),
             A::PrepareDeleteSection { section } => {
                 Menu::Local(section::delete_confirm(board, section))

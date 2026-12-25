@@ -711,6 +711,7 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::PrepareActions { .. } => "prepare action palette",
         A::PrepareDevLogs { .. } => "load dev server logs",
         A::RunCommand { .. } => "run wt command",
+        A::PrepareSetAside { .. } => "prepare set-aside picker",
         A::PrepareSection { .. } => "prepare section picker",
         A::PrepareDeleteSection { .. } => "prepare section delete",
         A::PrepareStatus { .. } => "prepare status picker",
@@ -895,6 +896,7 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::KillAction { .. }
         | A::FoldSection { .. }
         | A::SetLater { .. }
+        | A::PrepareSetAside { .. }
         | A::PrepareSection { .. }
         | A::PrepareDeleteSection { .. }
         | A::PrepareIdleSessions { .. }

@@ -125,6 +125,8 @@ pub(crate) struct Decisions {
     sent: Vec<Sent>,
     /// Prompts Space has moved on from.
     passed: Vec<DecisionId>,
+    /// Rows back on the board today that Space has stopped at.
+    greeted: Vec<String>,
     held_until: Option<Instant>,
     /// The width and height the details pane last had for its text.
     pub(crate) pane: (usize, usize),
@@ -182,6 +184,12 @@ impl Decisions {
         self.held_until = Some(self.held_until.map_or(until, |held| held.max(until)));
     }
 
+    /// A digit acted on something else: held down, it must not answer what
+    /// that uncovers.
+    pub(super) fn digit_acted(&mut self) {
+        self.held_until = Some(Instant::now() + REPEAT);
+    }
+
     /// The answer just made never left this board.
     pub(crate) fn never_left(&mut self, action: &UiAction) {
         if let Some(id) = answered(action) {
@@ -191,7 +199,7 @@ impl Decisions {
 
     fn remember(&mut self, id: DecisionId, said: String) {
         self.draft = None;
-        self.held_until = Some(Instant::now() + REPEAT);
+        self.digit_acted();
         self.sent.retain(|sent| sent.id != id);
         self.sent.push(Sent {
             id,
@@ -887,24 +895,60 @@ impl Model {
             self.show_decision(place);
             return InputResult::Draw;
         }
+        self.greet(cursor);
         let length = self.item_count();
         let next = (1..=length)
             .map(|delta| (cursor + delta) % length)
-            .find(|&index| match self.item(index) {
-                Some(VisualItem::Row(row)) => self.board.rows[row].needs_attention,
-                Some(VisualItem::Section(section)) => {
-                    let section = &self.sections()[section];
-                    section.folded
-                        && section
-                            .rows
-                            .iter()
-                            .any(|&row| self.board.rows[row].needs_attention)
-                }
-                None => false,
+            .find(|&index| {
+                self.rows_under(index).iter().any(|row| {
+                    row.needs_attention
+                        || (row.back_today && !self.decisions.greeted.contains(&row.key))
+                })
             });
         match next {
-            Some(index) => self.select(index),
+            Some(index) => {
+                self.greet(index);
+                self.select(index)
+            }
             None => self.notify("nothing needs you"),
+        }
+    }
+
+    /// The rows a cursor stop stands for: its own, or a folded section's.
+    fn rows_under(&self, position: usize) -> Vec<&crate::BoardRow> {
+        match self.item(position) {
+            Some(VisualItem::Row(row)) => self.board.rows.get(row).into_iter().collect(),
+            Some(VisualItem::Section(section)) => {
+                let section = &self.sections()[section];
+                section
+                    .rows
+                    .iter()
+                    .filter(|_| section.folded)
+                    .filter_map(|&row| self.board.rows.get(row))
+                    .collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// A row that came back asks for nothing, so Space stops at it once.
+    fn greet(&mut self, position: usize) {
+        let back: Vec<String> = self
+            .rows_under(position)
+            .into_iter()
+            .filter(|row| row.back_today)
+            .map(|row| row.key.clone())
+            .collect();
+        self.decisions.greeted.retain(|key| {
+            self.board
+                .rows
+                .iter()
+                .any(|row| row.back_today && row.key == *key)
+        });
+        for key in back {
+            if !self.decisions.greeted.contains(&key) {
+                self.decisions.greeted.push(key);
+            }
         }
     }
 }

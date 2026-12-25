@@ -42,6 +42,9 @@ pub struct Board {
     /// that has landed is drawn in the Landed block instead.
     #[serde(default)]
     pub later: Vec<BoardSection>,
+    /// Today in the person's local time, which menus count days from.
+    #[serde(default)]
+    pub today: Option<wt_core::Day>,
     pub hosts: Vec<HostChoice>,
     /// Prepared host failures. Retained rows are not current host observations.
     #[serde(default)]
@@ -1493,7 +1496,11 @@ pub struct BoardRow {
     /// Set aside for later: listed in the later view instead of where it
     /// is filed.
     #[serde(default)]
-    pub later: bool,
+    pub later: Option<wt_core::SetAside>,
+    /// Its day came and it is on the board again: true for the first day
+    /// that could be seen.
+    #[serde(default)]
+    pub back_today: bool,
     /// The notes waiting for the row's agent, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<NoteView>,

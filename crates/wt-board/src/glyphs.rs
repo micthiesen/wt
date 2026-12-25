@@ -87,6 +87,7 @@ pub const NOTE: &str = "\u{F249}"; // sticky note: a mark someone added
 // Octicons, like the list's right group: Font Awesome's lettered circles
 // draw their letters too small to read at cell size.
 pub const SECTION: &str = "\u{F413}"; // folder: moved to a section
+pub const BACK: &str = "\u{F455}"; // calendar: the day a row was set aside until
 // A status line says what the status asks of the reader, not the row's dot.
 pub const HAND: &str = "\u{F256}"; // raised hand: needs you
 // In a session's slot while it waits on the person.
