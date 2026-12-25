@@ -348,6 +348,12 @@ pub async fn execute_with_shutdown(
             let today = u64::try_from(wt_app_core::credentials::now_ms())
                 .ok()
                 .and_then(wt_app_core::display_time::local_today);
+            // The picker was drawn before midnight.
+            if aside.is_some_and(|aside| aside.over(today)) {
+                return Err(wt_app_core::host_errors::stale(
+                    "that day has started since the menu was drawn",
+                ));
+            }
             let written = ctx
                 .database
                 .call(move |store| Ok(store.set_worktrees_aside(&keys, aside, today)?))
