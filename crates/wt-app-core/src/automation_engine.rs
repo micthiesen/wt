@@ -456,6 +456,38 @@ impl AutomationEngine {
         }
     }
 
+    /// Each comment is news of its own, so no condition clears a
+    /// `pr.commented` rule's breaker: an hour with nothing to send does.
+    async fn reset_quiet_comment_breakers(
+        &mut self,
+        input: &AutomationPassInput<'_>,
+    ) -> Result<()> {
+        let Some(rule) = input
+            .rules
+            .iter()
+            .find(|rule| rule.on == wt_config::AutomationTrigger::PrCommented)
+        else {
+            return Ok(());
+        };
+        let ledger = self
+            .ledger
+            .snapshot()
+            .await
+            .context("read automation ledger")?;
+        for row in input.rows.iter().filter(|row| row.said.is_empty()) {
+            let quiet = ledger
+                .last_dispatch(&rule.id, &row.slug)
+                .is_none_or(|last| input.now_ms.saturating_sub(last) >= COMMENTS_QUIET_MS);
+            if quiet && ledger.has_breaker(&rule.id, &row.slug) {
+                self.ledger
+                    .reset_breaker(&rule.id, &row.slug, &self.cancellation)
+                    .await
+                    .context("reset automation breaker for comments")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Fires being delivered now, oldest first.
     pub fn running(&self) -> Vec<RunningFire> {
         let mut running = self
@@ -877,6 +909,8 @@ impl AutomationEngine {
                 .with_context(|| format!("reset automation breaker for {rule_id}/{target}"))?;
         }
 
+        self.reset_quiet_comment_breakers(&input).await?;
+
         let current = evaluate(input.rules, input.rows, input.context);
         let existing = self.intents.values().cloned().collect::<Vec<_>>();
         let candidates = current
@@ -1260,6 +1294,19 @@ impl AutomationEngine {
                 .await
                 .context("read automation ledger")?;
             let breaker = current_state.breaker_state(&rule.id, &pair, input.now_ms);
+            let slowed = fire.comments.is_some() && breaker.tripped_at.is_some();
+            if slowed
+                && current_state
+                    .last_dispatch(&rule.id, &pair)
+                    .is_some_and(|last| input.now_ms < last.saturating_add(COMMENTS_QUIET_MS))
+            {
+                self.waiting.insert(
+                    id,
+                    "an hour since the last comments: they came too often".into(),
+                );
+                continue;
+            }
+            let uncounted = uncounted || slowed;
             if !uncounted && breaker.tripped_at.is_some() {
                 self.ledger
                     .mark_skipped(
@@ -1350,7 +1397,11 @@ impl AutomationEngine {
 
             let policy = DispatchPolicy {
                 cooldown_ms,
-                breaker_limit: (!uncounted).then_some(wt_automations::BREAKER_LIMIT),
+                breaker_limit: (!uncounted).then_some(if fire.comments.is_some() {
+                    COMMENTS_BREAKER_LIMIT
+                } else {
+                    wt_automations::BREAKER_LIMIT
+                }),
                 owner_landing: fire
                     .watch
                     .as_ref()
@@ -2065,6 +2116,14 @@ pub async fn unknown_outcomes(path: &std::path::Path) -> Result<Vec<(String, Str
         .collect())
 }
 
+/// Prompts with comments one worktree gets freely. After that it gets one per
+/// [`COMMENTS_QUIET_MS`], with all that was said meanwhile, until that long
+/// passes with nothing to send: a loop between the agent and an account that
+/// answers every push slows to a crawl, and nothing a person wrote is lost.
+/// Both are guesses.
+const COMMENTS_BREAKER_LIMIT: u64 = 12;
+const COMMENTS_QUIET_MS: i64 = 60 * 60 * 1000;
+
 /// A prompt into the worktree's own session that no rule asked for: a
 /// watch's wake, or wt's wake for a due check.
 fn is_wake(fire: &AutomationFire) -> bool {
@@ -2103,7 +2162,7 @@ fn cost_class(
     manager_run: bool,
     context: &wt_automations::AutomationEvalContext,
 ) -> CostClass {
-    if is_wake(fire) {
+    if is_wake(fire) || fire.comments.is_some() {
         return CostClass::Heavy;
     }
     // A watch's other action writes a gate.
@@ -2206,7 +2265,7 @@ fn dispatch_kind(fire: &AutomationFire, audience: wt_automations::ActionAudience
 /// | fire | waits for |
 /// |------|-----------|
 /// | a watch's wake, wt's wake for a due check | `Input` |
-/// | a rule whose action prompts the worktree's session | `Input` |
+/// | a rule whose action prompts the worktree's session, `builtin:pr-comments` | `Input` |
 /// | a manager prompt, notify, close-issue, delete-branch, a watch's other actions, a routine, any other branch-advanced, stage-deployed or MCP-event rule, a run with frozen variables | `None` |
 /// | `builtin:restack` | `Restack` |
 /// | any other rule: a shell action, a headless run, clean, another builtin | `Quiet` |
@@ -2233,7 +2292,10 @@ fn session_gate(
     breaker_exempt: bool,
     audience: wt_automations::ActionAudience,
 ) -> SessionGate {
-    if is_wake(fire) || (audience == wt_automations::ActionAudience::Session && !manager_run) {
+    if is_wake(fire)
+        || fire.comments.is_some()
+        || (audience == wt_automations::ActionAudience::Session && !manager_run)
+    {
         SessionGate::Input
     } else if fire.rule.run == "builtin:restack" {
         SessionGate::Restack
@@ -2366,6 +2428,170 @@ mod tests {
             requirements,
             quiescence,
             activity,
+        }
+    }
+
+    #[tokio::test]
+    async fn comments_that_keep_coming_slow_to_one_prompt_an_hour_and_none_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [AutomationDef {
+            id: "test".into(),
+            on: AutomationTrigger::PrCommented,
+            run: wt_automations::PR_COMMENTS_RUN.into(),
+            settle_seconds: 0.0,
+            ..Default::default()
+        }];
+        let context = AutomationEvalContext {
+            github_fresh: true,
+            ..Default::default()
+        };
+        let requirements = BTreeMap::new();
+        let activity = RuntimeActivity::default();
+        let quiescence = BTreeMap::new();
+        let mut at = now_ms();
+        let mut told = 0;
+        let commented = |id: u64| {
+            [AutomationRow {
+                pr: Some(wt_automations::AutomationPr {
+                    number: 7,
+                    id: Some("PR_7".into()),
+                    head_sha: Some("abc".into()),
+                    state: "OPEN".into(),
+                    ..Default::default()
+                }),
+                said: vec![wt_automations::Said {
+                    id: format!("IC_{id}"),
+                    by: "alice".into(),
+                    at: "2027-01-01T00:00:00Z".into(),
+                }],
+                ..row()
+            }]
+        };
+        for id in 0..COMMENTS_BREAKER_LIMIT + 3 {
+            let rows = commented(id);
+            let tick = engine
+                .tick(input(
+                    &rules,
+                    &rows,
+                    &context,
+                    &requirements,
+                    &quiescence,
+                    &activity,
+                    at,
+                ))
+                .await
+                .unwrap();
+            for claim in &tick.claims {
+                told += 1;
+                let sent = AutomationOutcome::Delivered {
+                    slot: DeliverySlot::Session,
+                };
+                engine.finish(claim, sent, at).await.unwrap();
+            }
+            at += 5 * 60_000;
+        }
+        assert_eq!(told, COMMENTS_BREAKER_LIMIT);
+        assert!(engine.take_skipped().is_empty());
+        assert_eq!(engine.pending_count(), 1);
+
+        let tick = async |engine: &mut AutomationEngine, rows: &[AutomationRow], at| {
+            let tick = engine
+                .tick(input(
+                    &rules,
+                    rows,
+                    &context,
+                    &requirements,
+                    &quiescence,
+                    &activity,
+                    at,
+                ))
+                .await
+                .unwrap();
+            for claim in &tick.claims {
+                let sent = AutomationOutcome::Delivered {
+                    slot: DeliverySlot::Session,
+                };
+                engine.finish(claim, sent, at).await.unwrap();
+            }
+            tick.claims.len()
+        };
+        // Still going an hour later: one prompt, and the next waits again.
+        at += COMMENTS_QUIET_MS;
+        assert_eq!(tick(&mut engine, &commented(100), at).await, 1);
+        assert_eq!(tick(&mut engine, &commented(101), at + 60_000).await, 0);
+        at += COMMENTS_QUIET_MS;
+        assert_eq!(tick(&mut engine, &commented(101), at).await, 1);
+        // An hour with nothing to say, and it is as it was at first.
+        at += COMMENTS_QUIET_MS;
+        let quiet = [AutomationRow {
+            said: Vec::new(),
+            ..commented(0)[0].clone()
+        }];
+        assert_eq!(tick(&mut engine, &quiet, at).await, 0);
+        for id in 200..203 {
+            assert_eq!(tick(&mut engine, &commented(id), at + id as i64).await, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn comments_wait_for_a_session_that_is_busy_or_at_a_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AutomationLedger::new(dir.path().join("automations.json"));
+        let mut engine = AutomationEngine::new(ledger, CancellationToken::new());
+        let rules = [AutomationDef {
+            id: "test".into(),
+            on: AutomationTrigger::PrCommented,
+            run: wt_automations::PR_COMMENTS_RUN.into(),
+            settle_seconds: 0.0,
+            ..Default::default()
+        }];
+        let context = AutomationEvalContext {
+            github_fresh: true,
+            ..Default::default()
+        };
+        let rows = [AutomationRow {
+            pr: Some(wt_automations::AutomationPr {
+                number: 7,
+                id: Some("PR_7".into()),
+                head_sha: Some("abc".into()),
+                state: "OPEN".into(),
+                ..Default::default()
+            }),
+            said: vec![wt_automations::Said {
+                id: "IC_1".into(),
+                by: "alice".into(),
+                at: "2027-01-01T00:00:00Z".into(),
+            }],
+            ..row()
+        }];
+        let (requirements, activity) = (BTreeMap::new(), RuntimeActivity::default());
+        let held = WorktreeQuiescence {
+            input_hold: Some(wt_core::session_state::AutomationHold {
+                reason: wt_core::session_state::KeptReason::Unknown,
+                unresolved: false,
+            }),
+            ..Default::default()
+        };
+        let at = now_ms();
+        for (quiescence, claims) in [
+            (BTreeMap::from([("worktree".to_owned(), held)]), 0),
+            (BTreeMap::new(), 1),
+        ] {
+            let tick = engine
+                .tick(input(
+                    &rules,
+                    &rows,
+                    &context,
+                    &requirements,
+                    &quiescence,
+                    &activity,
+                    at,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(tick.claims.len(), claims);
         }
     }
 

@@ -77,6 +77,8 @@ pub struct GithubOptions {
     pub review_bot_summary_markers: Vec<String>,
     pub review_bot_pending_marker: Option<String>,
     pub review_bot_gate: bool,
+    /// Bots that post from an ordinary user account.
+    pub bot_logins: Vec<String>,
     pub repo_has_ci: bool,
 }
 
@@ -93,6 +95,7 @@ impl GithubOptions {
             review_bot_summary_markers: config.review_bot.summary_marker.clone(),
             review_bot_pending_marker: config.review_bot.pending_marker.clone(),
             review_bot_gate: config.review_bot.gate,
+            bot_logins: config.github.bot_logins.clone(),
             repo_has_ci,
         }
     }
@@ -713,6 +716,49 @@ impl GithubClient {
             spend(&mut spent, rate);
         }
         Ok((authors, spent))
+    }
+
+    /// What each of `remarks` on the open pull request `pr` (node IDs) says
+    /// now, without the comments of threads resolved by now. `None` when
+    /// the pull request is no longer open. One small query for the prompt
+    /// that needs it, so it stands outside the batched reads.
+    pub async fn remark_texts(
+        &self,
+        pr: &str,
+        remarks: &[String],
+        cancellation: &CancellationToken,
+    ) -> Result<Option<HashMap<String, Vec<crate::RemarkText>>>, GithubError> {
+        let query = crate::remarks::texts_query(remarks.len());
+        let vars: Vec<(String, Value)> = std::iter::once(("pr".to_owned(), pr))
+            .chain(
+                remarks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| (format!("r{i}"), id.as_str())),
+            )
+            .map(|(name, id)| (name, Value::from(id)))
+            .collect();
+        self.graphql_read(
+            &query,
+            &vars,
+            cancellation,
+            Reply::WithErrors,
+            |bytes, _| {
+                let mut reply: Value =
+                    serde_json::from_slice(bytes).map_err(|e| GithubError::Transient {
+                        message: format!("unparseable GitHub JSON: {e}"),
+                    })?;
+                // A comment deleted since is an error beside its `null`.
+                if let Some(errors) = reply.get_mut("errors").and_then(Value::as_array_mut) {
+                    errors.retain(|error| !node_not_found(error, 'r'));
+                }
+                if let Some(error) = graphql_errors(&reply) {
+                    return Err(error);
+                }
+                crate::remarks::texts(&reply, remarks).map_err(GithubError::Protocol)
+            },
+        )
+        .await
     }
 
     async fn fetch_chunk(
@@ -2207,6 +2253,8 @@ commits(last:1) { nodes { commit { committedDate checkSuites(first:30) { nodes {
 reviewThreads(first:50) { pageInfo { hasNextPage endCursor } nodes { id isResolved } }
 comments(last:COMMENT_FETCH_LIMIT) { nodes { author { login __typename } body createdAt updatedAt } }
 reviews(last:10) { nodes { author { login __typename } body state createdAt } }
+said: comments(last:50) { nodes { id createdAt viewerDidAuthor authorAssociation author { login __typename } } }
+gave: reviews(last:50) { nodes { id submittedAt state viewerDidAuthor authorAssociation author { login __typename } } }
 timelineItems(last:1, itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason createdAt beforeCommit { oid } } } }
 }"#;
 
@@ -2569,13 +2617,13 @@ enum Reply {
 }
 
 /// Whether `error` only says that the node asked for under one of the
-/// `t<n>` aliases is gone.
-fn thread_not_found(error: &Value) -> bool {
+/// `<alias><n>` aliases is gone.
+fn node_not_found(error: &Value, alias: char) -> bool {
     error.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
         && error
             .pointer("/path/0")
             .and_then(Value::as_str)
-            .and_then(|alias| alias.strip_prefix('t'))
+            .and_then(|path| path.strip_prefix(alias))
             .is_some_and(|index| index.parse::<usize>().is_ok())
 }
 
@@ -2594,7 +2642,7 @@ fn parse_thread_authors(
     })?;
     // GitHub reports each missing node as an error beside its `null`.
     if let Some(errors) = reply.get_mut("errors").and_then(Value::as_array_mut) {
-        errors.retain(|error| !thread_not_found(error));
+        errors.retain(|error| !node_not_found(error, 't'));
     }
     if let Some(error) = graphql_errors(&reply) {
         return Err(error);
@@ -2817,7 +2865,12 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
             _ => PrReview::Pending,
         }
     };
-    let comments = human_comments(pr, &options.review_bot_login);
+    let comments = human_comments(pr, options);
+    let remarks = Some(crate::remarks::remarks(
+        pr,
+        &options.review_bot_login,
+        &options.bot_logins,
+    ));
     let threads = pr.pointer("/reviewThreads/nodes").and_then(Value::as_array);
     let unresolved_threads_total = threads
         .into_iter()
@@ -2829,10 +2882,7 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
         .flatten()
         .filter(|t| {
             t.get("isResolved").and_then(Value::as_bool) == Some(false)
-                && human_author(
-                    t.pointer("/comments/nodes/0/author"),
-                    &options.review_bot_login,
-                )
+                && human_author(t.pointer("/comments/nodes/0/author"), options)
         })
         .count() as u32;
     let review_bot = review_bot_status(pr, state, &contexts, options);
@@ -2884,6 +2934,7 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
                 })
             }),
         comments,
+        remarks,
         unresolved_threads,
         unresolved_threads_total,
         unresolved_threads_more: has_more_threads(pr),
@@ -2900,15 +2951,10 @@ fn parse_pr(pr: &Value, options: &GithubOptions) -> Option<PullRequest> {
     })
 }
 
-fn human_author(author: Option<&Value>, bot_login: &str) -> bool {
-    let Some(a) = author else { return false };
-    let Some(login) = str_at(a, "/login") else {
-        return false;
-    };
-    str_at(a, "/__typename") != Some("Bot")
-        && login.trim_end_matches("[bot]") != bot_login.trim_end_matches("[bot]")
+fn human_author(author: Option<&Value>, options: &GithubOptions) -> bool {
+    crate::remarks::person(author, &options.review_bot_login, &options.bot_logins)
 }
-fn human_comments(pr: &Value, bot_login: &str) -> Vec<PrComment> {
+fn human_comments(pr: &Value, options: &GithubOptions) -> Vec<PrComment> {
     let mut out = Vec::new();
     for path in ["/comments/nodes", "/reviews/nodes"] {
         for c in pr
@@ -2917,7 +2963,7 @@ fn human_comments(pr: &Value, bot_login: &str) -> Vec<PrComment> {
             .into_iter()
             .flatten()
         {
-            if !human_author(c.get("author"), bot_login) {
+            if !human_author(c.get("author"), options) {
                 continue;
             }
             let body = str_at(c, "/body").unwrap_or("").trim();
@@ -3268,6 +3314,7 @@ mod transport_tests {
             review_bot_summary_markers: vec![],
             review_bot_pending_marker: None,
             review_bot_gate: false,
+            bot_logins: Vec::new(),
             repo_has_ci: true,
         }
     }
@@ -3864,14 +3911,15 @@ mod transport_tests {
         // GitHub charges one point per hundred requests, and counts one
         // request per connection per parent node. Per branch: the PR
         // connection, then for each of its two PRs the review requests, the
-        // commit, its check suites and check contexts, the threads, the comments, the
-        // reviews and the latest merge-queue removal. A chunk of eight, with
-        // the merge queue, rounds to a point.
+        // commit, its check suites and check contexts, the threads, the comments and
+        // the reviews (each with their text for the latest, and without it for
+        // more) and the latest merge-queue removal. A chunk of seven, with the
+        // merge queue, rounds to a point.
         let fragment = &PR_FRAGMENT[PR_FRAGMENT.find('{').unwrap()..];
         let connections = fragment.matches("(first:").count() + fragment.matches("(last:").count();
-        assert_eq!(connections, 8);
+        assert_eq!(connections, 10);
         let requests = CHUNK_SIZE * (1 + 2 * connections) + 1;
-        assert_eq!(requests, 137);
+        assert_eq!(requests, 148);
         assert_eq!((requests as f64 / 100.0).round() as u64, 1);
         // The author read asks one thread per alias, by ID.
         let authors = thread_authors_query(&["PRRT_a".into(), "PRRT_b".into()]);
@@ -4644,7 +4692,7 @@ fi"#;
             ]},
             "reviews": {"nodes": [comment("bob", "User", "looks good", "2026-10-05T00:00:00Z")]}
         });
-        let shown: Vec<_> = human_comments(&pr, "coderabbitai[bot]")
+        let shown: Vec<_> = human_comments(&pr, &options())
             .into_iter()
             .map(|c| (c.author, c.body))
             .collect();

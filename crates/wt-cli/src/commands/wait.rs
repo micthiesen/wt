@@ -163,7 +163,10 @@ impl Outcome {
                 ("unknown", self.never[index].clone())
             }
             Truth::Unknown(reason) => {
-                let about_row = matches!(cond.cond, Condition::Own(_) | Condition::Worktree { .. });
+                let about_row = matches!(
+                    cond.cond,
+                    Condition::Own(_) | Condition::Commented | Condition::Worktree { .. }
+                );
                 let reason = self
                     .problem
                     .as_ref()
@@ -528,10 +531,12 @@ async fn wait(ctx: &AppContext, args: &WaitArgs) -> Result<(i32, Option<Outcome>
     if let Some(message) = refusal(late, args.any) {
         return refuse(2, message);
     }
-    let about_owner = read
-        .when
-        .iter()
-        .any(|cond| matches!(cond.cond, Condition::Own(_) | Condition::Check { .. }));
+    let about_owner = read.when.iter().any(|cond| {
+        matches!(
+            cond.cond,
+            Condition::Own(_) | Condition::Commented | Condition::Check { .. }
+        )
+    });
     let slug = match owner_in(&inventory, args.slug.as_deref(), "a wait on this worktree") {
         Ok(slug) => slug,
         // A time, a pull request or another worktree needs no owner.

@@ -28,6 +28,7 @@ pub fn pr(branch: &str) -> PullRequest {
         review_bot: None,
         auto_merge: None,
         comments: vec![],
+        remarks: None,
         unresolved_threads: 0,
         unresolved_threads_total: 0,
         unresolved_threads_more: false,

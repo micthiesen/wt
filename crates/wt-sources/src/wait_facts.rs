@@ -622,6 +622,10 @@ fn asked(watches: &[Watch]) -> BTreeMap<String, Asked> {
             let (slug, state) = match &cond.cond {
                 Condition::Own(state) => (&watch.slug, *state),
                 Condition::Worktree { slug, state } => (slug, *state),
+                Condition::Commented => {
+                    asked.entry(watch.slug.clone()).or_default().pr = true;
+                    continue;
+                }
                 _ => continue,
             };
             let entry = asked.entry(slug.clone()).or_default();
@@ -663,7 +667,10 @@ impl RowReader {
             watch.when.iter().any(|cond| {
                 matches!(
                     cond.cond,
-                    Condition::Own(_) | Condition::Worktree { .. } | Condition::Gone { .. }
+                    Condition::Own(_)
+                        | Condition::Commented
+                        | Condition::Worktree { .. }
+                        | Condition::Gone { .. }
                 )
             })
         });

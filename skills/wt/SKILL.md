@@ -79,7 +79,8 @@ wt rm [slug] [--keep-branch]           # deletes the branch by default
   tell them when woken), `--until` it when it is a merge gate. Conditions are one argument each and all must hold: a time
   (`3h`, `17:00`); this worktree (`merged`, `staging`, `production`, `ready`,
   `green`, `verified`, `closed`); its open PR, no number needed (`settled`:
-  checks passed or failed, `reviewed`, `evicted`); `pr:3806`,
+  checks passed or failed, `reviewed`, `evicted`, `commented`: a person
+  commented after the watch was set); `pr:3806`,
   `pr:3806:production`; `wt:<slug>:merged`; `release:production`;
   `check:<id>=<arg>`. All but a time take a delay (`green+1h`). `--help` has
   the exit codes, and

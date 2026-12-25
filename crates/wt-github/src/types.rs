@@ -141,6 +141,10 @@ pub struct PullRequest {
     pub review_bot: Option<ReviewBotStatus>,
     pub auto_merge: Option<AutoMerge>,
     pub comments: Vec<PrComment>,
+    /// Who with access to the repository said something and when, oldest
+    /// first (`crate::remarks`). `None` in data an earlier build read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remarks: Option<Vec<crate::Remark>>,
     pub unresolved_threads: u32,
     pub unresolved_threads_total: u32,
     /// GitHub holds more review threads than were read: past the cap, or

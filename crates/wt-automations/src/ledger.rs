@@ -137,6 +137,9 @@ pub struct DispatchClaim {
     kind: DispatchKind,
     claimed_at_ms: i64,
     breaker_reserved: bool,
+    /// The breaker limit it was claimed under.
+    #[serde(default)]
+    breaker_limit: Option<u64>,
 }
 
 impl DispatchClaim {
@@ -531,6 +534,7 @@ impl AutomationLedger {
             kind,
             claimed_at_ms: now_ms,
             breaker_reserved: policy.breaker_limit.is_some(),
+            breaker_limit: policy.breaker_limit,
         };
         let claim_for_write = claim.clone();
         let owner = self.owner_id().await?.to_owned();
@@ -1136,7 +1140,7 @@ impl AutomationLedger {
                     (reservation, pair)
                 };
                 if let Some((rule_id, slug)) = reservation {
-                    finalize_breaker(root, &rule_id, &slug, now_ms);
+                    finalize_breaker(root, &rule_id, &slug, None, now_ms);
                 }
                 if let Some((rule_id, slug, claimed_at)) = pair {
                     set_last_dispatch_max(root, &rule_id, &slug, claimed_at);
@@ -1274,7 +1278,13 @@ impl AutomationLedger {
                 }
                 set_last_dispatch_max(root, &claim.rule_id, &claim.slug, claim.claimed_at_ms);
                 if claim.breaker_reserved {
-                    finalize_breaker(root, &claim.rule_id, &claim.slug, now_ms);
+                    finalize_breaker(
+                        root,
+                        &claim.rule_id,
+                        &claim.slug,
+                        claim.breaker_limit,
+                        now_ms,
+                    );
                 }
             }
         })
@@ -1555,7 +1565,9 @@ fn entry_state(entry: &Value) -> Option<&str> {
     state
 }
 
-fn finalize_breaker(root: &mut Value, rule_id: &str, slug: &str, now_ms: i64) {
+/// Count one finished dispatch. A `limit` nobody recorded leaves the trip to
+/// the next claim, which knows its rule's.
+fn finalize_breaker(root: &mut Value, rule_id: &str, slug: &str, limit: Option<u64>, now_ms: i64) {
     let key = pair_key(rule_id, slug);
     let breaker = ensure_object(root, "breaker");
     let mut entry = breaker
@@ -1564,8 +1576,8 @@ fn finalize_breaker(root: &mut Value, rule_id: &str, slug: &str, now_ms: i64) {
         .cloned()
         .unwrap_or_default();
     let count = number(entry.get("count")).unwrap_or(0).max(0) as u64 + 1;
-    let tripped_at =
-        number(entry.get("trippedAt")).or_else(|| (count >= BREAKER_LIMIT).then_some(now_ms));
+    let tripped_at = number(entry.get("trippedAt"))
+        .or_else(|| limit.is_some_and(|limit| count >= limit).then_some(now_ms));
     entry.insert("count".into(), json!(count));
     entry.insert(
         "trippedAt".into(),

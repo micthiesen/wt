@@ -9,6 +9,7 @@
 //! than hold an async mutex while SQLite performs I/O.
 
 mod babysat;
+mod comments_seen;
 mod events;
 mod ids;
 mod maintenance;
@@ -28,6 +29,7 @@ mod watches;
 mod web;
 
 pub use babysat::{BabysatRecord, stored_babysat};
+pub use comments_seen::{CommentsSeen, stored_comments_seen};
 pub use events::{
     WORKTREE_EVENT_CHECKS_MAX, WORKTREE_EVENT_MAX_AGE_MS, WORKTREE_EVENTS_PER_SLUG,
     bound_worktree_event,

@@ -474,6 +474,32 @@ fn the_verified_note_builtin_is_one_rule_on_its_own_trigger() {
 }
 
 #[test]
+fn pr_comments_go_to_the_agent_by_one_rule_on_its_own_trigger() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let load = |rules: &str| {
+        let mut text = minimal_config(root.path());
+        text.push_str(rules);
+        Config::from_raw(toml_value(&text), &options(root.path(), &home, &[]))
+    };
+    let rule = "\n[[automations]]\nid='comments'\non='pr.commented'\nrun='builtin:pr-comments'\n";
+    let config = load(rule).unwrap();
+    assert_eq!(config.automations[0].settle_seconds, 60.0);
+    for wrong in [
+        rule.replace("pr.commented", "review.changes_requested"),
+        rule.replace("builtin:pr-comments", "builtin:notify"),
+    ] {
+        let error = load(&wrong).unwrap_err().to_string();
+        assert!(error.contains("go together"), "{error}");
+    }
+    let error = load(&format!("{rule}{}", rule.replace("'comments'", "'again'")))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("only one builtin:pr-comments rule is allowed"));
+}
+
+#[test]
 fn an_unknown_trigger_skips_its_rule_with_a_warning_instead_of_rejecting_the_config() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");

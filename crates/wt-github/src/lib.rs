@@ -9,6 +9,7 @@
 mod checks;
 mod client;
 mod mutations;
+mod remarks;
 mod transport;
 mod types;
 
@@ -20,6 +21,7 @@ pub use client::{GithubClient, GithubOptions, ROLES};
 pub use mutations::{
     AsyncMergeEndpoint, AsyncMergeOutcome, merge_arm_kind, parse_async_merge_response,
 };
+pub use remarks::{Remark, RemarkText};
 pub use transport::set_user_agent_version;
 pub use types::*;
 

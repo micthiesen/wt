@@ -276,7 +276,7 @@ async fn reads_use_https_with_ghs_token_and_run_every_chunk_at_once() {
     assert!(seen.iter().any(|request| asks_for(request, "false")));
     assert!(
         seen.iter()
-            .any(|request| request.body["variables"]["b3"] == json!("2026"))
+            .any(|request| request.body["variables"]["b5"] == json!("2026"))
     );
     // Only the first chunk asks for the merge queue.
     assert_eq!(

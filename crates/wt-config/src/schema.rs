@@ -226,6 +226,10 @@ pub struct GithubConfig {
     /// Check names left out of the checks badge: `*` globs, matched without
     /// case. The review bot's own `check_contexts` are always left out.
     pub ignored_checks: Vec<String>,
+    /// Logins of bots that post from an ordinary user account, so that their
+    /// comments are not taken for a person's. GitHub Apps, `[bot]` logins and
+    /// the `[review_bot]` are known without it.
+    pub bot_logins: Vec<String>,
     /// `[github.events]`; absent means polling only.
     pub events: Option<GithubEventsConfig>,
 }
@@ -391,6 +395,23 @@ pub enum AutomationTrigger {
     /// open. Once per arming; a `--blocked-on` gate holds it back.
     #[serde(rename = "pr.merge_dropped")]
     PrMergeDropped,
+    /// People commented on the open pull request, a draft included: in the
+    /// conversation, in a review or on lines of code. Goes only with
+    /// `run = "builtin:pr-comments"`, which sends them to the worktree's agent
+    /// in one prompt once nobody has added to them for `settle_seconds`.
+    ///
+    /// Only people with access to the repository count: its owner, members and
+    /// collaborators, and never a bot (see `[github] bot_logins`). A comment by
+    /// the account wt is signed in to GitHub with never fires, because agents
+    /// post as that account and would answer themselves; comment as someone
+    /// else, or tell the agent. Neither do comments made before wt first saw
+    /// the pull request with this rule on, edits, and comments in resolved
+    /// threads. A review that requests changes is sent here, and a
+    /// `review.changes_requested` rule that prompts the same session stays
+    /// quiet about it. A worktree that got 12 of these prompts without an
+    /// hour's pause gets one an hour until there is one.
+    #[serde(rename = "pr.commented")]
+    PrCommented,
     /// The branch landed and nothing holds its cleanup. For a worktree in a
     /// stack only runs that need no checkout fire: `builtin:close-issue`,
     /// `builtin:delete-branch` and an `external` shell action.

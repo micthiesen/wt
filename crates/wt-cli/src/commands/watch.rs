@@ -22,7 +22,7 @@ use wt_core::{
 use wt_ops::commands::resolve::{Inventory, WorktreeIds};
 use wt_store::{NewWatch, WatchRefusal, WatchSelector};
 
-pub(crate) const CONDITION_HELP: &str = "What to wait for; all must hold. One argument each: a local time (17:00, 5pm, 3h, \"tomorrow 09:00\", 2030-01-15T09:00), this worktree (merged, staging, production, ready, green, verified, closed), its open PR (settled: checks passed or failed; reviewed: the review bot finished the current head; evicted: the armed merge was dropped), a pull request (pr:3806, pr:3806:production), another worktree (wt:<slug>:merged, wt:<slug>:gone; <slug>:merged also reads), release:production, check:<id>[=<arg>]. Anything but a time may end in +<duration>: it must have held that long";
+pub(crate) const CONDITION_HELP: &str = "What to wait for; all must hold. One argument each: a local time (17:00, 5pm, 3h, \"tomorrow 09:00\", 2030-01-15T09:00), this worktree (merged, staging, production, ready, green, verified, closed), its open PR (settled: checks passed or failed; reviewed: the review bot finished the current head; evicted: the armed merge was dropped; commented: a person commented after this was set), a pull request (pr:3806, pr:3806:production), another worktree (wt:<slug>:merged, wt:<slug>:gone; <slug>:merged also reads), release:production, check:<id>[=<arg>]. Anything but a time may end in +<duration>: it must have held that long";
 
 #[derive(Debug, Clone, Args)]
 pub struct WakeArgs {
@@ -185,6 +185,19 @@ fn config_fact(config: &Config, cond: &Condition) -> Result<Option<(String, bool
                 format!("check {id}: {what}; runs every {}s", check.every_seconds),
                 false,
             ))
+        }
+        Condition::Commented => {
+            if let Some(rule) = config
+                .automations
+                .iter()
+                .find(|rule| rule.on == wt_config::AutomationTrigger::PrCommented)
+            {
+                return Err(format!(
+                    "a person's comment on the pull request already comes to this worktree's session as a prompt (the pr.commented rule {}), so there is nothing to wait for: end the turn",
+                    rule.id
+                ));
+            }
+            None
         }
         Condition::Own(state) | Condition::Worktree { state, .. } => state_fact(*state),
         Condition::Pr {
@@ -1325,6 +1338,15 @@ mod tests {
                 .contains("Configured checks: secret")
         );
         assert_eq!(fact(&config, "merged").unwrap(), None);
+        assert_eq!(fact(&config, "commented").unwrap(), None);
+        let mut told = config.clone();
+        told.automations.push(wt_config::AutomationDef {
+            id: "people".into(),
+            on: wt_config::AutomationTrigger::PrCommented,
+            ..wt_config::AutomationDef::default()
+        });
+        let refused = fact(&told, "commented").unwrap_err();
+        assert!(refused.contains("rule people") && refused.contains("end the turn"));
         // A stage word that means less than it says is worth a note.
         let (note, unasked) = fact(&config, "production").unwrap().unwrap();
         assert!(

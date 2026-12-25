@@ -20,6 +20,7 @@ pub mod maintenance;
 pub mod merge_arm;
 pub mod origin;
 pub mod other_branches;
+pub mod pr_comments;
 pub mod provider;
 pub mod restack_action;
 pub mod routine_merge;

@@ -38,6 +38,12 @@ pub struct AutomationRow {
     /// The caller carries one only for the work it merged: its head is the
     /// checkout's, or the landing is proven without it.
     pub pr: Option<AutomationPr>,
+    /// What people said on that pull request that its agent was not given,
+    /// oldest first. Only filled in for a `pr.commented` rule.
+    pub said: Vec<Said>,
+    /// A person's review requested changes since that rule first saw the
+    /// pull request, so its agent gets the review itself, or has it already.
+    pub changes_sent: bool,
     /// `None` for an open pull request: GitHub has not worked it out.
     pub conflict: Option<AutomationConflict>,
     pub work: Option<WorkStatusRecord>,
@@ -49,6 +55,8 @@ pub struct AutomationRow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutomationPr {
     pub number: u64,
+    /// GitHub's node ID.
+    pub id: Option<String>,
     pub state: String,
     /// The branch it targets.
     pub base: String,
@@ -66,6 +74,26 @@ pub struct AutomationPr {
     pub merge_queued: Option<bool>,
     /// When the pull request merged.
     pub merged_at_ms: Option<i64>,
+}
+
+/// One comment or review by a person with access to the repository. Its text
+/// is read when the fire is delivered.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Said {
+    /// GitHub's node ID.
+    pub id: String,
+    pub by: String,
+    /// GitHub's time, RFC 3339 in UTC, so that text order is time order.
+    pub at: String,
+}
+
+/// What a `pr.commented` fire delivers. Each entry has its own key.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommentsFire {
+    pub pr: u64,
+    pub branch: String,
+    pub pr_id: String,
+    pub said: Vec<Said>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,6 +388,9 @@ pub struct AutomationFire {
     /// request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_note: Option<VerifiedNoteFire>,
+    /// What a `builtin:pr-comments` fire gives the worktree's agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<CommentsFire>,
     /// The run a `schedule` fire begins or resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<wt_core::routine::DueRun>,
@@ -375,6 +406,19 @@ pub struct VerifiedNoteFire {
 }
 
 impl AutomationFire {
+    /// The comments this fire still has to deliver, oldest first, like
+    /// [`Self::mcp_events`].
+    pub fn open_comments(&self) -> Vec<&Said> {
+        self.comments
+            .iter()
+            .flat_map(|comments| &comments.said)
+            .filter(|said| {
+                self.fire_keys
+                    .contains(&crate::comment_fire_key(&self.rule.id, &said.id))
+            })
+            .collect()
+    }
+
     /// The events this fire still has to deliver, oldest first: those whose
     /// key the fire holds. A key the ledger already handled leaves
     /// `fire_keys`, and its event must not be prompted again.

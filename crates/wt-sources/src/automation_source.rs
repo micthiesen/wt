@@ -233,6 +233,11 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
         {
             tracing::warn!(error = %format!("{error:#}"), "cannot complete removed worktrees' landings");
         }
+        if !context.config.automations.iter().any(|rule| rule.on == wt_config::AutomationTrigger::PrCommented)
+            && let Err(error) = context.database.call(|store| Ok(store.forget_comments_seen()?)).await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "cannot forget which comments were seen");
+        }
         let mut last_run_check = None;
         let mut fresh_asked = None::<tokio::time::Instant>;
         let mut evidence_asks = EvidenceAsks::default();
@@ -333,6 +338,10 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                                 if let Err(error) = dropped {
                                     latest_error = Some(format!("cannot drop a delivered MCP event: {error:#}"));
                                 }
+                            }
+                            if started && let Err(error) = note_fire_told(&context, claim.fire()).await
+                            {
+                                latest_error = Some(format!("cannot record which comments were delivered: {error:#}"));
                             }
                             if started && let Some((branch, tip)) = advanced_tip {
                                 let update = [(branch.clone(), tip.clone())].into_iter().collect();
@@ -544,6 +553,18 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                                 continue;
                             }
                             persisted_tips.extend(next.initial_branch_tips.clone());
+                        }
+                        if !next.comments_seen.is_empty()
+                            && let Err(error) = begin_comments_seen(&context, next.comments_seen.clone()).await
+                        {
+                            // What is on the pull request now would count as
+                            // new in the pass after a write that failed.
+                            lifecycle_retry.completed(true);
+                            cache_key = Some(key);
+                            facts_current = false;
+                            latest_error = Some(format!("automation facts unavailable: cannot record which comments are old: {error:#}"));
+                            let _ = status_tx.send(engine_status(&engine, &routine_views, latest_error.clone()));
+                            continue;
                         }
                         for (branch, tip) in &mut next.context.branch_tips {
                             if let Some(seen) = persisted_tips.get(branch) { tip.seen = Some(seen.clone()); }
@@ -818,7 +839,21 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                     continue;
                 }
             };
-            record_skipped(&context, engine.take_skipped()).await;
+            let skipped = engine.take_skipped();
+            // The ledger forgets a skipped comment after a month, and an open
+            // pull request can be older than that.
+            for row in facts.rows.iter().filter(|row| {
+                skipped.iter().any(|skipped| skipped.slug == row.slug && context.config.automations.iter().any(|rule| {
+                    rule.id == skipped.rule && rule.on == wt_config::AutomationTrigger::PrCommented
+                }))
+            }) {
+                if let Some(pr) = &row.pr
+                    && let Err(error) = note_comments_told(&context, &row.slug, &row.branch, pr.number, &row.said).await
+                {
+                    latest_error = Some(format!("cannot record which comments were skipped: {error:#}"));
+                }
+            }
+            record_skipped(&context, skipped).await;
             for wait in engine.take_long_waits() {
                 wt_app_core::feeds::record(&wait.slug, None, wait.event);
             }
@@ -934,6 +969,15 @@ pub fn start(scope: &TaskScope, ctx: &AppContext, sources: AutomationSources) ->
                 completed = dispatches.join_next_with_id() => match completed {
                     Some(Ok((id, (claim, outcome, _)))) => {
                         active_dispatches.remove(&id);
+                        let started = !matches!(
+                            outcome,
+                            AutomationOutcome::NotStarted | AutomationOutcome::Deferred { .. }
+                        );
+                        if started
+                            && let Err(error) = note_fire_told(&accepted_context, claim.fire()).await
+                        {
+                            tracing::warn!(%error, "cannot record which comments were delivered during shutdown");
+                        }
                         if let Err(error) = engine.finish_with_cancellation(
                             &claim, outcome, now_ms(), &accepted_context.cancellation,
                         ).await {
@@ -1344,6 +1388,17 @@ fn fire_event(
     if fire.slug == wt_automations::FLEET_SLUG || fire.watch.is_some() {
         return None;
     }
+    // The comments were gone or resolved by the time it ran.
+    if fire.comments.is_some()
+        && matches!(
+            outcome,
+            AutomationOutcome::Delivered {
+                slot: wt_app_core::automation_engine::DeliverySlot::None
+            }
+        )
+    {
+        return None;
+    }
     let (outcome, reason) = match (outcome, error) {
         (AutomationOutcome::NotStarted | AutomationOutcome::Deferred { .. }, _) => return None,
         // A built-in that ran and reported failure is delivered to the
@@ -1351,7 +1406,10 @@ fn fire_event(
         (AutomationOutcome::Delivered { .. }, Some(error)) => {
             (AutomationOutcomeKind::Failed, Some(error))
         }
-        (AutomationOutcome::Delivered { .. }, None) => (AutomationOutcomeKind::Delivered, None),
+        (AutomationOutcome::Delivered { .. }, None) => (
+            AutomationOutcomeKind::Delivered,
+            fire.comments.as_ref().map(|_| fire.detail.as_str()),
+        ),
         (AutomationOutcome::Ambiguous { reason, .. }, _) => {
             (AutomationOutcomeKind::Unconfirmed, Some(reason.as_str()))
         }
@@ -1421,6 +1479,8 @@ async fn dispatch_claim(
         wt_ops::watch_actions::dispatch_check(&context, &fire).await
     } else if wt_automations::is_provided_wake(&fire) {
         wt_ops::provider::dispatch(&context, &fire).await
+    } else if fire.rule.run == wt_automations::PR_COMMENTS_RUN {
+        wt_ops::pr_comments::dispatch(&context, &fire).await
     } else if let Some(due) = &fire.routine {
         // The run's own record holds a failed start and its next try. A start
         // that failed before that is offered again within a minute.
@@ -1963,6 +2023,47 @@ impl LifecycleRetry {
     }
 }
 
+/// Record that these comments are no longer news to the worktree's agent.
+async fn note_comments_told(
+    ctx: &AppContext,
+    slug: &str,
+    branch: &str,
+    pr: u64,
+    said: &[wt_automations::Said],
+) -> Result<()> {
+    let Some(after) = said.iter().map(|said| said.at.clone()).max() else {
+        return Ok(());
+    };
+    let (slug, branch) = (slug.to_owned(), branch.to_owned());
+    ctx.database
+        .call(move |store| Ok(store.note_comments_told(&slug, &branch, pr, &after)?))
+        .await
+}
+
+/// [`note_comments_told`] for a fire that was delivered.
+async fn note_fire_told(ctx: &AppContext, fire: &wt_automations::AutomationFire) -> Result<()> {
+    let Some(comments) = &fire.comments else {
+        return Ok(());
+    };
+    note_comments_told(
+        ctx,
+        &fire.slug,
+        &comments.branch,
+        comments.pr,
+        &comments.said,
+    )
+    .await
+}
+
+async fn begin_comments_seen(
+    ctx: &AppContext,
+    looks: std::collections::BTreeMap<String, wt_store::CommentsSeen>,
+) -> Result<()> {
+    ctx.database
+        .call(move |store| Ok(store.begin_comments_seen(&looks)?))
+        .await
+}
+
 async fn persist_tips(
     ctx: &AppContext,
     tips: &std::collections::BTreeMap<String, String>,
@@ -2016,6 +2117,7 @@ fn metadata_facts_key(
                 "automationsPaused",
                 "guide",
                 "mergeArm",
+                "commentsSeen",
             ] {
                 if let Some(value) = record.get(field) {
                     relevant.insert(field.into(), value.clone());
@@ -2184,6 +2286,7 @@ fn holds_github_evidence(fires: &[wt_automations::AutomationFire]) -> bool {
                 | On::ReviewChangesRequested
                 | On::PrConflict
                 | On::PrMergeDropped
+                | On::PrCommented
                 | On::StatusVerificationDue
         )
     })
@@ -2657,6 +2760,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,

@@ -5,8 +5,8 @@ use wt_core::{WorkState, watch::WatchAction};
 
 use crate::types::{
     ActionAudience, AutomationEvalContext, AutomationFire, AutomationRow, BranchRange, CheckFire,
-    FrozenPr, GuideOwner, McpEvent, VerifiedNoteFire, WatchFire, status_is_gated, status_suffix,
-    status_trigger_state,
+    CommentsFire, FrozenPr, GuideOwner, McpEvent, VerifiedNoteFire, WatchFire, status_is_gated,
+    status_suffix, status_trigger_state,
 };
 
 pub const FLEET_SLUG: &str = "_fleet";
@@ -17,6 +17,8 @@ pub const ORGANIZE_RUN: &str = "builtin:organize";
 pub const PROVIDED_RUN: &str = "builtin:provided";
 /// The run that records a verification in the pull request's description.
 pub const VERIFIED_NOTE_RUN: &str = "builtin:pr-verified-note";
+/// The run that gives an agent what people wrote on its pull request.
+pub const PR_COMMENTS_RUN: &str = "builtin:pr-comments";
 /// GitHub's answer about a merge armed more recently than this may predate
 /// the arming, so it is not yet evidence that the merge was dropped. It is
 /// the age up to which the sources still call GitHub data fresh.
@@ -211,6 +213,10 @@ pub fn evaluate(
         fires.retain(|fire| fire.slug != FLEET_SLUG);
     }
     fires
+}
+
+pub fn comment_fire_key(rule: &str, id: &str) -> String {
+    format!("{rule}:comment:{id}")
 }
 
 /// One prompt to the manager per unfiled worktree, once it exists. The key
@@ -480,6 +486,7 @@ fn evaluate_watches(
                 stack_id: None,
                 close_issue: None,
                 verified_note: None,
+                comments: None,
                 routine: None,
                 delete_branch: None,
                 delete_branch_pr: None,
@@ -553,9 +560,10 @@ pub fn evaluate_breaker_resets(
                 | AutomationTrigger::Schedule
                 | AutomationTrigger::McpEvent
                 | AutomationTrigger::WatchMet
+                | AutomationTrigger::PrCommented
         ) {
-            // Branch movement, deploys and MCP events are each a distinct occurrence;
-            // no worktree condition clears them.
+            // Branch movement, deploys, MCP events and comments are each a
+            // distinct occurrence; no worktree condition clears them.
             continue;
         }
         let github_driven = matches!(
@@ -632,6 +640,14 @@ pub fn evaluate_breaker_resets(
 
 pub fn fire_identity(fire: &AutomationFire) -> String {
     let target = fire.stack_id.as_deref().unwrap_or(&fire.slug);
+    // Named for its first comment, as an event's fire is for its event.
+    if let Some(first) = fire
+        .comments
+        .as_ref()
+        .and_then(|comments| comments.said.first())
+    {
+        return format!("{}|{target}|{}", fire.rule.id, first.id);
+    }
     match (&fire.mcp_event, &fire.watch, &fire.check) {
         // Named for its first event: sharing `rule|slug` would let the
         // events that arrive while one fire runs be taken for that fire.
@@ -673,6 +689,7 @@ pub(crate) fn lacks_github_evidence(
         | AutomationTrigger::ReviewBotUnresolved
         | AutomationTrigger::ReviewChangesRequested
         | AutomationTrigger::PrMergeDropped
+        | AutomationTrigger::PrCommented
         | AutomationTrigger::StatusVerificationDue => !context.github_fresh,
         AutomationTrigger::PrConflict => conflict_unseen(row, context),
         _ => false,
@@ -747,6 +764,13 @@ fn evaluate_row(
                 return None;
             }
             let pr = fresh_open_pr(row, context)?;
+            // The agent has the review's own words from the other rule.
+            if row.changes_sent
+                && action_traits(rule, context)
+                    .is_some_and(|traits| traits.audience == ActionAudience::Session)
+            {
+                return None;
+            }
             if !pr.changes_requested {
                 return None;
             }
@@ -800,6 +824,33 @@ fn evaluate_row(
                 format!("{}:{}:{}", rule.id, slug, arm.armed_at_ms),
                 &merge_dropped_detail(arm, pr, row),
             ))
+        }
+        AutomationTrigger::PrCommented => {
+            let pr = fresh_open_pr(row, context)?;
+            let first = row.said.first()?;
+            let by: BTreeSet<&str> = row.said.iter().map(|said| said.by.as_str()).collect();
+            let mut fire = single(
+                rule,
+                row,
+                comment_fire_key(&rule.id, &first.id),
+                &format!(
+                    "comments on #{} by {}",
+                    pr.number,
+                    by.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            );
+            fire.fire_keys = row
+                .said
+                .iter()
+                .map(|said| comment_fire_key(&rule.id, &said.id))
+                .collect();
+            fire.comments = Some(CommentsFire {
+                pr: pr.number,
+                branch: row.branch.clone(),
+                pr_id: pr.id.clone()?,
+                said: row.said.clone(),
+            });
+            Some(fire)
         }
         AutomationTrigger::WtMerged => evaluate_merged(rule, row, context),
         AutomationTrigger::StatusWorking
@@ -1074,6 +1125,7 @@ fn evaluate_merged(
             stack_id: None,
             close_issue: Some(issue),
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,
@@ -1099,6 +1151,7 @@ fn evaluate_merged(
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: Some(row.branch.clone()),
             delete_branch_pr: row.pr.as_ref().map(|pr| pr.number),
@@ -1121,6 +1174,7 @@ fn evaluate_merged(
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,
@@ -1274,6 +1328,7 @@ fn evaluate_stack(
             stack_id: Some(stack_id.clone()),
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,
@@ -1315,6 +1370,7 @@ fn evaluate_routine(
         stack_id: None,
         close_issue: None,
         verified_note: None,
+        comments: None,
         routine: Some(due.clone()),
         delete_branch: None,
         delete_branch_pr: None,
@@ -1351,6 +1407,7 @@ fn evaluate_branch(
         stack_id: None,
         close_issue: None,
         verified_note: None,
+        comments: None,
         routine: None,
         delete_branch: None,
         delete_branch_pr: None,
@@ -1396,6 +1453,7 @@ fn evaluate_stage(rule: &AutomationDef, context: &AutomationEvalContext) -> Opti
         stack_id: None,
         close_issue: None,
         verified_note: None,
+        comments: None,
         routine: None,
         delete_branch: None,
         delete_branch_pr: None,
@@ -1483,6 +1541,7 @@ fn evaluate_mcp(
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,
@@ -1758,6 +1817,7 @@ fn single(rule: &AutomationDef, row: &AutomationRow, key: String, detail: &str) 
         stack_id: None,
         close_issue: None,
         verified_note: None,
+        comments: None,
         routine: None,
         delete_branch: None,
         delete_branch_pr: None,
@@ -2222,6 +2282,7 @@ mod tests {
             branch: "feature-1".into(),
             pr: Some(crate::types::AutomationPr {
                 number: 42,
+                id: Some("PR_42".into()),
                 state: "OPEN".into(),
                 base: "main".into(),
                 head_sha: Some("abc12345".into()),
@@ -2235,6 +2296,60 @@ mod tests {
                 merged_at_ms: None,
             }),
             ..AutomationRow::default()
+        }
+    }
+
+    #[test]
+    fn comments_are_one_fire_with_a_key_each_and_the_agent_hears_of_a_review_once() {
+        let said = |id: &str, by: &str| crate::types::Said {
+            id: id.into(),
+            by: by.into(),
+            at: "2027-01-01T00:00:00Z".into(),
+        };
+        let changes = AutomationTrigger::ReviewChangesRequested;
+        let rules = [
+            rule("address", changes, "prompt"),
+            rule("ping", changes, "builtin:notify"),
+            rule("people", AutomationTrigger::PrCommented, PR_COMMENTS_RUN),
+        ];
+        let mut fresh = AutomationEvalContext {
+            github_fresh: true,
+            reviewers_enabled: true,
+            ..AutomationEvalContext::default()
+        };
+        fresh.actions.insert(
+            "prompt".into(),
+            crate::types::ActionTraits {
+                shell: false,
+                external: false,
+                audience: ActionAudience::Session,
+                retry_on_failure: false,
+            },
+        );
+        let fires = |row: &AutomationRow, context: &AutomationEvalContext| {
+            evaluate(&rules, std::slice::from_ref(row), context)
+                .into_iter()
+                .map(|fire| fire.rule.id)
+                .collect::<Vec<_>>()
+        };
+        let mut row = row();
+        row.pr.as_mut().unwrap().is_draft = true;
+        row.said = vec![said("IC_1", "bob"), said("PRR_2", "alice")];
+        let fire = evaluate(&rules[2..], std::slice::from_ref(&row), &fresh).remove(0);
+        assert_eq!(fire.detail, "comments on #42 by alice, bob");
+        assert_eq!(
+            fire.fire_keys,
+            ["people:comment:IC_1", "people:comment:PRR_2"]
+        );
+        // A change request nobody sent the agent is still the other rule's.
+        assert_eq!(fires(&row, &fresh), ["address", "ping", "people"]);
+        row.changes_sent = true;
+        assert_eq!(fires(&row, &fresh), ["ping", "people"]);
+        // Nothing without a fresh read, and nothing once it merged or closed.
+        assert!(fires(&row, &AutomationEvalContext::default()).is_empty());
+        for state in ["MERGED", "CLOSED"] {
+            row.pr.as_mut().unwrap().state = state.into();
+            assert!(fires(&row, &fresh).is_empty(), "{state}");
         }
     }
 

@@ -482,9 +482,9 @@ pub(super) fn scoped_event(event: &str) -> bool {
     matches!(event, "check_run" | "check_suite" | "status")
 }
 
-/// The most branches a scoped read asks about. The reader batches eight
-/// branches to a request, so this is one request's worth.
-const SCOPED_BRANCH_LIMIT: usize = 8;
+/// The most branches a scoped read asks about. The reader batches this
+/// many to a request (`wt_github::CHUNK_SIZE`).
+const SCOPED_BRANCH_LIMIT: usize = 7;
 
 /// What one read asks GitHub about.
 #[derive(Clone, Debug, PartialEq, Eq)]

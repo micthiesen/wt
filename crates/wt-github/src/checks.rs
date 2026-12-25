@@ -8,7 +8,7 @@ use crate::types::PrChecks;
 /// Branches one batched query asks about. GitHub charges a GraphQL point per
 /// hundred connections read, counting one per parent node, so a connection
 /// inside a list multiplies the cost. This many branches round to one point.
-pub const CHUNK_SIZE: usize = 8;
+pub const CHUNK_SIZE: usize = 7;
 const CHECK_FAIL_CONCLUSIONS: &[&str] = &[
     "FAILURE",
     "CANCELLED",
@@ -482,7 +482,7 @@ mod tests {
                 .iter()
                 .map(Vec::len)
                 .collect::<Vec<_>>(),
-            [8, 8, 1]
+            [7, 7, 3]
         );
         let raw = vec![
             json!({"__typename":"CheckRun","name":"old-only","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-01-01T00:00:00Z","checkSuite":{"workflowRun":{"databaseId":4,"workflow":{"databaseId":2}}}}),

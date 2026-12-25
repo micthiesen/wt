@@ -960,6 +960,7 @@ mod tests {
                 review_bot_summary_markers: vec![],
                 review_bot_pending_marker: None,
                 review_bot_gate: false,
+                bot_logins: Vec::new(),
                 repo_has_ci: false,
             },
         )
@@ -1169,6 +1170,7 @@ mod tests {
                 review_bot_summary_markers: vec![],
                 review_bot_pending_marker: None,
                 review_bot_gate: false,
+                bot_logins: Vec::new(),
                 repo_has_ci: false,
             },
         )

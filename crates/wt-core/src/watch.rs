@@ -150,6 +150,9 @@ pub enum Condition {
         number: u64,
         goal: PrGoal,
     },
+    /// A person commented on the open pull request of the watch's own
+    /// worktree after the watch was set.
+    Commented,
     /// Another worktree.
     Worktree {
         slug: String,
@@ -183,6 +186,7 @@ impl fmt::Display for Condition {
             Self::At { at_ms } => write!(f, "at:{at_ms}"),
             Self::Own(state) => f.write_str(state.as_str()),
             Self::Pr { number, goal } => write!(f, "pr:{number}:{}", goal.as_str()),
+            Self::Commented => f.write_str("commented"),
             // The prefix keeps a worktree named like a word of the grammar
             // (`release`, `pr`, `wt`) apart from that word.
             Self::Worktree { slug, state } => write!(f, "wt:{slug}:{}", state.as_str()),
@@ -238,6 +242,7 @@ impl Condition {
                 PrGoal::Reached(VerifyStage::Production) => format!("#{number} in production"),
                 PrGoal::Closed => format!("#{number} closed"),
             },
+            Self::Commented => "a person's comment on the PR".into(),
             Self::Worktree { slug, state } => format!("{slug} {}", state.phrase()),
             Self::Gone { slug } => format!("{slug} removed"),
             Self::Release(stage) => format!("next {} release", stage.as_str()),
@@ -397,6 +402,7 @@ impl WatchCondition {
             Condition::Own(RowState::Closed) => "PR closed".into(),
             Condition::Own(state) => state.as_str().into(),
             Condition::Pr { number, goal } => format!("#{number} {}", goal.as_str()),
+            Condition::Commented => "PR comment".into(),
             Condition::Worktree { slug, state } => format!("{slug} {}", state.as_str()),
             Condition::Gone { slug } => format!("{slug} removed"),
             Condition::Release(stage) => format!("{} release", stage_of(*stage)),
@@ -730,8 +736,9 @@ pub struct GrammarError {
 const GRAMMAR: &str = "A condition is one of:
   17:00 | 5pm | 5:30pm | 3h | 90m | 2d | \"tomorrow 09:00\" | 2030-01-15T09:00    a local time
   merged | staging | production | ready | green | verified | closed    this worktree
-  settled | reviewed | evicted    its open PR: checks finished (passed or failed),
-      the review bot finished the current head, the armed merge was dropped
+  settled | reviewed | evicted | commented    its open PR: checks finished (passed
+      or failed), the review bot finished the current head, the armed merge was
+      dropped, a person commented after this was set
   pr:3806 | pr:3806:merged|staging|production|closed    a pull request
   wt:<slug>:merged|staging|production|ready|green|verified|closed|settled|reviewed|evicted|gone
       another worktree
@@ -1127,6 +1134,9 @@ fn parse_untimed(text: &str, spelling: Spelling) -> Result<Condition, String> {
     }
     let states =
         "merged, staging, production, ready, green, verified, closed, settled, reviewed or evicted";
+    if text == "commented" {
+        return Ok(Condition::Commented);
+    }
     // `wt:` before `<slug>:<state>` names a worktree whatever its slug.
     // Before a state alone it is a worktree named `wt`.
     let explicit = text.strip_prefix("wt:").filter(|rest| rest.contains(':'));
@@ -1142,6 +1152,9 @@ fn parse_untimed(text: &str, spelling: Spelling) -> Result<Condition, String> {
         return Err(format!("`{slug}` is not a worktree"));
     }
     let cond = match state {
+        "commented" => {
+            return Err("`commented` is only about this worktree's own pull request".into());
+        }
         "gone" => Condition::Gone {
             slug: slug.to_owned(),
         },
@@ -1408,6 +1421,9 @@ pub struct RowFacts {
     pub settled: Option<bool>,
     pub reviewed: Option<bool>,
     pub evicted: Option<bool>,
+    /// When a person last commented on the open pull request, in Unix
+    /// milliseconds: `Some(None)` is no comment.
+    pub commented: Option<Option<i64>>,
 }
 
 impl RowFacts {
@@ -1639,6 +1655,7 @@ pub fn needs<'a>(watches: impl IntoIterator<Item = &'a Watch>) -> Needs {
                 }
                 Condition::At { .. }
                 | Condition::Own(_)
+                | Condition::Commented
                 | Condition::Worktree { .. }
                 | Condition::Gone { .. }
                 | Condition::Unknown(_) => {}
@@ -1895,6 +1912,20 @@ fn observe(
             Some(row) => Truth::known(row.get(state), || {
                 format!("not known whether this worktree is {}", state.as_str())
             }),
+        },
+        Condition::Commented => match facts.rows.get(&watch.slug) {
+            None => no_data(&"this worktree"),
+            Some(row) if !row.exists || !watch.owned_by(row.incarnation.as_deref()) => {
+                Truth::Unknown("its worktree is gone".into())
+            }
+            Some(row) => match row.commented {
+                None => Truth::Unknown("the comments on its pull request are not known".into()),
+                Some(at) => {
+                    // Said is said, though the comment is deleted later.
+                    next.latched |= at.is_some_and(|at| at >= watch.created_at_ms);
+                    Truth::of(next.latched)
+                }
+            },
         },
         Condition::Worktree { slug, state } => match facts.rows.get(&slug) {
             None => no_data(&slug),

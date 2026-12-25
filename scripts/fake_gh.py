@@ -12,6 +12,8 @@ origin, and a merge really happens there, so Git agrees with what it says.
     fake_gh.py ctl open <branch> [key=value...]    # a pull request
     fake_gh.py ctl pr <number|branch> key=value... # checks=fail mergeable=UNKNOWN
     fake_gh.py ctl merge|close|enqueue|eject <number|branch>
+    fake_gh.py ctl comment <number|branch> <login> <text> [key=value...]
+        # by=Bot as=NONE path=src/a.rs kind=review state=CHANGES_REQUESTED resolved=yes; login `me` is wt's own
     fake_gh.py ctl queue on|off                    # does main have a merge queue
     fake_gh.py ctl mode ok|down|rate-limited|stale|partial
     fake_gh.py ctl slow <seconds>
@@ -110,6 +112,17 @@ class Hub:
     def close(self, which) -> None:
         self.set(which, state="CLOSED", closed=now(), queued=None, auto=None)
 
+    def comment(self, which, login: str, text: str, **fields) -> None:
+        with self as data:
+            pr = find(data, which)
+            said = pr.setdefault("said", [])
+            one = {"by": "User", "as": "MEMBER", "kind": "comment", "state": "COMMENTED", "path": "",
+                   "resolved": "no", "at": now(), **fields}
+            if one["path"]:
+                one["kind"] = "review"
+            said.append({**one, "login": login, "text": text, "pr": pr["number"],
+                         "id": f"RM_{pr['number']}_{len(said)}"})
+
     def merge(self, which) -> None:
         with self as data:
             self.land(find(data, which))
@@ -176,11 +189,38 @@ def node(hub: Hub, pr: dict) -> dict:
                 {"__typename": "CheckRun", "name": "test", "status": status, "conclusion": conclusion,
                  "startedAt": pr["created"], "checkSuite": None} for status, conclusion in runs]}} or None}}]},
         "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, **nothing},
-        "comments": nothing, "reviews": nothing,
+        "comments": nothing, "reviews": nothing, "said": remarks(pr, "comment"), "gave": remarks(pr, "review"),
         "timelineItems": {"nodes": [{"reason": pr["ejected"]["reason"], "createdAt": pr["ejected"]["at"],
                                      "beforeCommit": {"oid": pr["ejected"]["oid"]}}] if pr["ejected"] else []},
         "mergeQueueEntry": pr["queued"] and {"id": f"MQ_{pr['number']}"},
     }
+
+
+def remark(said: dict) -> dict:
+    """One comment or review, as the batched read and the read of texts ask."""
+    author = {"login": said["login"], "__typename": said["by"]}
+    whole = {"id": said["id"], "url": f"{URL}/pull/{said['pr']}#{said['id']}", "author": author,
+             "createdAt": said["at"], "submittedAt": said["at"], "state": said["state"],
+             "authorAssociation": said["as"], "viewerDidAuthor": said["login"] == "me",
+             "body": "" if said["path"] else said["text"]}
+    if said["kind"] == "review":
+        inline = {"id": f"{said['id']}_line", "body": said["text"], "url": whole["url"] + "_line",
+                  "path": said["path"], "line": 3, "originalLine": 3, "replyTo": None}
+        whole["comments"] = {"nodes": [inline] if said["path"] else []}
+    return whole
+
+
+def remarks(pr: dict, kind: str) -> dict:
+    return {"nodes": [remark(said) for said in pr.get("said", []) if said["kind"] == kind]}
+
+
+def texts(data: dict, given: dict) -> dict:
+    pr = find(data, given["pr"])
+    said = {one["id"]: one for one in pr.get("said", [])}
+    threads = [{"isResolved": one["resolved"] == "yes", "comments": {"nodes": [{"id": f"{one['id']}_line"}]}}
+               for one in said.values() if one["path"]]
+    found = {name: said.get(one) and remark(said[one]) for name, one in given.items() if name != "pr"}
+    return {"data": {"pr": {"state": pr["state"], "reviewThreads": {"nodes": threads}}, **found}}
 
 
 def readiness(pr: dict) -> str:
@@ -213,6 +253,8 @@ def graphql(hub: Hub, data: dict, query: str, given: dict) -> dict:
         return {"data": {"repository": {"mergeQueue": data["queue"] and {"id": "MQ"} or None}}}
     if "nodes(ids:$ids)" in query:
         return {"data": {"nodes": [node(hub, find(data, one)) for one in given["ids"]]}}
+    if re.search(r"r0: ?node\(id: ?\$r0\)", query):
+        return texts(data, given)
     if "node(id:$" in query:
         pr = find(data, given.get("id") or given["prId"])
         merges = {"rebaseMergeAllowed": True, "squashMergeAllowed": True, "mergeCommitAllowed": True}
@@ -323,6 +365,9 @@ def control(hub: Hub, argv: list[str]) -> None:
         print(hub.open(rest_of[0], **fields) if verb == "open" else hub.set(rest_of[0], **fields) or "ok")
     elif verb in ("merge", "close", "enqueue", "eject"):
         getattr(hub, verb)(rest_of[0])
+    elif verb == "comment":
+        which, login, text, *pairs = rest_of
+        hub.comment(which, login, text, **dict(pair.split("=", 1) for pair in pairs))
     elif verb == "queue":
         hub.configure(queue=rest_of[0] == "on")
     elif verb == "mode":

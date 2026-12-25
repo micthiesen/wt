@@ -669,6 +669,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,

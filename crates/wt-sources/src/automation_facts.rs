@@ -34,6 +34,9 @@ pub struct PreparedAutomationFacts {
     pub activity: wt_app_core::automation_engine::RuntimeActivity,
     /// Successful live tips to persist only after a branch-advanced action starts.
     pub initial_branch_tips: BTreeMap<String, String>,
+    /// Pull requests first seen, by slug: what was said on them by now is
+    /// not news.
+    pub comments_seen: BTreeMap<String, wt_store::CommentsSeen>,
     pub state_ready: bool,
     /// The global pause holds everything (`PauseSnapshot::global`).
     pub globally_paused: bool,
@@ -260,6 +263,11 @@ pub async fn prepare(
     let mut rows = Vec::with_capacity(records.len());
     let mut watch_rows = BTreeMap::new();
     let head_askers = wt_core::watch::head_askers(&wt_store::stored_watches(state));
+    let tells_comments = input
+        .rules
+        .iter()
+        .any(|rule| rule.on == wt_config::AutomationTrigger::PrCommented);
+    let mut comments_seen = BTreeMap::new();
     let mut quiescence = BTreeMap::new();
     let global_pause = wt_store::stored_global_pause(state);
     let mut paused_slugs = BTreeSet::new();
@@ -322,8 +330,20 @@ pub async fn prepare(
                 || landed
                 || (pr.head_ref_oid.is_some() && pr.head_ref_oid == record.head_sha)
         });
+        let comments =
+            if tells_comments && github_fresh && github_covered_branches.contains(&branch) {
+                let seen = wt_store::stored_comments_seen(state, &slug);
+                let mut comments = new_comments(&branch, seen, known_pr);
+                if let Some(look) = comments.look.take() {
+                    comments_seen.insert(slug.clone(), look);
+                }
+                comments
+            } else {
+                NewComments::default()
+            };
         let pr = known_pr.map(|pr| AutomationPr {
             number: pr.number,
+            id: pr.id.clone(),
             state: pr.state.clone(),
             base: pr.base_ref_name.clone(),
             head_sha: pr.head_ref_oid.clone(),
@@ -423,6 +443,8 @@ pub async fn prepare(
             clean_candidate,
             merge_arm: serde_json::from_value(stored["mergeArm"].clone()).ok(),
             pr,
+            said: comments.said,
+            changes_sent: comments.changes_sent,
             conflict,
             work,
             github_issue,
@@ -611,6 +633,7 @@ pub async fn prepare(
             busy_sessions,
         },
         initial_branch_tips,
+        comments_seen,
         state_ready: input.lanes_ready,
         globally_paused,
         pause_active,
@@ -697,6 +720,65 @@ pub(crate) async fn read_before_push(
     .await
 }
 
+#[derive(Default)]
+struct NewComments {
+    said: Vec<wt_automations::Said>,
+    /// See `AutomationRow::changes_sent`.
+    changes_sent: bool,
+    /// The record to write: this look is the first at the pull request.
+    look: Option<wt_store::CommentsSeen>,
+}
+
+/// What was said on the pull request of `branch` since `seen`. What is there
+/// at the first look is old, unless wt knew the branch before the pull
+/// request was opened.
+fn new_comments(
+    branch: &str,
+    seen: Option<wt_store::CommentsSeen>,
+    pr: Option<&wt_github::PullRequest>,
+) -> NewComments {
+    let seen = seen.filter(|seen| seen.branch == branch);
+    let look = |pr, from: String| wt_store::CommentsSeen {
+        branch: branch.to_owned(),
+        pr,
+        after: from.clone(),
+        from,
+    };
+    let Some(pr) = pr else {
+        return NewComments {
+            look: seen.is_none().then(|| look(0, String::new())),
+            ..NewComments::default()
+        };
+    };
+    // Data from a build that did not read them says nothing.
+    let Some(remarks) = &pr.remarks else {
+        return NewComments::default();
+    };
+    let (seen, first) = match seen {
+        Some(seen) if seen.pr == pr.number => (seen, false),
+        Some(seen) if seen.pr < pr.number => (look(pr.number, String::new()), true),
+        _ => {
+            let latest = remarks.last().map(|remark| remark.at.clone());
+            (look(pr.number, latest.unwrap_or_default()), true)
+        }
+    };
+    NewComments {
+        said: remarks
+            .iter()
+            .filter(|remark| remark.at > seen.after)
+            .map(|remark| wt_automations::Said {
+                id: remark.id.clone(),
+                by: remark.author.clone(),
+                at: remark.at.clone(),
+            })
+            .collect(),
+        changes_sent: remarks
+            .iter()
+            .any(|remark| remark.changes_requested && remark.at > seen.from),
+        look: first.then_some(seen),
+    }
+}
+
 /// One live worktree as watches see it, from the same landing the
 /// automations use. "Yes" needs proof; "no" needs both the local evidence
 /// and a fresh GitHub read of the branch, and is otherwise unknown.
@@ -766,6 +848,18 @@ pub(crate) fn watch_row(input: WatchRowInput<'_>) -> wt_core::watch::RowFacts {
                 })
         }),
         evicted: input.pr_read.then_some(evicted).flatten(),
+        commented: input
+            .pr_read
+            .then(|| match open.map(|pr| pr.remarks.as_deref()) {
+                Some(None) => None,
+                Some(Some(remarks)) => Some(
+                    remarks
+                        .last()
+                        .and_then(|remark| wt_core::parse_iso_millis(&remark.at)),
+                ),
+                None => Some(None),
+            })
+            .flatten(),
     }
 }
 
@@ -1208,6 +1302,105 @@ mod tests {
         Persistence, RefreshPolicy, SourceSnapshot, SourceSpec, TaskScope, leaf_channel,
     };
 
+    fn pr_with(number: u64, remarks: serde_json::Value) -> wt_github::PullRequest {
+        serde_json::from_value(serde_json::json!({
+            "number": number, "url": "u", "headRefName": "feature/one", "headRefOid": "a",
+            "baseRefName": "main", "title": "A PR", "isDraft": false, "state": "OPEN",
+            "checks": "pass", "failedChecks": [], "review": "pending", "reviewRequests": 0,
+            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "remarks": remarks,
+            "requestedReviewers": [], "comments": [], "unresolvedThreads": 0,
+            "unresolvedThreadsTotal": 0,
+        }))
+        .unwrap()
+    }
+
+    /// `new_comments` as one pass after another sees it, with the record it
+    /// writes on a first look kept, and moved on as a delivery does.
+    #[test]
+    fn only_what_is_said_after_the_first_look_is_new_however_late_it_is_seen() {
+        let remark =
+            |id: &str, at: &str| serde_json::json!({"id": id, "author": "alice", "at": at});
+        let old = remark("old", "2027-01-01T00:00:00Z");
+        let later = remark("later", "2027-01-03T00:00:00Z");
+        let look = |seen: &mut Option<wt_store::CommentsSeen>,
+                    pr: Option<&wt_github::PullRequest>| {
+            let NewComments { said, look, .. } = new_comments("feature/one", seen.clone(), pr);
+            if look.is_some() {
+                *seen = look;
+            }
+            said.into_iter().map(|said| said.id).collect::<Vec<_>>()
+        };
+        let none: [&str; 0] = [];
+
+        // First sight of a pull request that has been talked about.
+        let mut seen = None;
+        let first = pr_with(7, serde_json::json!([old]));
+        assert_eq!(look(&mut seen, Some(&first)), none);
+        assert_eq!(look(&mut seen, Some(&first)), none);
+        // Said while nothing ran: new to whichever pass sees it, until told.
+        let both = pr_with(7, serde_json::json!([old, later]));
+        assert_eq!(look(&mut seen, Some(&both)), ["later"]);
+        assert_eq!(look(&mut seen, Some(&both)), ["later"]);
+        seen.as_mut().unwrap().after = "2027-01-03T00:00:00Z".into();
+        assert_eq!(look(&mut seen, Some(&both)), none);
+
+        // Data that says nothing of comments is not a first look.
+        let mut seen = None;
+        assert_eq!(
+            look(&mut seen, Some(&pr_with(7, serde_json::Value::Null))),
+            none
+        );
+        assert_eq!(seen, None);
+
+        // A branch wt knew before its pull request: everything on it is new,
+        // and likewise on the next pull request of the branch.
+        assert_eq!(look(&mut seen, None), none);
+        assert_eq!(look(&mut seen, Some(&first)), ["old"]);
+        assert_eq!(look(&mut seen, Some(&first)), ["old"]);
+        assert_eq!(
+            look(&mut seen, Some(&pr_with(8, serde_json::json!([later])))),
+            ["later"]
+        );
+        // Back to an older one: what is there was there before.
+        assert_eq!(look(&mut seen, Some(&both)), none);
+        // The worktree was on another branch, with an older pull request.
+        let mut seen = Some(wt_store::CommentsSeen {
+            branch: "feature/two".into(),
+            pr: 3,
+            ..Default::default()
+        });
+        assert_eq!(look(&mut seen, Some(&both)), none);
+        // No comments yet at the first look.
+        let mut seen = None;
+        assert_eq!(
+            look(&mut seen, Some(&pr_with(7, serde_json::json!([])))),
+            none
+        );
+        assert_eq!(look(&mut seen, Some(&first)), ["old"]);
+    }
+
+    /// Before the comment is sent and long after, through every push; but one
+    /// that was old at the first look was never sent.
+    #[test]
+    fn a_change_request_counts_as_sent_only_if_it_came_after_the_first_look() {
+        let asked = serde_json::json!([{
+            "id": "PRR", "author": "alice", "at": "2027-01-02T00:00:00Z", "changesRequested": true,
+        }]);
+        let pr = pr_with(7, asked);
+        let first = new_comments("feature/one", None, Some(&pr));
+        assert!(!first.changes_sent);
+        let mut seen = wt_store::CommentsSeen {
+            branch: "feature/one".into(),
+            pr: 7,
+            from: "2027-01-01T00:00:00Z".into(),
+            after: "2027-01-01T00:00:00Z".into(),
+        };
+        assert!(new_comments("feature/one", Some(seen.clone()), Some(&pr)).changes_sent);
+        seen.after = "2027-01-02T00:00:00Z".into();
+        let told = new_comments("feature/one", Some(seen), Some(&pr));
+        assert!(told.changes_sent && told.said.is_empty());
+    }
+
     /// In a real clone: a read holding the head a push replaced, by new
     /// commits or by a rewritten branch, is from before that push.
     #[tokio::test]
@@ -1405,6 +1598,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: Some("feature".into()),
             delete_branch_pr: Some(2451),
@@ -1567,6 +1761,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,
@@ -1606,6 +1801,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,

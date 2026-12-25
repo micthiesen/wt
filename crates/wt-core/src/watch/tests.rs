@@ -1241,6 +1241,29 @@ fn a_pull_requests_progress_reads_as_states_of_its_worktree() {
     assert!(!watch.is_met());
 }
 
+#[test]
+fn commented_waits_for_a_comment_made_after_it_was_set() {
+    assert_eq!(cond("commented").cond, Condition::Commented);
+    assert_eq!(cond("commented").to_arg(0), "commented");
+    assert_eq!(
+        cond("commented").describe(UTC),
+        "a person's comment on the PR"
+    );
+    assert!(problem("wt:two:commented").contains("only about this worktree"));
+
+    let mut watch = watch(&["commented"]);
+    let mut judge = |commented| {
+        let facts = own_row(|row| row.commented = commented);
+        pass(&mut watch, &facts, NOON).truths.remove(0)
+    };
+    assert!(matches!(judge(None), Truth::Unknown(_)));
+    assert_eq!(judge(Some(None)), Truth::NotYet);
+    assert_eq!(judge(Some(Some(NOON - 1))), Truth::NotYet);
+    assert_eq!(judge(Some(Some(NOON + 1))), Truth::Holds);
+    // Deleted since: it was said all the same.
+    assert_eq!(judge(Some(None)), Truth::Holds);
+}
+
 /// A worktree merged and removed before anything judged the watch: its
 /// removal record answers for it, and a stage follows its landing commit.
 #[test]

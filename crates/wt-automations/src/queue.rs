@@ -111,6 +111,11 @@ pub fn cancellable_fires(input: CancellableFiresInput<'_>) -> Vec<AutomationFire
         if crate::is_due_wake(&fire) {
             continue;
         }
+        // What somebody said to the agent waits for it across a pause: once
+        // its key were cancelled the agent would never read it.
+        if fire.comments.is_some() {
+            continue;
+        }
         // A due run waits in its routine's record.
         if fire.routine.is_some() {
             continue;
@@ -354,6 +359,7 @@ mod tests {
             stack_id: None,
             close_issue: None,
             verified_note: None,
+            comments: None,
             routine: None,
             delete_branch: None,
             delete_branch_pr: None,

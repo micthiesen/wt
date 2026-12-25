@@ -1495,6 +1495,7 @@ fn parse_automations(
         "builtin:close-issue",
         "builtin:delete-branch",
         "builtin:pr-verified-note",
+        "builtin:pr-comments",
     ];
     let mut result: Vec<AutomationDef> = Vec::new();
     let mut skipped = Vec::new();
@@ -1650,21 +1651,30 @@ fn parse_automations(
                 continue;
             }
         }
-        // The trigger exists for this run, and is new with it: a rule on
-        // it is one an older wt skips instead of refusing its whole config.
-        if (input.run == "builtin:pr-verified-note")
-            != (on == AutomationTrigger::StatusVerificationRecorded)
+        // Each of these triggers exists for its run, and is new with it: a rule
+        // on it is one an older wt skips instead of refusing its whole config.
+        let pairs = [
+            (
+                "builtin:pr-verified-note",
+                AutomationTrigger::StatusVerificationRecorded,
+            ),
+            ("builtin:pr-comments", AutomationTrigger::PrCommented),
+        ];
+        if let Some((run, trigger)) = pairs
+            .into_iter()
+            .find(|(run, trigger)| input.run == *run || on == *trigger)
         {
-            errors.push(format!(
-                "{tag}: run \"builtin:pr-verified-note\" and on = \"status.verification_recorded\" go together"
-            ));
-            continue;
-        }
-        if input.run == "builtin:pr-verified-note" && result.iter().any(|a| a.run == input.run) {
-            errors.push(format!(
-                "{tag}: only one builtin:pr-verified-note rule is allowed"
-            ));
-            continue;
+            if input.run != run || on != trigger {
+                errors.push(format!(
+                    "{tag}: run \"{run}\" and on = \"{}\" go together",
+                    trigger_name(trigger)
+                ));
+                continue;
+            }
+            if result.iter().any(|a| a.run == run) {
+                errors.push(format!("{tag}: only one {run} rule is allowed"));
+                continue;
+            }
         }
         if input
             .cooldown_minutes
@@ -2130,7 +2140,7 @@ fn parse_mcp_filter(
     })
 }
 
-const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, wt.merged, wt.created, stack.parent_merged, status.working, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, status.verification_recorded, branch.advanced, stage.deployed, mcp.event, schedule";
+const KNOWN_TRIGGERS: &str = "pr.checks.failed, review_bot.unresolved, review.changes_requested, pr.conflict, pr.merge_dropped, pr.commented, wt.merged, wt.created, stack.parent_merged, status.working, status.needs_human, status.needs_testing, status.ready, status.verified, status.verification_due, status.verification_overdue, status.verification_recorded, branch.advanced, stage.deployed, mcp.event, schedule";
 
 /// The implicit watch rule's trigger. `parse_trigger` does not know it, so
 /// no `[[automations]]` rule can carry it.
@@ -2179,6 +2189,7 @@ fn parse_trigger(value: &str) -> Option<AutomationTrigger> {
         "review.changes_requested" => AutomationTrigger::ReviewChangesRequested,
         "pr.conflict" => AutomationTrigger::PrConflict,
         "pr.merge_dropped" => AutomationTrigger::PrMergeDropped,
+        "pr.commented" => AutomationTrigger::PrCommented,
         "wt.merged" => AutomationTrigger::WtMerged,
         "wt.created" => AutomationTrigger::WtCreated,
         "stack.parent_merged" => AutomationTrigger::StackParentMerged,
@@ -2204,6 +2215,7 @@ fn trigger_name(value: AutomationTrigger) -> &'static str {
         AutomationTrigger::ReviewChangesRequested => "review.changes_requested",
         AutomationTrigger::PrConflict => "pr.conflict",
         AutomationTrigger::PrMergeDropped => "pr.merge_dropped",
+        AutomationTrigger::PrCommented => "pr.commented",
         AutomationTrigger::WtMerged => "wt.merged",
         AutomationTrigger::WtCreated => "wt.created",
         AutomationTrigger::StackParentMerged => "stack.parent_merged",
@@ -2251,6 +2263,7 @@ fn default_settle(on: AutomationTrigger, environments: &EnvironmentsConfig) -> f
         | AutomationTrigger::Schedule
         | AutomationTrigger::WatchMet => 0.0,
         AutomationTrigger::StatusVerificationDue => verification_due_settle_seconds(environments),
+        AutomationTrigger::PrCommented => 60.0,
         AutomationTrigger::WtMerged
         | AutomationTrigger::StackParentMerged
         | AutomationTrigger::BranchAdvanced
@@ -2744,6 +2757,8 @@ struct RawAutomation {
     /// - `builtin:delete-branch`: delete the branch on origin; `wt.merged` only.
     /// - `builtin:pr-verified-note`: write the evidence of a check into the pull
     ///   request; `status.verification_recorded` only.
+    /// - `builtin:pr-comments`: give the worktree's agent what people wrote on
+    ///   its pull request, as their words and not yours; `pr.commented` only.
     run: String,
     /// While the worktree is in use, `queue` (default) holds the run and `skip`
     /// drops it.
@@ -2757,7 +2772,8 @@ struct RawAutomation {
     /// How long the condition must hold, with the worktree unedited, before the
     /// run: also your time to cancel it. Default: 0 for `wt.created`,
     /// `mcp.event` and `status.*`; 10 for merges, `branch.advanced` and
-    /// `stage.deployed`; 120 for the rest. `status.verification_due` waits 600
+    /// `stage.deployed`; 60 for `pr.commented`, counted from the latest
+    /// comment; 120 for the rest. `status.verification_due` waits 600
     /// because deploys lag merges, or 30 when both stages have a probe.
     settle_seconds: Option<f64>,
     /// `branch.advanced` only, required there: the branch to watch, `base` or

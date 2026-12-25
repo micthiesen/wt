@@ -66,7 +66,9 @@ wt wait --any merged evicted closed --timeout 30m   # armed: until it lands or i
   minutes in the session.
 - Hand the wait to `wt wake <condition> -m "babysit: next pass"` and end the
   turn only when what remains is genuinely long: a queue or CI backed up for
-  hours, a bot out of budget until a known time, a human reviewer. A wake
+  hours, a bot out of budget until a known time, a human reviewer
+  (`wt wake commented`; where it says comments already come to the session
+  as prompts, only end the turn). A wake
   delivered after the merge is owed, so it is the fallback, not the pass.
 
 ```bash
