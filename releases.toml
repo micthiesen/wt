@@ -6,6 +6,17 @@
 # have none), written for the person using wt, in plain words.
 
 [[release]]
+version = "0.2.93"
+date = "2026-12-25"
+title = "Answer agents from the board, set work aside, and hear PR comments"
+highlights = [
+  "Digits answer the agent prompt shown on the board; Space finds the next one",
+  "Agent sessions already running need a restart before the board can answer them",
+  "w sets a worktree aside: 1-9 days, t two weeks, m a month, w again for no day",
+  'PR comments can wake the agent; off until you add an on = "pr.commented" rule',
+]
+
+[[release]]
 version = "0.2.92"
 date = "2026-12-24"
 title = "Worktrees that will conflict, and sturdier routines and phone page"
