@@ -165,7 +165,10 @@ pub fn lane_for(action: &wt_board::UiAction) -> Result<Lane> {
         | A::FreshSession { selection }
         | A::BackSession { selection }
         | A::SetFullPermissions { selection, .. } => Lane::SessionControl(host, selection.key),
-        A::SetSessionHarness { key, .. } => Lane::SessionControl(host, key),
+        A::SetSessionHarness { key, .. } | A::AnswerPrompt { key, .. } => {
+            Lane::SessionControl(host, key)
+        }
+        A::AnswerAsk { key, .. } => Lane::SessionControl(host, Some(key)),
         A::RunAction { surface, .. } => Lane::Action(
             host,
             match surface {

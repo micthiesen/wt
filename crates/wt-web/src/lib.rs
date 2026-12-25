@@ -17,7 +17,7 @@
 //! It adds no way of its own to read or steer a session. Text comes from
 //! `wt_harness::claude_conversation`, the session's state from the board, and
 //! messages leave by `wt_ops::action_dispatch::send_to_manager`. A question
-//! or an approval is shown and never answered: the terminal owns those.
+//! or an approval is shown and never answered: the terminal and the board do.
 //!
 //! A message is stored before the phone hears wt has it (`wt_store`'s
 //! `web_messages`), handed over once (`deliver`), and moves on only on

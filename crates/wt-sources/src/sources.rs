@@ -27,6 +27,7 @@ pub struct BoardSources {
     pub sessions: crate::session_source::SessionSources,
     /// Harness transcripts and the persisted primary harness.
     pub session_activity: SourceHandle<crate::session_activity::SessionActivitySnapshot>,
+    pub open_prompts: SourceHandle<Vec<wt_harness::claude_prompts::PromptRecord>>,
     pub automations: crate::automation_source::AutomationCommands,
     pub automation_drain: Arc<crate::automation_source::AutomationDrain>,
     pub history: crate::history_source::HistoryCommands,
@@ -216,6 +217,8 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         session_activity.clone(),
         wt_app_core::harness::AppHarness::new(context),
     );
+    let open_prompts = crate::prompt_source::start(scope, context);
+    let board = crate::prompt_source::overlay(scope, context, board, open_prompts.clone());
     let board = crate::history_source::overlay(scope, board, history.snapshot);
     let board = crate::attention_source::overlay(scope, context, board, attention_sources);
     let board =
@@ -281,6 +284,7 @@ pub fn start(scope: &TaskScope, context: &AppContext) -> BoardSources {
         github_actions,
         sessions,
         session_activity,
+        open_prompts,
         automations: automations.commands,
         automation_drain: automations.drain,
         history: history.commands,

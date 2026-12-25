@@ -10,7 +10,8 @@
 mod claude;
 pub mod close_marker;
 pub use claude::{
-    conversation as claude_conversation, hooks as claude_hooks, state as claude_state,
+    conversation as claude_conversation, hooks as claude_hooks, prompts as claude_prompts,
+    state as claude_state,
 };
 pub mod locks;
 mod message;

@@ -1105,7 +1105,12 @@ pub(crate) fn cluster(row: &BoardRow, policy: &DisplayPolicy) -> Vec<ClusterSlot
         push(5, glyphs::BOLT, dim.unwrap_or(theme::WARN), 2);
     }
     if let Some((harness, state)) = session.as_ref().filter(|_| shows(policy, "session")) {
-        push(6, harness_glyph(harness), session_color(harness, state), 2);
+        push(
+            6,
+            crate::render::session_glyph(harness, state),
+            session_color(harness, state),
+            2,
+        );
     }
     if let Some(pr) = row.pr.as_ref().filter(|pr| pr.number.is_some()) {
         if shows(policy, "review_bot")

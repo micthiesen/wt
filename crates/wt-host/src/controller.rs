@@ -735,6 +735,8 @@ fn action_name(action: &wt_tui::UiAction) -> Cow<'static, str> {
         A::SetIssueOverride { .. } => "save issue",
         A::AddNote { .. } => "save note",
         A::DeleteNote { .. } => "delete note",
+        A::AnswerPrompt { .. } => "answer a prompt",
+        A::AnswerAsk { .. } => "answer an agent",
         A::SetBase { .. } => "save fork base",
         A::CyclePrimary => "change default harness",
         A::ToggleAutomations { .. } | A::ToggleRemovedAutomations { .. } => {
@@ -815,6 +817,7 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::PrepareStatus { key }
         | A::SetIssueOverride { key, .. }
         | A::AddNote { key, .. }
+        | A::AnswerAsk { key, .. }
         | A::DeleteNote { key, .. }
         | A::SetBase { key, .. }
         | A::PrepareBase { key }
@@ -845,7 +848,7 @@ fn action_target(action: &wt_tui::UiAction) -> Option<String> {
         | A::BackSession { selection }
         | A::SetFullPermissions { selection, .. }
         | A::KillSession { selection } => selection.key.clone()?,
-        A::SetSessionHarness { key, .. } => key.clone()?,
+        A::SetSessionHarness { key, .. } | A::AnswerPrompt { key, .. } => key.clone()?,
         A::RunCommand { key, .. } => key.clone().unwrap_or_else(|| "main clone".to_owned()),
         A::CreateResolved { plan } => plan.key.clone(),
         A::CleanupTargets { .. } => {

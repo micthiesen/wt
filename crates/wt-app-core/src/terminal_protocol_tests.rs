@@ -25,6 +25,53 @@ fn domains() -> DomainMap {
     snapshot.domains().clone()
 }
 
+/// A permission, and beside it a question with a preview and picks.
+fn open_prompts() -> Vec<wt_core::prompt::OpenPrompt> {
+    use wt_core::prompt::*;
+    let permission = OpenPrompt {
+        id: "7-1".into(),
+        tool: "Bash".into(),
+        agent: Some("Explore".into()),
+        asked_at: 1_800_000_000_000,
+        body: PromptBody::Permission {
+            about: Some("Look".into()),
+            detail: vec![DetailLine {
+                mark: DetailMark::Added,
+                text: "ls".into(),
+            }],
+            asks: vec!["Do you want to proceed?".into()],
+            choices: vec![Choice {
+                label: "Yes".into(),
+                does: ChoiceDoes::Send,
+            }],
+        },
+        open_only: Some("unknown".into()),
+    };
+    let question = OpenPrompt {
+        body: PromptBody::Questions {
+            questions: vec![Question {
+                header: "Base".into(),
+                text: "Which?".into(),
+                options: vec![QuestionOption {
+                    label: "main".into(),
+                    description: "the trunk".into(),
+                    preview: Some("a\nb".into()),
+                }],
+                multi: true,
+            }],
+        },
+        ..permission.clone()
+    };
+    let plan = OpenPrompt {
+        body: PromptBody::Plan {
+            plan: "# Plan".into(),
+            choices: Vec::new(),
+        },
+        ..permission.clone()
+    };
+    vec![permission, question, plan]
+}
+
 async fn round_trip<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
     let bytes = encode(value).unwrap();
     assert_eq!(bytes.last(), Some(&b'\n'));
@@ -135,6 +182,22 @@ async fn every_client_frame_round_trips() {
                     past: "Two".into(),
                     sections: vec!["One".into(), "Two".into()],
                 },
+            },
+            channel: Channel::User,
+        },
+        ClientFrame::Request {
+            id: 11,
+            generation: 3,
+            action: UiAction::AnswerPrompt {
+                key: Some("one".into()),
+                target: wt_board::SessionTarget::Harness,
+                seen: wt_board::Seen(open_prompts()[1].seen()),
+                answer: wt_core::prompt::PromptAnswer::Questions(vec![
+                    wt_core::prompt::QuestionAnswer {
+                        options: vec![0],
+                        own: Some("dev".into()),
+                    },
+                ]),
             },
             channel: Channel::User,
         },
@@ -478,6 +541,9 @@ async fn a_populated_board_round_trips() {
         note: Some("second attempt never fired".into()),
     });
     board.rows[2].later = true;
+    board
+        .prompts
+        .insert(board.rows[1].key.clone(), open_prompts());
     board.rows[0].notes = vec![wt_board::NoteView {
         id: "1765825200000".into(),
         text: "read the other branch first\nthen ask".into(),

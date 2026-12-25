@@ -53,6 +53,10 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
     if area.width < 10 || area.height < 4 {
         return;
     }
+    if matches!(model.interaction, Interaction::Decision(_)) {
+        super::decision::modal(frame, model, area);
+        return;
+    }
     if let Some(selected) = model.yank {
         yank(frame, model, area, selected);
     }
@@ -123,6 +127,8 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             let summary = session_summary(&model.board, picker);
             self::picker(frame, area, picker, &primary, summary.as_deref())
         }
+        // Drawn above.
+        Interaction::Decision(_) => {}
         Interaction::Text(_) | Interaction::None => {}
     }
 }
@@ -2848,6 +2854,24 @@ fn legend_blocks(policy: &DisplayPolicy, primary: &str) -> Vec<HelpBlock> {
             label,
             search: "ai session state colour",
         })
+        .chain(
+            [
+                (
+                    glyphs::ASK_QUESTION,
+                    "waiting on you: a question (1-9 answers it)",
+                ),
+                (
+                    glyphs::ASK_APPROVAL,
+                    "waiting on you: a permission or a plan (1-9 answers it)",
+                ),
+            ]
+            .map(|(glyph, label)| HelpItem::Glyph {
+                glyph: glyph.to_owned(),
+                color: theme::SESSION_NEEDS,
+                label,
+                search: "prompt approval question permission plan",
+            }),
+        )
         .collect();
 
     vec![
@@ -3922,9 +3946,18 @@ mod tests {
             .find(|block| block.title == "AI session states")
             .unwrap();
         let legend = crate::session_state::legend();
-        assert_eq!(block.items.len(), legend.len());
+        // A session waiting on an answer shows what kind it wants instead.
+        let (states, waiting) = block.items.split_at(legend.len());
+        let waiting: Vec<_> = waiting
+            .iter()
+            .map(|item| match item {
+                HelpItem::Glyph { glyph, .. } => glyph.as_str(),
+                _ => panic!("session legend rows are glyph rows"),
+            })
+            .collect();
+        assert_eq!(waiting, [glyphs::ASK_QUESTION, glyphs::ASK_APPROVAL]);
         let mut colors = Vec::new();
-        for (item, (state, meaning)) in block.items.iter().zip(&legend) {
+        for (item, (state, meaning)) in states.iter().zip(&legend) {
             let HelpItem::Glyph {
                 glyph,
                 color,

@@ -29,6 +29,7 @@ wt-actions.workspace = true
 wt-board.workspace = true
 wt-core.workspace = true
 wt-github.workspace = true
+wt-harness.workspace = true
 wt-lifecycle.workspace = true
 wt-platform.workspace = true
 wt-runtime.workspace = true

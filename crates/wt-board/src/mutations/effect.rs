@@ -367,6 +367,18 @@ fn effect(action: &UiAction, host: Option<String>, board: &Board) -> Effect {
         UiAction::DeleteNote { key, id } => {
             on_row(board, host, key, RowChange::NoteRemoved { id: id.clone() })
         }
+        UiAction::AnswerPrompt { key, .. } => unprojected(
+            host,
+            key.as_deref(),
+            "answering the prompt",
+            &[Domain::Sessions],
+        ),
+        UiAction::AnswerAsk { key, .. } => unprojected(
+            host,
+            Some(key),
+            "answering the agent",
+            &[Domain::Metadata],
+        ),
         // Entry hands the terminal to an interactive process, which may run
         // indefinitely. It has no host write stamp to settle against; session
         // inventory independently observes anything the process creates.

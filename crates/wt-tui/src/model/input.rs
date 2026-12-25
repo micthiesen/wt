@@ -190,6 +190,9 @@ impl Model {
         self.inputs = self.inputs.wrapping_add(1);
         // Whatever the key does, it was aimed at the row on screen.
         self.selection_defaulted = false;
+        if !super::decision::is_digit(key) {
+            self.decisions.other_key();
+        }
         if matches!(self.interaction, Interaction::Loading(_)) {
             return self.loading_input(key);
         }
@@ -457,6 +460,9 @@ impl Model {
             return result;
         }
         if let Some(result) = self.later_input(key) {
+            return result;
+        }
+        if let Some(result) = self.decision_input(key) {
             return result;
         }
         match key.code {
@@ -821,27 +827,7 @@ impl Model {
                     current.saturating_sub(half)
                 })
             }
-            KeyCode::Char(' ') => {
-                let length = self.item_count();
-                let next = (1..=length)
-                    .map(|delta| (self.selected.unwrap_or(0) + delta) % length)
-                    .find(|&index| match self.item(index) {
-                        Some(VisualItem::Row(row)) => self.board.rows[row].needs_attention,
-                        Some(VisualItem::Section(section)) => {
-                            let section = &self.sections()[section];
-                            section.folded
-                                && section
-                                    .rows
-                                    .iter()
-                                    .any(|&row| self.board.rows[row].needs_attention)
-                        }
-                        None => false,
-                    });
-                match next {
-                    Some(index) => self.select(index),
-                    None => self.notify("nothing needs you"),
-                }
-            }
+            KeyCode::Char(' ') => self.next_needing(None),
             _ => InputResult::Unchanged,
         }
     }

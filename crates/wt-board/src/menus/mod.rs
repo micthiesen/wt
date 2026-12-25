@@ -213,6 +213,8 @@ impl UiAction {
             | A::SetBase { .. }
             | A::SetIssueOverride { .. }
             | A::AddNote { .. }
+            | A::AnswerPrompt { .. }
+            | A::AnswerAsk { .. }
             | A::DeleteNote { .. }
             | A::OpenUrl { .. }
             | A::Session { .. }

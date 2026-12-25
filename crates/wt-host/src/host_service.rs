@@ -221,6 +221,7 @@ impl HostService {
                     self.sources.sessions.inventory.refresh();
                     self.sources.sessions.discoveries.refresh();
                     self.sources.session_activity.refresh();
+                    self.sources.open_prompts.refresh();
                     // Discovery stamps what it found with the checkout
                     // listing it read paths from, so the session lanes are
                     // newer than the write only once the Git leaf lists the
@@ -967,6 +968,10 @@ mod tests {
                                     .domains()
                                     .get(&domain),
                             ),
+                        ),
+                        (
+                            "open prompts",
+                            stamp(host.sources.open_prompts.snapshot().domains().get(&domain)),
                         ),
                         (
                             "session activity",

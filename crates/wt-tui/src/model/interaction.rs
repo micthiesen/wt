@@ -23,7 +23,9 @@ pub(crate) fn prompt_editor(action: &TextAction, initial: &str) -> LineEditor {
     match action {
         TextAction::ActionExtras { .. }
         | TextAction::VerifyAfterMerge { .. }
-        | TextAction::Note { .. } => LineEditor::textarea(initial, true),
+        | TextAction::Note { .. }
+        | TextAction::AnswerPrompt { .. }
+        | TextAction::AnswerAsk { .. } => LineEditor::textarea(initial, true),
         // A note is one line wherever it is shown.
         TextAction::StatusNote { .. } => LineEditor::textarea(initial, false),
         TextAction::ActionArg { .. }
@@ -123,6 +125,7 @@ pub enum Interaction {
     Timeline(TimelinePrompt),
     Notes(NotesPrompt),
     WhatsNew(WhatsNewView),
+    Decision(super::DecisionPrompt),
     Loading(LoadingPrompt),
     /// A wt command's output, in the panel along the bottom.
     Output(super::OutputPanel),
@@ -287,6 +290,12 @@ impl Model {
                 };
                 self.notes_input(key, view)
             }
+            Interaction::Decision(_) => {
+                let Interaction::Decision(open) = interaction else {
+                    unreachable!("matched above")
+                };
+                self.decision_overlay_input(key, open, height)
+            }
             Interaction::Text(prompt) => {
                 // Backspace on an empty extras prompt is a no-op, as in TS:
                 // the prompt is easy to clear by accident while editing.
@@ -304,6 +313,7 @@ impl Model {
                         if let TextAction::Note { key } = &prompt.action {
                             self.back_to_notes(key);
                         }
+                        self.closed_answer(&prompt.action);
                         InputResult::Draw
                     }
                     EditResult::Changed => {
@@ -321,7 +331,19 @@ impl Model {
                             return InputResult::Unchanged;
                         }
                         self.toast = None;
+                        if matches!(
+                            prompt.action,
+                            TextAction::AnswerPrompt { .. } | TextAction::AnswerAsk { .. }
+                        ) {
+                            let Interaction::Text(prompt) = interaction else {
+                                unreachable!("matched above")
+                            };
+                            return self.own_words(prompt);
+                        }
                         let action = match &prompt.action {
+                            TextAction::AnswerPrompt { .. } | TextAction::AnswerAsk { .. } => {
+                                unreachable!("answered above")
+                            }
                             TextAction::ActionArg { surface, id, seen } => {
                                 return self.action_arg(surface, id, seen.clone(), text);
                             }

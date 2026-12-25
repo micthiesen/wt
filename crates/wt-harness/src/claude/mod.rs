@@ -9,6 +9,8 @@ mod lifecycle;
 mod messaging;
 mod names;
 mod plugin;
+mod prompt_screen;
+pub mod prompts;
 mod registry;
 mod resume_prompt;
 mod sessions;

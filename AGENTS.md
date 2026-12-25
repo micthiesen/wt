@@ -158,9 +158,17 @@ How to write it:
   Select from the PR's base branch when arming, inspect the PR's actual state
   when cancelling, and retain the expected head SHA across retries. A lost or
   uncertain mutation reply is not permission to send it again.
-- Keep the interactive tmux session as the sole owner of questions and
-  approvals; the one exception is Claude Code's resume-from-summary startup
-  dialog, which wt answers with the summary (`claude/resume_prompt.rs`).
+- wt passes on the person's own answer to an agent's question, permission or
+  plan, and never decides one. An answer is one key press on a board for the
+  prompt drawn there (`UiAction::AnswerPrompt`). No command, automation, skill,
+  manager or web page may make one, and none may be added. It carries the
+  prompt's witness, which the host compares under a lock as it hands the
+  answer over (`claude/prompts.rs`): a prompt that changed, closed or was
+  answered in the terminal is refused with nothing written. The terminal's
+  dialog works as if wt were not there, and a wt that is slow, stopped or gone
+  neither delays, answers nor closes it. A dialog wt does not know opens the
+  session. The one dialog wt answers itself is Claude Code's
+  resume-from-summary startup dialog (`claude/resume_prompt.rs`).
 - A session belongs to a host and a persisted harness identity, not merely to a
   display name or slot. Do not assign one session to multiple owners.
   Pin configuration selectors and the running wt directory in each new tmux

@@ -89,6 +89,9 @@ pub const NOTE: &str = "\u{F249}"; // sticky note: a mark someone added
 pub const SECTION: &str = "\u{F413}"; // folder: moved to a section
 // A status line says what the status asks of the reader, not the row's dot.
 pub const HAND: &str = "\u{F256}"; // raised hand: needs you
+// In a session's slot while it waits on the person.
+pub const ASK_QUESTION: &str = "\u{F420}"; // question circle: a question to answer
+pub const ASK_APPROVAL: &str = "\u{F456}"; // lock: a permission or plan to approve
 pub const BEAKER: &str = "\u{F499}"; // needs testing
 pub const WRENCH: &str = "\u{F0AD}"; // working
 pub const QUEUED: &str = "\u{F41B}"; // issue-opened circle: todo

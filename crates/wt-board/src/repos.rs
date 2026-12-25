@@ -193,6 +193,12 @@ fn add(board: &mut Board, host: &str, theirs: &Board, error: Option<&str>) {
         }
         board.session_menus.insert(rekey(key), entries);
     }
+    // A host not heard from says nothing of what is open now.
+    if error.is_none() {
+        for (key, prompts) in &theirs.prompts {
+            board.prompts.insert(rekey(key), prompts.clone());
+        }
+    }
     for (key, harness) in &theirs.session_harness {
         board.session_harness.insert(rekey(key), *harness);
     }

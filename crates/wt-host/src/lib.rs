@@ -6,6 +6,7 @@
 //! wt-app-core, wt-ops and wt-sources, never wt-cli.
 
 pub mod action_palette;
+mod answers;
 pub mod attach_client;
 pub mod controller;
 pub mod controller_actions;

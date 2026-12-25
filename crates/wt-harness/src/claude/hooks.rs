@@ -682,7 +682,7 @@ impl HookSnapshot {
 
 /// A session id as a file name, or `None` for one that could name another
 /// file.
-fn safe_id(id: &str) -> Option<&str> {
+pub(super) fn safe_id(id: &str) -> Option<&str> {
     (!id.is_empty()
         && id.len() <= 128
         && id
@@ -759,12 +759,17 @@ impl FileLock {
     }
 }
 
+/// Claude Code's session registry, from inside one of its hooks.
+pub fn hook_sessions_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))
+        .map(|config| config.join("sessions"))
+}
+
 /// The `procStart` Claude Code's registry records for `pid`.
 fn registry_proc_start(pid: u32) -> Option<String> {
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))?;
-    let bytes = fs::read(config.join("sessions").join(format!("{pid}.json"))).ok()?;
+    let bytes = fs::read(hook_sessions_dir()?.join(format!("{pid}.json"))).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     value
         .get("procStart")
@@ -884,6 +889,11 @@ const TOOL_MATCHER: &str =
 /// done long before.
 const HOOK_TIMEOUT_SECONDS: u64 = 30;
 
+/// How long the hook that follows an open prompt (`super::prompts`) may
+/// wait: a prompt can stay open for days, and one whose hook timed out is
+/// answered in the session.
+const FOLLOW_TIMEOUT_SECONDS: u64 = 7 * 24 * 60 * 60;
+
 /// The longest a recorder waits for another recorder of its conversation.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -898,20 +908,30 @@ pub fn hook_settings(wt: &Path, state: &Path) -> String {
         shell_quote(&wt.to_string_lossy()),
         shell_quote(&state.to_string_lossy())
     );
+    let follow = format!(
+        "exec {} _claude-hook await --dir {}",
+        shell_quote(&wt.to_string_lossy()),
+        shell_quote(&state.to_string_lossy())
+    );
     let mut hooks = serde_json::Map::new();
     for (event, matcher) in EVENTS {
         let mut group = serde_json::Map::new();
         if let Some(matcher) = matcher {
             group.insert("matcher".into(), Value::from(matcher));
         }
-        group.insert(
-            "hooks".into(),
-            serde_json::json!([{
+        let mut commands = vec![serde_json::json!({
+            "type": "command",
+            "command": command,
+            "timeout": HOOK_TIMEOUT_SECONDS,
+        })];
+        if event == "PermissionRequest" {
+            commands.push(serde_json::json!({
                 "type": "command",
-                "command": command,
-                "timeout": HOOK_TIMEOUT_SECONDS,
-            }]),
-        );
+                "command": follow,
+                "timeout": FOLLOW_TIMEOUT_SECONDS,
+            }));
+        }
+        group.insert("hooks".into(), Value::Array(commands));
         hooks.insert(event.to_owned(), Value::Array(vec![Value::Object(group)]));
     }
     serde_json::to_string_pretty(&serde_json::json!({ "hooks": hooks }))
@@ -1006,6 +1026,7 @@ pub fn prune_hook_state(dir: &Path, alive: impl Fn(u32) -> bool) {
 pub fn ensure_hook_settings(cache_dir: &Path, wt: &Path) -> std::io::Result<PathBuf> {
     let dir = hook_dir(cache_dir);
     prune_hook_state(&hook_state_dir(cache_dir), super::registry::pid_alive);
+    super::prompts::prune(&super::prompts::prompt_dir(cache_dir));
     let file = dir.join("settings.json");
     let body = hook_settings(wt, &hook_state_dir(cache_dir));
     if fs::read_to_string(&file).ok().as_deref() != Some(body.as_str()) {

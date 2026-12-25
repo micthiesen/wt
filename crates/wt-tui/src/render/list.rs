@@ -216,10 +216,11 @@ fn later_title(model: &Model, width: usize) -> Vec<Span<'static>> {
     let board = &model.board;
     let count = board.later_count();
     if !model.later_view {
-        if count == 0 {
-            return Vec::new();
+        let mut spans: Vec<Span<'static>> = super::decision::count(model).into_iter().collect();
+        if count > 0 {
+            spans.push(Span::styled(format!("· {count} later (W)"), theme::dim()));
         }
-        return vec![Span::styled(format!("· {count} later (W)"), theme::dim())];
+        return spans;
     }
     let mut spans = vec![Span::styled(format!("· {count}"), theme::dim())];
     let needy = board

@@ -1047,6 +1047,48 @@ exit "$wt_terminal_status""#;
         checked("send-keys", result).map(|_| ())
     }
 
+    /// Send one key when `condition`, a tmux format, holds for the pane, and
+    /// say whether it was sent. The server tests and sends in one step, so
+    /// nothing drawn after an earlier look at the pane gets the key.
+    pub async fn press_if(
+        &self,
+        target: &PaneTarget,
+        condition: &str,
+        key: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, TmuxError> {
+        let press = format!(
+            "send-keys -t {} {} ; display-message -p sent",
+            shell_quote(target.as_str()),
+            shell_quote(key)
+        );
+        let result = self
+            .run(
+                "if-shell",
+                [
+                    "if-shell",
+                    "-F",
+                    "-t",
+                    target.as_str(),
+                    condition,
+                    &press,
+                    "display-message -p kept",
+                ],
+                None,
+                cancellation,
+            )
+            .await?;
+        let output = checked("if-shell", result)?.stdout_text();
+        match output.trim() {
+            "sent" => Ok(true),
+            "kept" => Ok(false),
+            line => Err(TmuxError::MalformedOutput {
+                operation: "if-shell",
+                line: line.to_owned(),
+            }),
+        }
+    }
+
     pub async fn get_option(
         &self,
         scope: &OptionScope,

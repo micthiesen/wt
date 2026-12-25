@@ -22,11 +22,13 @@ use wt_core::WorkState;
 
 use super::text::{age, now_ms, truncate_end, truncate_start, wrap};
 // Submodules name these render siblings as `super::list` and `super::text`.
-use super::{list, text};
+use super::{decision, list, text};
 use crate::{
     BoardRow, BoardSection, CheckState, DisplayPolicy, GuideView, LocalStamp, Model, OwedView,
     PrPresentation, PreparedDetailGroup, ReviewState, SessionView, WatchConditionView, WatchTruth,
-    badges, glyphs, theme,
+    badges, glyphs,
+    model::{Decision, DecisionKind},
+    theme,
 };
 
 mod blocks;
@@ -126,11 +128,40 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
         horizontal: 1,
     });
     let width = usize::from(content.width).max(1);
-    let mut lines = build(model, width, usize::from(content.height));
+    let full_height = usize::from(content.height);
+    // What the row waits on the person for takes the pane: a prompt in place
+    // of the details, an ask under them, as they are what it is about.
+    model.decisions.pane = (width, full_height);
+    let decision = model
+        .selected_place()
+        .and_then(|place| model.decision_of(&place));
+    let shown = decision
+        .as_ref()
+        .filter(|decision| decision::fits(model, decision, width, full_height));
+    let is_prompt = |decision: &Decision| matches!(decision.kind, DecisionKind::Prompt { .. });
+    let choices = shown.map(|shown| decision::choices(model, shown, width));
+    let mut lines = match (&decision, shown) {
+        (Some(prompt), Some(_)) if is_prompt(prompt) => decision::body(model, prompt, width),
+        (Some(hidden), None) => {
+            let mut lines = decision::pointer(hidden, width);
+            lines.extend(build(model, width, full_height));
+            lines
+        }
+        _ => build(model, width, full_height),
+    };
     model.details_more = expandable(model);
-    if content.height > 3 {
+    let pinned_rows = choices.as_ref().map_or(0, |choices| choices.len() + 1);
+    // A prompt takes the blank row over its text only when it has it to spare.
+    let spare = !shown.is_some_and(is_prompt) || lines.len() + pinned_rows < full_height;
+    if content.height > 3 && spare {
         lines.insert(0, Line::default());
     }
+    let pinned_area = Rect {
+        y: content.y + content.height - pinned_rows as u16,
+        height: pinned_rows as u16,
+        ..content
+    };
+    content.height -= pinned_rows as u16;
     // A section's key hint is its last line, pinned to the pane's bottom
     // row: it never scrolls out of sight and does not float mid-pane under
     // a short list.
@@ -151,11 +182,35 @@ pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model, area: Rect) {
             },
         );
     }
+    let prompt = shown.filter(|shown| is_prompt(shown)).map(|shown| {
+        (
+            shown.id.clone(),
+            model.decisions.draft(&shown.id).done.len(),
+        )
+    });
+    if prompt != model.decisions.pane_scrolled {
+        model.details_scroll = 0;
+        model.decisions.pane_scrolled = prompt;
+    }
     let height = usize::from(content.height);
     let max_scroll = lines.len().saturating_sub(height);
     let scroll = usize::from(model.details_scroll).min(max_scroll);
     model.details_scroll = u16::try_from(scroll).unwrap_or(u16::MAX);
     let total = lines.len();
+    if let (Some(shown), Some(choices)) = (shown, choices) {
+        let below = if is_prompt(shown) {
+            max_scroll - scroll
+        } else {
+            0
+        };
+        decision::pinned(
+            frame,
+            decision::rule(below, false, width),
+            choices,
+            pinned_area,
+        );
+        decision::drew(model, shown.id.clone());
+    }
     model.hyperlinks.extend(link_areas(&lines, scroll, content));
     frame.render_widget(
         Paragraph::new(lines).scroll((model.details_scroll, 0)),
@@ -268,6 +323,11 @@ fn pane_title(model: &Model) -> String {
         return format!("{} · {}", section.title, section.rows.len());
     }
     "details".into()
+}
+
+/// An ask's note on its own, as the row's status block draws it.
+pub(super) fn note_text(note: &str, width: usize) -> Vec<Line<'static>> {
+    note_lines(note, badges::work_state_color(WorkState::NeedsHuman), width)
 }
 
 fn build(model: &Model, width: usize, height: usize) -> Vec<Line<'static>> {

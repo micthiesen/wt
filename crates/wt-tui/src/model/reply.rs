@@ -78,6 +78,7 @@ impl Model {
     /// The user is back from a session. A confirmation that opened while
     /// they were away is new to them now.
     pub(crate) fn restart_confirm_settle(&mut self) {
+        self.decisions.left_screen();
         if self.confirm_settles_at.is_some() {
             self.confirm_settles_at = Some(tokio::time::Instant::now() + CONFIRM_SETTLE);
         }
@@ -201,6 +202,9 @@ impl Model {
             .iter()
             .find(|(id, _)| Some(*id) == reply.operation_id)
             .map(|(_, action)| action.clone());
+        if let Some(action) = &refused {
+            self.decision_reply(action, &reply);
+        }
         let selected_create = self.reply_pending(&reply);
         let (stale, stale_id, stale_message) =
             (reply.stale, reply.operation_id, reply.message.clone());

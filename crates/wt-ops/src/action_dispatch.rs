@@ -378,9 +378,9 @@ async fn deliver_prompt(
     }
 }
 
-/// How handing the manager a person's message ended.
+/// How handing a session a person's message ended.
 #[derive(Debug)]
-pub enum ManagerSend {
+pub enum PersonSend {
     /// The session's harness took it. `unsteered` says why one asked to
     /// join the running turn was queued behind it instead.
     HandedOver { unsteered: Option<String> },
@@ -393,10 +393,8 @@ pub enum ManagerSend {
 /// Hand the manager session a message in the person's own words, starting
 /// the session when none runs. Gives up, with nothing sent, on a session that
 /// stays waiting on a person. Claude Code only.
-pub async fn send_to_manager(context: &AppContext, text: &str, steer: bool) -> ManagerSend {
-    let harness = AppHarness::new(context)
-        .with_claude_turn_limits(ATTENDED_HUMAN_WAIT, ATTENDED_QUEUE_WAIT)
-        .with_persons_words();
+pub async fn send_to_manager(context: &AppContext, text: &str, steer: bool) -> PersonSend {
+    let harness = persons_harness(context);
     let route = match delivery_route(
         context,
         &harness,
@@ -409,31 +407,82 @@ pub async fn send_to_manager(context: &AppContext, text: &str, steer: bool) -> M
     .await
     {
         Ok(route) => route,
-        Err(error) => return ManagerSend::NotSent(format!("{error:#}")),
+        Err(error) => return PersonSend::NotSent(format!("{error:#}")),
     };
     if route
         .choice
         .selected
         .is_some_and(|id| id != HarnessId::Claude)
     {
-        return ManagerSend::NotSent("The manager does not run on Claude Code".into());
+        return PersonSend::NotSent("The manager does not run on Claude Code".into());
     }
-    match harness.send_with(&route, text, None, steer, context).await {
+    send_from_person(context, &harness, &route, text, steer).await
+}
+
+/// Hand a worktree's agent a message in the person's own words, as if typed
+/// into its session: no sender is named, and one is started when none runs.
+/// Gives up like [`send_to_manager`].
+pub async fn send_to_agent(
+    context: &AppContext,
+    slug: &str,
+    checkout: &std::path::Path,
+    text: &str,
+) -> PersonSend {
+    let harness = persons_harness(context);
+    let inventory = match context.repository.inventory(&context.cancellation).await {
+        Ok(inventory) => inventory,
+        Err(error) => return PersonSend::NotSent(format!("{error:#}")),
+    };
+    let branch = inventory
+        .iter()
+        .find(|row| row.target.slug() == slug)
+        .map(|row| row.target.branch.clone())
+        .unwrap_or_default();
+    match delivery_route(
+        context,
+        &harness,
+        slug.to_owned(),
+        checkout.to_owned(),
+        Some(branch),
+        None,
+        Some(inventory),
+    )
+    .await
+    {
+        Ok(route) => send_from_person(context, &harness, &route, text, false).await,
+        Err(error) => PersonSend::NotSent(format!("{error:#}")),
+    }
+}
+
+fn persons_harness(context: &AppContext) -> AppHarness {
+    AppHarness::new(context)
+        .with_claude_turn_limits(ATTENDED_HUMAN_WAIT, ATTENDED_QUEUE_WAIT)
+        .with_persons_words()
+}
+
+async fn send_from_person(
+    context: &AppContext,
+    harness: &AppHarness,
+    route: &AgentRoute,
+    text: &str,
+    steer: bool,
+) -> PersonSend {
+    match harness.send_with(route, text, None, steer, context).await {
         Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Sent { unsteered, .. })) => {
-            ManagerSend::HandedOver { unsteered }
+            PersonSend::HandedOver { unsteered }
         }
         Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed {
             reason,
             maybe_submitted: false,
-        })) => ManagerSend::NotSent(reason),
+        })) => PersonSend::NotSent(reason),
         Ok(HarnessMessageOutcome::Claude(ClaudeMessageOutcome::Failed { reason, .. })) => {
-            ManagerSend::Uncertain(reason)
+            PersonSend::Uncertain(reason)
         }
-        Ok(HarnessMessageOutcome::OpenCode(_)) => ManagerSend::HandedOver { unsteered: None },
+        Ok(HarnessMessageOutcome::OpenCode(_)) => PersonSend::HandedOver { unsteered: None },
         Err(error) if error.is::<wt_app_core::harness::NotSent>() => {
-            ManagerSend::NotSent(format!("{error:#}"))
+            PersonSend::NotSent(format!("{error:#}"))
         }
-        Err(error) => ManagerSend::Uncertain(format!("{error:#}")),
+        Err(error) => PersonSend::Uncertain(format!("{error:#}")),
     }
 }
 

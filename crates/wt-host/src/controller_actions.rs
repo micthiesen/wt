@@ -69,7 +69,7 @@ async fn dismiss_failed_removal(
 
 /// The checkout a board key names.
 pub(crate) struct Checkout {
-    slug: String,
+    pub(crate) slug: String,
     pub(crate) path: std::path::PathBuf,
 }
 
@@ -195,6 +195,17 @@ pub async fn execute_with_shutdown(
         | UiAction::SetSessionHarness { .. }
         | UiAction::SetFullPermissions { .. }
         | UiAction::CloseIdleSessions { .. }) => crate::session_ui::execute(ctx, action).await,
+        UiAction::AnswerPrompt {
+            key,
+            target,
+            seen: wt_tui::Seen(seen),
+            answer,
+        } => crate::answers::answer_prompt(ctx, key.as_deref(), target, &seen, &answer).await,
+        UiAction::AnswerAsk {
+            key,
+            seen: wt_tui::Seen(seen),
+            text,
+        } => crate::answers::answer_ask(ctx, board, &key, seen, &text).await,
         UiAction::SelectSession { .. }
         | UiAction::EnterHarness { .. }
         | UiAction::PerfInvestigate { .. } => {
@@ -867,16 +878,16 @@ async fn start_install(ctx: &AppContext, target: &wt_core::WorktreeTarget) -> Re
 }
 
 /// What the status menu committed.
-struct SetStatus {
-    state: Option<String>,
-    note: Option<String>,
-    verify: Option<String>,
-    verify_in: Option<wt_core::VerifyStage>,
-    seen: Option<wt_tui::Seen<Option<wt_tui::StatusClaim>>>,
+pub(crate) struct SetStatus {
+    pub(crate) state: Option<String>,
+    pub(crate) note: Option<String>,
+    pub(crate) verify: Option<String>,
+    pub(crate) verify_in: Option<wt_core::VerifyStage>,
+    pub(crate) seen: Option<wt_tui::Seen<Option<wt_tui::StatusClaim>>>,
 }
 
 /// The claim a status menu shows of a stored status.
-fn status_claim(work: &wt_store::WorkStatusRecord) -> wt_tui::StatusClaim {
+pub(crate) fn status_claim(work: &wt_store::WorkStatusRecord) -> wt_tui::StatusClaim {
     wt_tui::StatusClaim {
         state: work.state.clone(),
         note: work.note.clone(),
@@ -888,14 +899,14 @@ fn status_claim(work: &wt_store::WorkStatusRecord) -> wt_tui::StatusClaim {
     }
 }
 
-fn stale_status(current: Option<wt_tui::StatusClaim>) -> anyhow::Error {
+pub(crate) fn stale_status(current: Option<wt_tui::StatusClaim>) -> anyhow::Error {
     wt_app_core::host_errors::stale(format!(
         "status is now {}",
         current.map_or("unset".into(), |claim| claim.state)
     ))
 }
 
-async fn set_status(
+pub(crate) async fn set_status(
     ctx: &AppContext,
     board: Option<&Board>,
     key: &str,

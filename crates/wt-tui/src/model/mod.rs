@@ -4,6 +4,7 @@
 mod board_search;
 mod command_line;
 mod commands;
+mod decision;
 mod input;
 mod interaction;
 mod later;
@@ -39,6 +40,10 @@ pub(crate) use board_search::BoardSearch;
 pub use command_line::OutputPanel;
 pub(crate) use command_line::{CommandLine, runs_command};
 pub(crate) use commands::line_commands;
+pub use decision::DecisionPrompt;
+pub(crate) use decision::{
+    Decision, DecisionId, DecisionKind, Decisions, Draft, Place, picked_words,
+};
 pub use interaction::{
     ConfirmPrompt, Interaction, LoadingPrompt, NotesPrompt, PickerPrompt, TextPrompt,
     TimelinePrompt, TitlePrompt, WhatsNewView,
@@ -215,6 +220,7 @@ pub struct Model {
     /// something there is cut or capped. The renderer sets it each frame,
     /// so `V` answers for what is on screen.
     pub(crate) details_more: bool,
+    pub(crate) decisions: Decisions,
     pub(crate) output: crate::output::OutputState,
     pub(crate) ui_generation: u64,
     /// What the open cleanup menu draws, built with it when `c` opened it.
@@ -359,6 +365,7 @@ impl Default for Model {
             details_scroll: 0,
             details_expanded: false,
             details_more: false,
+            decisions: Default::default(),
             output: Default::default(),
             ui_generation: 0,
             cleanup_review: None,

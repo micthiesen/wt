@@ -19,6 +19,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
+unicode-width.workspace = true
 uuid.workspace = true
 wt-core.workspace = true
 wt-platform.workspace = true

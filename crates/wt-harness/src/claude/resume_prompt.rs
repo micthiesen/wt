@@ -6,11 +6,11 @@
 //!
 //! wt answers this one dialog, always, with the summary: the person who
 //! owns the sessions asked for it, and it is the option Claude Code
-//! recommends. It is the one exception to the rule that the interactive
-//! session owns its questions and approvals; every
-//! other dialog is left to the person. The dialog is recognised only by
-//! all three of its texts on screen, the cursor's `❯` on one of its two
-//! options; Claude Code offers no setting, flag or mod event for it.
+//! recommends. It is the one dialog wt answers itself: every other is the
+//! person's, in the terminal or on the board (`prompts`). The dialog is
+//! recognised only by all three of its texts on screen, the cursor's `❯` on
+//! one of its two options; Claude Code offers no setting, flag or mod event
+//! for it.
 
 use std::{
     path::{Path, PathBuf},

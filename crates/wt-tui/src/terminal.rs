@@ -1017,6 +1017,7 @@ fn send_action(model: &mut Model, outbox: Outbox<'_>, action: crate::UiAction) {
         }
         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
             model.request_not_sent();
+            model.decisions.never_left(&feedback);
             model.toast = Some((
                 "actions are busy; try again when one finishes".into(),
                 ToastTone::Failed,
@@ -1024,6 +1025,7 @@ fn send_action(model: &mut Model, outbox: Outbox<'_>, action: crate::UiAction) {
         }
         Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
             model.request_not_sent();
+            model.decisions.never_left(&feedback);
             model.toast = Some((
                 "action worker stopped; restart wt".into(),
                 ToastTone::Failed,

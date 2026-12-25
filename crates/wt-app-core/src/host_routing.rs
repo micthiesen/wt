@@ -80,6 +80,8 @@ pub fn controller_owned(action: &UiAction) -> bool {
         | UiAction::PrepareHarnesses { .. }
         | UiAction::SetIssueOverride { .. }
         | UiAction::AddNote { .. }
+        | UiAction::AnswerPrompt { .. }
+        | UiAction::AnswerAsk { .. }
         | UiAction::DeleteNote { .. } => false,
     }
 }
@@ -141,6 +143,7 @@ fn visit_keys(
         | UiAction::SetBase { key, .. }
         | UiAction::SetIssueOverride { key, .. }
         | UiAction::AddNote { key, .. }
+        | UiAction::AnswerAsk { key, .. }
         | UiAction::DeleteNote { key, .. }
         | UiAction::OpenUrl { key, .. }
         | UiAction::PrepareSection { key }
@@ -172,6 +175,7 @@ fn visit_keys(
             }
         }
         UiAction::Session { key, .. }
+        | UiAction::AnswerPrompt { key, .. }
         | UiAction::PrepareSessions { key, .. }
         | UiAction::SetSessionHarness { key, .. }
         | UiAction::DiscoverSessions { key, .. } => {

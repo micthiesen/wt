@@ -102,6 +102,10 @@ pub struct Board {
     /// Entries only nominate choices; attachment revalidates live identity.
     #[serde(default)]
     pub session_menus: std::collections::BTreeMap<String, Vec<SessionMenuEntry>>,
+    /// The prompts open in each target's sessions, keyed like
+    /// `session_menus`, oldest first: what a person answers from the board.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub prompts: std::collections::BTreeMap<String, Vec<wt_core::prompt::OpenPrompt>>,
     /// The harness `F12` and the session palette use for each target, keyed
     /// like `session_menus`: the configured pin, else the harness last used
     /// there, else a live one, else the primary. Absent until its host has

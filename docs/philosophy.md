@@ -64,9 +64,11 @@ binary; the global instructions files carry a short pointer to it.
 ## What wt is not
 
 - Not a harness. It runs no model, tool loop, permission system or context
-  management, and answers no agent's question or approval. The one dialog it
-  answers, Claude Code's resume-from-summary prompt, is session lifecycle in
-  the table below.
+  management, and decides no agent's question or approval. It passes on the
+  answer the person gives on the board, and nothing else may give one: not a
+  command, an automation, the manager or the phone page. The one dialog it
+  answers itself, Claude Code's resume-from-summary prompt, is session
+  lifecycle in the table below.
 - Not a deploy or CI system. It reads deploy probes and check results; it
   deploys nothing and runs no pipeline.
 - Not the tracker. Issues and their status stay in the team's tracker.
@@ -85,6 +87,7 @@ binary; the global instructions files carry a short pointer to it.
 | the Claude Code mod | embedded in the binary, loaded with `--plugin-dir`, checked by `wt claude selftest` | the three rows above |
 | restart onto updates | `[harness] restart_idle_on_update` | harnesses that update in place between turns |
 | compacting before a close, and while idle | `[harness] compact_before_close` and `compact_idle`: wt asks Claude Code to run its own `/compact` and reads its hooks for the end; wt summarizes nothing itself. `compact_idle` exists because Claude Code's idle compaction left out 12 of 40 large idle sessions measured over six days | a harness that compacts a conversation as its session ends, or resumes a large one cheaply on its own |
+| answering a prompt from the board | a second hook on Claude Code's `PermissionRequest` that waits beside the dialog and returns the person's answer; for a subagent's prompt and the choices a hook cannot express, one key pressed in the session after its screen is checked. Clearing ten sessions' prompts by entering each cost more than answering them | a supported way to list a running session's open prompt and answer it |
 | the manager on a phone | `wt web`: one page that shows the manager's conversation and sends it messages through the delivery above; it answers no question or approval | the harness's own remote control, for a phone signed in to a different account than the machine |
 | skills and instructions distribution | `wt skills`, rulesync and symlink awareness, the managed block, the worker protocol given at launch | one skill location and package mechanism shared by the harnesses; launch-time instructions for wt's sessions |
 

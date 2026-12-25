@@ -17,6 +17,7 @@ mod merge_edges;
 mod notes;
 mod other_branches;
 pub mod owed;
+pub mod prompt;
 pub mod provided;
 pub mod releases;
 pub mod routine;

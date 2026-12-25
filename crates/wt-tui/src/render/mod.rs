@@ -3,6 +3,8 @@
 
 mod board_search;
 mod command_line;
+mod decision;
+pub(crate) use decision::{fits as decision_fits, session_glyph};
 pub(crate) mod details;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod frame_cost;
@@ -113,6 +115,16 @@ pub(crate) struct Hyperlink {
 
 pub(crate) fn render(frame: &mut Frame<'_>, model: &mut Model) {
     model.hyperlinks.clear();
+    model.drop_settled_asks();
+    model.decisions.begin_frame();
+    draw(frame, model);
+    let covered = model.layer_open() && !matches!(model.interaction, Interaction::Decision(_));
+    model
+        .decisions
+        .end_frame(covered, tokio::time::Instant::now());
+}
+
+fn draw(frame: &mut Frame<'_>, model: &mut Model) {
     let area = frame.area();
     frame.render_widget(
         Block::new().style(Style::new().bg(theme::BG).fg(theme::FG)),

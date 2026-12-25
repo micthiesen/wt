@@ -259,6 +259,22 @@ pub enum UiAction {
         key: String,
         text: String,
     },
+    /// The person's answer to the prompt they saw open in a session
+    /// ([`Board::prompts`]). Only a key pressed on a board makes one: no
+    /// command, automation or page may.
+    AnswerPrompt {
+        key: Option<String>,
+        target: SessionTarget,
+        seen: Seen<wt_core::prompt::PromptSeen>,
+        answer: wt_core::prompt::PromptAnswer,
+    },
+    /// The person's answer to the ask of a needs-human status, sent to the
+    /// row's agent as their message. `seen` is the ask they answered.
+    AnswerAsk {
+        key: String,
+        seen: Seen<StatusClaim>,
+        text: String,
+    },
     /// Delete a waiting note, named by its id.
     DeleteNote {
         key: String,
@@ -899,6 +915,19 @@ pub enum TextAction {
     /// A note for the row's agent (`F a`).
     Note {
         key: String,
+    },
+    /// The person's own words for a prompt: those of the choice they go with,
+    /// or of the question being asked.
+    AnswerPrompt {
+        key: Option<String>,
+        target: SessionTarget,
+        seen: Seen<wt_core::prompt::PromptSeen>,
+        choice: Option<usize>,
+    },
+    /// The person's own words for the ask of a needs-human status.
+    AnswerAsk {
+        key: String,
+        seen: Seen<StatusClaim>,
     },
     StatusNote {
         key: String,

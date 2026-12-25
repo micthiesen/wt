@@ -5,7 +5,7 @@
 use std::{sync::Arc, time::Duration};
 
 use tokio_util::sync::CancellationToken;
-use wt_ops::action_dispatch::{ManagerSend, send_to_manager};
+use wt_ops::action_dispatch::{PersonSend, send_to_manager};
 use wt_store::WebMessageState as State;
 
 use crate::hub::Hub;
@@ -96,11 +96,11 @@ async fn deliver_all(hub: &Hub, token: &CancellationToken) -> anyhow::Result<Pas
         hub.messages_changed();
         let sent = send_to_manager(&hub.context, &message.text, message.steer).await;
         let (to, detail) = match &sent {
-            ManagerSend::HandedOver { unsteered } => {
+            PersonSend::HandedOver { unsteered } => {
                 (State::Submitted, unsteered.as_deref().map(brief))
             }
-            ManagerSend::NotSent(reason) => (State::Accepted, Some(brief(reason))),
-            ManagerSend::Uncertain(reason) => (State::Uncertain, Some(brief(reason))),
+            PersonSend::NotSent(reason) => (State::Accepted, Some(brief(reason))),
+            PersonSend::Uncertain(reason) => (State::Uncertain, Some(brief(reason))),
         };
         tracing::info!(
             message = %message.id,
@@ -118,7 +118,7 @@ async fn deliver_all(hub: &Hub, token: &CancellationToken) -> anyhow::Result<Pas
         hub.end_delivery();
         hub.messages_changed();
         stored?;
-        if matches!(sent, ManagerSend::NotSent(_)) {
+        if matches!(sent, PersonSend::NotSent(_)) {
             return Ok(Pass::NotSent);
         }
     }

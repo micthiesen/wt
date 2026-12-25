@@ -2,10 +2,14 @@
 //!
 //! `record --dir <dir>` is the recorder wt installs, through a settings
 //! file passed with `claude --settings`, for every session it launches or
-//! resumes (`wt_harness::claude_hooks`). Anything else is the no-op older
+//! resumes (`wt_harness::claude_hooks`). `await --dir <dir>` is the second
+//! command on `PermissionRequest`: it waits beside the open prompt for the
+//! person's answer from the board (`wt_harness::claude_prompts`), or, for a
+//! subagent's, leaves `follow --dir <dir> --claude <pid>` behind and returns.
+//! Neither takes an answer from its caller. Anything else is the no-op older
 //! wt releases' hooks call, which must keep working through an update.
 //!
-//! It runs on every hook event, before any configuration is loaded, prints
+//! The recorder runs on every hook event, before any configuration is loaded, prints
 //! nothing (a `UserPromptSubmit` hook's output reaches the model) and always
 //! exits 0: a failed record leaves the snapshot as it was, and wt reads the
 //! registry alone then. The one exception is a `git commit` the session ran
@@ -29,6 +33,7 @@ use clap::Args;
 use serde_json::{Value, json};
 use wt_app_core::{context::AppContext, database::Database};
 use wt_config::{Config, LoadOptions};
+use wt_harness::claude_prompts;
 use wt_platform::process::ProcessRunner;
 use wt_vcs::{GitRepository, RepositoryConfig};
 
@@ -42,26 +47,119 @@ pub struct ClaudeHookArgs {
     pub args: Vec<String>,
 }
 
-/// The snapshot directory of a `record --dir <dir>` invocation.
-fn record_dir(args: &[String]) -> Option<&str> {
+/// The snapshot directory of a `<command> --dir <dir>` invocation.
+fn dir_of<'a>(command: &str, args: &'a [String]) -> Option<&'a str> {
     match args {
-        [record, flag, dir, ..] if record == "record" && flag == "--dir" && !dir.is_empty() => {
+        [given, flag, dir, ..] if given == command && flag == "--dir" && !dir.is_empty() => {
             Some(dir)
         }
         _ => None,
     }
 }
 
+/// Wait beside the prompt this `PermissionRequest` opened. Whatever goes
+/// wrong, the hook says nothing and the prompt stays with the session.
+async fn await_answer(state: &str) {
+    let Some(input) = read_input(std::io::stdin().lock()) else {
+        return;
+    };
+    let Ok(event) = serde_json::from_slice::<Value>(&input) else {
+        return;
+    };
+    // SAFETY: getppid has no preconditions and cannot fail.
+    let claude = u32::try_from(unsafe { libc::getppid() }).unwrap_or(0);
+    if claude_prompts::asked_by_subagent(&event) {
+        let _ = leave_follower(state, claude, &input);
+        return;
+    }
+    if let Some(output) = follow(state, claude, claude_prompts::Answers::ByHook, &event).await {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{output}");
+        let _ = stdout.flush();
+    }
+}
+
+async fn follow(
+    state: &str,
+    claude: u32,
+    answers: claude_prompts::Answers,
+    event: &Value,
+) -> Option<String> {
+    // A session from before wt named its pane is answered in the terminal.
+    let place = std::env::var(claude_prompts::PANE_ENV).ok()?;
+    let (pane, socket) = claude_prompts::pane_and_socket(&place)?;
+    let follower = claude_prompts::Follower {
+        prompts: claude_prompts::prompts_beside(Path::new(state))?,
+        sessions: wt_harness::claude_hooks::hook_sessions_dir()?,
+        pid: claude,
+        pane: pane.to_owned(),
+        tmux: wt_tmux::TmuxClient::new(
+            ProcessRunner::new(std::num::NonZeroUsize::MIN),
+            wt_tmux::TmuxServer::at(socket),
+        ),
+        answers,
+    };
+    follower.follow(event, now_ms()).await
+}
+
+/// Start `follow` for `input` in a session of its own, so that it neither
+/// holds this hook's output open nor ends with it.
+fn leave_follower(state: &str, claude: u32, input: &[u8]) -> std::io::Result<()> {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["_claude-hook", "follow", "--dir", state, "--claude"])
+        .arg(claude.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches only the child.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(input))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
 pub async fn run(args: &ClaudeHookArgs) -> anyhow::Result<i32> {
-    if let Some(dir) = record_dir(&args.args) {
+    if let Some(state) = dir_of("await", &args.args) {
+        await_answer(state).await;
+        return Ok(0);
+    }
+    if let Some(state) = dir_of("follow", &args.args) {
+        let claude = match &args.args[3..] {
+            [flag, pid] if flag == "--claude" => pid.parse().ok(),
+            _ => None,
+        };
+        if let Some(claude) = claude
+            && let Some(input) = read_input(std::io::stdin().lock())
+            && let Ok(event) = serde_json::from_slice(&input)
+        {
+            follow(state, claude, claude_prompts::Answers::ByKey, &event).await;
+        }
+        return Ok(0);
+    }
+    if let Some(dir) = dir_of("record", &args.args) {
         // The hook command execs this binary, so its parent is Claude Code.
         // SAFETY: getppid has no preconditions and cannot fail.
         let pid = u32::try_from(unsafe { libc::getppid() }).unwrap_or(0);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| {
-                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-            });
+        let now = now_ms();
         let input = read_input(std::io::stdin().lock());
         crate::end_hook_after_deadline();
         let _ = wt_harness::claude_hooks::record(
@@ -730,11 +828,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            record_dir(&args(&["record", "--dir", "/c/h"])),
+            dir_of("record", &args(&["record", "--dir", "/c/h"])),
             Some("/c/h")
         );
-        assert_eq!(record_dir(&args(&["record"])), None);
-        assert_eq!(record_dir(&args(&["register", "--path", "/tmp/a"])), None);
-        assert_eq!(record_dir(&args(&["record", "--dir", ""])), None);
+        assert_eq!(dir_of("record", &args(&["record"])), None);
+        assert_eq!(
+            dir_of("record", &args(&["register", "--path", "/tmp/a"])),
+            None
+        );
+        assert_eq!(dir_of("record", &args(&["record", "--dir", ""])), None);
     }
 }

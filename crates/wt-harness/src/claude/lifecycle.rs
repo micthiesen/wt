@@ -2468,13 +2468,15 @@ const INSPECTOR_OWNER_EXIT: Duration = Duration::from_secs(2);
 /// conversation's transcript (`$2`) exists, `--session-id` becomes
 /// `--resume`: Claude Code refuses to start a conversation id it already
 /// has ("Session ID ... is already in use"), which a retry after a crash
-/// mid-conversation would otherwise hit.
-const INSPECTOR_GUARD: &str = r#"s=$1; t=$2; shift 2; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $$ > "$s.pid"; if [ -s "$t" ]; then for a do shift; if [ "$a" = --session-id ]; then set -- "$@" --resume; else set -- "$@" "$a"; fi; done; fi; exec "$@""#;
+/// mid-conversation would otherwise hit. It also names the pane in
+/// `WT_CLAUDE_PANE` (`prompts::PANE_ENV`), since the session itself runs
+/// without `TMUX`.
+const INSPECTOR_GUARD: &str = r#"s=$1; t=$2; shift 2; export WT_CLAUDE_PANE="$TMUX_PANE,$TMUX"; if [ -S "$s" ] && [ -f "$s.pid" ] && ! kill -0 "$(cat "$s.pid" 2>/dev/null)" 2>/dev/null; then rm -f "$s"; fi; echo $$ > "$s.pid"; if [ -s "$t" ]; then for a do shift; if [ "$a" = --session-id ]; then set -- "$@" --resume; else set -- "$@" "$a"; fi; done; fi; exec "$@""#;
 
 /// Claude Code sources `CLAUDE_ENV_FILE` before each Bash command. Running
 /// sessions read it while another session starts, so it is replaced whole.
 fn bash_env_file(cache_dir: &Path) -> std::io::Result<PathBuf> {
-    const BODY: &str = "unset BUN_INSPECT\n";
+    const BODY: &str = "unset BUN_INSPECT WT_CLAUDE_PANE\n";
     let file = cache_dir.join("claude-bash-env.sh");
     if fs::read_to_string(&file).ok().as_deref() != Some(BODY) {
         fs::create_dir_all(cache_dir)?;
@@ -2721,14 +2723,18 @@ mod tests {
     fn bash_children_do_not_inherit_the_inspector() {
         let cache = tempfile::tempdir().unwrap();
         let file = bash_env_file(cache.path()).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "unset BUN_INSPECT\n");
         let output = std::process::Command::new("bash")
-            .args(["-c", ". \"$1\"; echo \"${BUN_INSPECT-unset}\"", "_"])
+            .args([
+                "-c",
+                ". \"$1\"; echo \"${BUN_INSPECT-unset} ${WT_CLAUDE_PANE-unset}\"",
+                "_",
+            ])
             .arg(&file)
             .env("BUN_INSPECT", "ws+unix:///tmp/x.sock")
+            .env(super::super::prompts::PANE_ENV, "%1,/tmp/wt,1,0")
             .output()
             .unwrap();
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "unset\n");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "unset unset\n");
         assert_eq!(bash_env_file(cache.path()).unwrap(), file);
     }
 
